@@ -23,6 +23,7 @@ func (sp *SecurityProfile) loadDefaultProfile(options SecurityProfileOptions) {
 // or a pattern followed by the 11 option action columns defined by
 // SecurityProfileOptions. Parsing is strict and errors include the source line.
 func (sp *SecurityProfile) LoadFromReader(reader io.Reader, options SecurityProfileOptions) error {
+	sp.prepareMutation()
 	scanner := bufio.NewScanner(reader)
 
 	const optionsCount = 11

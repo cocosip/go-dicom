@@ -100,6 +100,47 @@ type SecurityProfile struct {
 	nextOrder      int
 	PatientName    string // Optional replacement patient name
 	PatientID      string // Optional replacement patient ID
+
+	// immutable marks a profile whose rule maps are shared with the cached
+	// Basic Profile. The first mutation detaches them so anonymizers created
+	// with NewAnonymizer(nil) stay independent without re-parsing the profile.
+	immutable bool
+}
+
+// prepareMutation detaches a profile from the cached Basic Profile before it is
+// modified, so a custom rule added through one Anonymizer cannot leak into
+// another (or into the protected-attribute check).
+func (sp *SecurityProfile) prepareMutation() {
+	if !sp.immutable {
+		return
+	}
+	sp.immutable = false
+	sp.rules = append([]profileRule(nil), sp.rules...)
+	sp.exactRules = cloneMap(sp.exactRules)
+	sp.exactActions = cloneMap(sp.exactActions)
+	sp.exactOverrides = cloneMap(sp.exactOverrides)
+}
+
+func cloneMap[K comparable, V any](m map[K]V) map[K]V {
+	if m == nil {
+		return nil
+	}
+	cloned := make(map[K]V, len(m))
+	for key, value := range m {
+		cloned[key] = value
+	}
+	return cloned
+}
+
+// mutableCopy returns an independent profile that keeps sharing the cached rule
+// tables until it is modified, so creating the default Anonymizer stays cheap.
+func (sp *SecurityProfile) mutableCopy() *SecurityProfile {
+	if sp == nil {
+		return nil
+	}
+	cloned := *sp
+	cloned.immutable = true
+	return &cloned
 }
 
 type profileRule struct {
@@ -127,6 +168,7 @@ func NewSecurityProfile(options SecurityProfileOptions) *SecurityProfile {
 // The pattern is case-insensitive. Exact tag patterns such as "0010,0010" are
 // stored in a tag index; only wildcard patterns are compiled into regexes.
 func (sp *SecurityProfile) AddRule(pattern string, action SecurityProfileAction) error {
+	sp.prepareMutation()
 	order := sp.nextOrder
 	sp.nextOrder++
 	if key, ok := exactTagKey(pattern); ok {
@@ -228,6 +270,7 @@ func exactTagKey(pattern string) (uint32, bool) {
 // ActionK retains the original value and can preserve identifiers that make
 // datasets linkable, so callers must explicitly authorize its use.
 func (sp *SecurityProfile) OverrideAction(t *tag.Tag, action SecurityProfileAction) {
+	sp.prepareMutation()
 	if sp.exactOverrides == nil {
 		sp.exactOverrides = make(map[uint32]SecurityProfileAction)
 	}
@@ -307,11 +350,12 @@ type Anonymizer struct {
 	dateMarker string
 }
 
-// NewAnonymizer creates a new Anonymizer with the specified profile
-// If profile is nil, uses the default BasicProfile
+// NewAnonymizer creates a new Anonymizer with the specified profile.
+// If profile is nil, uses an independent view of the default BasicProfile that
+// can be modified without affecting other anonymizers.
 func NewAnonymizer(profile *SecurityProfile) *Anonymizer {
 	if profile == nil {
-		profile = basicSecurityProfile()
+		profile = basicSecurityProfile().mutableCopy()
 	}
 	a := &Anonymizer{
 		Profile:      profile,
@@ -351,10 +395,10 @@ func (s *anonymizationState) retain(t *tag.Tag) {
 }
 
 // basicProfileOnce initializes the Basic Profile-only rule set shared by the
-// retention check and by NewAnonymizer(nil). The profile is immutable after
-// construction: FindAction only reads its precomputed indexes, so sharing it
-// across anonymizers is safe. Callers that need different rules or replacement
-// values must pass an explicit profile to NewAnonymizer.
+// retention check and by NewAnonymizer(nil). The cached profile is never
+// mutated: NewAnonymizer takes a copy-on-write view, and the first AddRule,
+// OverrideAction or LoadFromReader on that view detaches its maps. This keeps
+// creating the default anonymizer cheap without sharing mutable state.
 var (
 	basicProfileOnce sync.Once
 	basicProfile     *SecurityProfile

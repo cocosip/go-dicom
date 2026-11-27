@@ -44,16 +44,18 @@ func TestNewAnonymizer(t *testing.T) {
 	}
 }
 
-// TestNewAnonymizerNilReusesCachedProfile verifies that the default profile is
-// built once and that the shared profile answers lookups without being rebuilt.
-func TestNewAnonymizerNilReusesCachedProfile(t *testing.T) {
+// TestNewAnonymizerNilSharesCachedProfile verifies that the default profile is
+// parsed once and shared, and that modifications through one anonymizer detach
+// its own copy instead of leaking into another anonymizer or the cached profile.
+func TestNewAnonymizerNilSharesCachedProfile(t *testing.T) {
+	cached := basicSecurityProfile()
 	first := NewAnonymizer(nil)
 	second := NewAnonymizer(nil)
-	if first.Profile != second.Profile {
-		t.Fatal("NewAnonymizer(nil) built a new default profile per call")
+	if first.Profile == second.Profile || first.Profile == cached {
+		t.Fatal("NewAnonymizer(nil) must return an independent profile view")
 	}
-	if first.Profile != basicSecurityProfile() {
-		t.Fatal("NewAnonymizer(nil) did not use the cached basic profile")
+	if len(first.Profile.rules) == 0 || &first.Profile.rules[0] != &cached.rules[0] {
+		t.Fatal("NewAnonymizer(nil) re-parsed the default profile instead of sharing it")
 	}
 
 	action, found := first.Profile.FindAction(tag.PatientName)
@@ -62,6 +64,31 @@ func TestNewAnonymizerNilReusesCachedProfile(t *testing.T) {
 	}
 	if action, found := first.Profile.FindAction(tag.SOPInstanceUID); !found || action != ActionU {
 		t.Fatalf("SOP Instance UID action = %v, found = %v, want U, true", action, found)
+	}
+
+	custom := tag.New(0x0010, 0x0001)
+	if _, found := cached.FindAction(custom); found {
+		t.Fatal("test tag unexpectedly has a default action")
+	}
+	if err := first.Profile.AddRule("0010,0001", ActionK); err != nil {
+		t.Fatalf("AddRule() error = %v", err)
+	}
+	first.Profile.OverrideAction(tag.PatientName, ActionK)
+	if err := first.Profile.LoadFromReader(strings.NewReader("0010,0002;K\n"), BasicProfile); err != nil {
+		t.Fatalf("LoadFromReader() error = %v", err)
+	}
+
+	if _, found := second.Profile.FindAction(custom); found {
+		t.Fatal("AddRule on one default profile leaked into another")
+	}
+	if _, found := cached.FindAction(custom); found {
+		t.Fatal("AddRule modified the cached Basic Profile")
+	}
+	if _, found := second.Profile.FindAction(tag.New(0x0010, 0x0002)); found {
+		t.Fatal("LoadFromReader on one default profile leaked into another")
+	}
+	if action, found := second.Profile.FindAction(tag.PatientName); !found || action != ActionZ {
+		t.Fatalf("OverrideAction leaked into another profile: action = %v, found = %v", action, found)
 	}
 }
 
