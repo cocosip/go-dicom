@@ -617,8 +617,19 @@ func TestReadValueData(t *testing.T) {
 		ctx := newParseContext()
 		ctx.reader = bytes.NewReader(make([]byte, 100))
 
-		if _, err := ctx.readValueData(parseReadBufferSize * 2); err == nil {
-			t.Fatal("readValueData() should fail when the stream is shorter than the declared length")
+		_, err := ctx.readValueData(parseReadBufferSize * 2)
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("readValueData() error = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("DeclaredValueOnEmptyStream", func(t *testing.T) {
+		ctx := newParseContext()
+		ctx.reader = bytes.NewReader(nil)
+
+		_, err := ctx.readValueData(4)
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("readValueData() error = %v, want io.ErrUnexpectedEOF", err)
 		}
 	})
 

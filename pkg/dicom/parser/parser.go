@@ -1178,7 +1178,7 @@ func (p *parseContext) readValueData(length uint32) ([]byte, error) {
 	const chunkSize = uint32(parseReadBufferSize)
 	if length <= chunkSize {
 		data := make([]byte, length)
-		if _, err := io.ReadFull(p.reader, data); err != nil {
+		if err := readValueFull(p.reader, data); err != nil {
 			return nil, err
 		}
 		return data, nil
@@ -1201,12 +1201,26 @@ func (p *parseContext) readValueData(length uint32) ([]byte, error) {
 		}
 		offset := len(data)
 		data = data[:offset+int(n)]
-		if _, err := io.ReadFull(p.reader, data[offset:]); err != nil {
+		if err := readValueFull(p.reader, data[offset:]); err != nil {
 			return nil, err
 		}
 		remaining -= n
 	}
 	return data, nil
+}
+
+// readValueFull fills data with an element value. A declared length that the
+// stream cannot satisfy is reported as io.ErrUnexpectedEOF even when no byte was
+// available: io.ReadFull only returns io.EOF in that case, and callers rely on
+// the unexpected-EOF error to distinguish truncation from a clean end of stream.
+func readValueFull(r io.Reader, data []byte) error {
+	if _, err := io.ReadFull(r, data); err != nil {
+		if err == io.EOF {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	return nil
 }
 
 // readElementData handles reading element data based on size and read options.
