@@ -55,7 +55,9 @@ func (sp *SecurityProfile) LoadFromReader(reader io.Reader, options SecurityProf
 			}
 			continue
 		}
-		if _, err := regexp.Compile("(?i)" + tagPattern); err != nil {
+		// Only a wildcard row needs the regex compiler to prove the pattern is
+		// valid; exact tag rows are indexed and AddRule does not compile them.
+		if err := validateProfilePattern(tagPattern); err != nil {
 			return fmt.Errorf("profile line %d: invalid pattern %q: %w", lineNumber, tagPattern, err)
 		}
 
@@ -88,7 +90,19 @@ func (sp *SecurityProfile) LoadFromReader(reader io.Reader, options SecurityProf
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read profile after line %d: %w", lineNumber, err)
 	}
+	sp.rebuildExactActions()
 	return nil
+}
+
+// validateProfilePattern checks a profile row pattern without keeping the
+// compiled regex. Exact tag rows need no compilation; only wildcard rows can be
+// malformed.
+func validateProfilePattern(pattern string) error {
+	if _, ok := exactTagKey(pattern); ok {
+		return nil
+	}
+	_, err := regexp.Compile("(?i)" + pattern)
+	return err
 }
 
 func parseSecurityProfileAction(value string) (SecurityProfileAction, bool) {

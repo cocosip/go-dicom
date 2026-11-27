@@ -118,30 +118,25 @@ func (d *Directory) AddFile(file *parser.ParseResult, fileID FileID) (*Entry, er
 
 	diagnosticsMark := len(d.diagnostics)
 
-	patient, patientCreated, err := d.findOrCreate(nil, d.roots, RecordPatient, patientKey, file.Dataset)
+	patient, patientCreated, err := d.findOrCreate(nil, RecordPatient, patientKey, file.Dataset)
 	if err != nil {
 		d.rollbackAdd(nil, nil, nil, false, false, false, diagnosticsMark)
 		return nil, err
 	}
-	if patientCreated {
-		d.roots = append(d.roots, patient)
-	}
 
-	study, studyCreated, err := d.findOrCreate(patient, patient.children, RecordStudy, studyUID, file.Dataset)
+	study, studyCreated, err := d.findOrCreate(patient, RecordStudy, studyUID, file.Dataset)
 	if err != nil {
 		d.rollbackAdd(patient, nil, nil, patientCreated, false, false, diagnosticsMark)
 		return nil, err
 	}
-	series, seriesCreated, err := d.findOrCreate(study, study.children, RecordSeries, seriesUID, file.Dataset)
+	series, seriesCreated, err := d.findOrCreate(study, RecordSeries, seriesUID, file.Dataset)
 	if err != nil {
 		d.rollbackAdd(patient, study, nil, patientCreated, studyCreated, false, diagnosticsMark)
 		return nil, err
 	}
 
-	for _, current := range series.children {
-		if current.key == instanceUID {
-			return &Entry{Patient: patient, Study: study, Series: series, Instance: current}, nil
-		}
+	if current := series.childByKey(instanceUID); current != nil {
+		return &Entry{Patient: patient, Study: study, Series: series, Instance: current}, nil
 	}
 
 	// PS3.3 F.2.1 rule 6: a File of the File-set may be referenced by at most
@@ -233,13 +228,11 @@ func representativeIconFrame(ds *dataset.Dataset) int {
 	return frame
 }
 
-func (d *Directory) findOrCreate(parent *Record, records []*Record, recordType RecordType, key string, source *dataset.Dataset) (*Record, bool, error) {
-	for _, record := range records {
-		// An empty key means the record carries no attribute to merge on; never
-		// let two keyless records collide.
-		if key != "" && record.recordType == recordType && record.key == key {
-			return record, false, nil
-		}
+// findOrCreate returns the record matching recordType and key under parent, or
+// creates and attaches one. A nil parent means the root level.
+func (d *Directory) findOrCreate(parent *Record, recordType RecordType, key string, source *dataset.Dataset) (*Record, bool, error) {
+	if existing := d.findChild(parent, recordType, key); existing != nil {
+		return existing, false, nil
 	}
 	record, err := d.newRecord(recordType, key, source)
 	if err != nil {
@@ -247,21 +240,53 @@ func (d *Directory) findOrCreate(parent *Record, records []*Record, recordType R
 	}
 	if parent != nil {
 		parent.addChild(record)
+	} else {
+		d.addRoot(record)
 	}
 	return record, true, nil
+}
+
+// findChild resolves a merge target through the record key indexes instead of
+// scanning every child of the parent.
+func (d *Directory) findChild(parent *Record, recordType RecordType, key string) *Record {
+	if key == "" {
+		return nil
+	}
+	if parent == nil {
+		if record := d.rootByKey(key); record != nil && record.recordType == recordType {
+			return record
+		}
+		return firstTypedRecord(d.roots, recordType, key)
+	}
+	if record := parent.childByKey(key); record != nil && record.recordType == recordType {
+		return record
+	}
+	return firstTypedRecord(parent.children, recordType, key)
+}
+
+// firstTypedRecord keeps the original first-match order for a malformed
+// directory that holds same-key records of different types under one parent:
+// the key index points at the first same-key record regardless of its type.
+func firstTypedRecord(records []*Record, recordType RecordType, key string) *Record {
+	for _, record := range records {
+		if record != nil && record.recordType == recordType && record.key == key {
+			return record
+		}
+	}
+	return nil
 }
 
 // rollbackAdd detaches the records a failed AddFile created and discards the
 // diagnostics it appended, restoring the directory to its previous state.
 func (d *Directory) rollbackAdd(patient, study, series *Record, patientCreated, studyCreated, seriesCreated bool, diagnosticsMark int) {
 	if seriesCreated && study != nil {
-		study.children = removeRecord(study.children, series)
+		study.removeChild(series)
 	}
 	if studyCreated && patient != nil {
-		patient.children = removeRecord(patient.children, study)
+		patient.removeChild(study)
 	}
 	if patientCreated {
-		d.roots = removeRecord(d.roots, patient)
+		d.removeRoot(patient)
 	}
 	if len(d.diagnostics) > diagnosticsMark {
 		d.diagnostics = d.diagnostics[:diagnosticsMark]

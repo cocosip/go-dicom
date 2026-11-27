@@ -54,6 +54,13 @@ type Service struct {
 	assoc   *association.Association
 	assocMu sync.RWMutex
 
+	// assocSnapshot caches the immutable association snapshot attached to events
+	// and metrics, which every PDU emits. nil means "rebuild on the next
+	// emission"; assocSnapshotMu serializes rebuilds against invalidation so a
+	// stale snapshot can never be published after an association update.
+	assocSnapshot   atomic.Pointer[observability.Association]
+	assocSnapshotMu sync.Mutex
+
 	// State management
 	state   State
 	stateMu sync.RWMutex
@@ -310,6 +317,7 @@ func (s *Service) SetAssociation(assoc *association.Association) {
 		s.calledAE = assoc.CalledAE
 	}
 	s.assocMu.Unlock()
+	s.invalidateAssociationSnapshot()
 	s.configureAsyncOperationSlots(assoc)
 }
 

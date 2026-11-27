@@ -11,7 +11,6 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
-	"math"
 
 	"github.com/cocosip/go-dicom/pkg/imaging/colorconv"
 	"github.com/cocosip/go-dicom/pkg/imaging/lut"
@@ -176,6 +175,9 @@ func (e *ImageExporter) RenderGrayscaleImageWithBitDepth(
 	if width*height >= 1<<uint(effectiveStored) {
 		precalc = e.precalculatedLUT(effectiveStored, isSigned)
 	}
+	// The stored-value layout is fixed for the whole frame, so derive the
+	// shift, mask and sign handling once instead of per pixel.
+	shift, mask, signBit, signedOffset := storedValueLayout(bitsAllocated, bitsStored, highBit)
 
 	for y := 0; y < height; y++ {
 		row := y * img.Stride
@@ -191,13 +193,16 @@ func (e *ImageExporter) RenderGrayscaleImageWithBitDepth(
 			case 4:
 				raw = uint64(binary.LittleEndian.Uint32(pixelData[pixelIndex:]))
 			}
-			pixelValue := storedPixelValue(raw, bitsAllocated, bitsStored, highBit, isSigned)
+			stored := int64((raw >> shift) & mask)
+			if isSigned && stored&signBit != 0 {
+				stored -= signedOffset
+			}
 
 			var grayValue uint8
 			if precalc != nil {
-				grayValue = clampRenderByte(precalc.Transform(pixelValue))
+				grayValue = precalc.TransformByte(stored)
 			} else {
-				grayValue = clampRenderByte(pipelineLUT.Transform(pixelValue))
+				grayValue = clampRenderByte(pipelineLUT.Transform(float64(stored)))
 			}
 
 			// Invert for MONOCHROME1
@@ -246,23 +251,22 @@ func newPrecalculatedLUT(source lut.LUT, bitsStored int, isSigned bool) *lut.Pre
 	return lut.NewPrecalculatedLUT(source, 0, (1<<uint(bitsStored))-1)
 }
 
-func storedPixelValue(raw uint64, bitsAllocated, bitsStored, highBit int, signed bool) float64 {
+// storedValueLayout resolves the bit layout used to extract one sample from a
+// raw word: the right shift, the BitsStored mask, the sign bit and the value to
+// subtract for a negative sample. It is fixed per frame, so the pixel loop
+// derives it once.
+func storedValueLayout(bitsAllocated, bitsStored, highBit int) (shift uint, mask uint64, signBit, signedOffset int64) {
 	if bitsStored <= 0 || bitsStored > bitsAllocated {
 		bitsStored = bitsAllocated
 	}
 	if highBit+1 < bitsStored || highBit >= bitsAllocated {
 		highBit = bitsStored - 1
 	}
-	shift := highBit + 1 - bitsStored
-	mask := uint64(1)<<uint(bitsStored) - 1
-	value := (raw >> uint(shift)) & mask
-	if signed {
-		signBit := uint64(1) << uint(bitsStored-1)
-		if value&signBit != 0 {
-			return float64(int64(value) - int64(uint64(1)<<uint(bitsStored)))
-		}
-	}
-	return float64(value)
+	shift = uint(highBit + 1 - bitsStored)
+	mask = uint64(1)<<uint(bitsStored) - 1
+	signBit = int64(1) << uint(bitsStored-1)
+	signedOffset = int64(mask) + 1
+	return shift, mask, signBit, signedOffset
 }
 
 // ExportRGB exports RGB pixel data to an image format
@@ -356,14 +360,18 @@ func (e *ImageExporter) RenderRGBImageWithBitDepth(
 	return img, nil
 }
 
+// clampRenderByte converts a LUT output to an 8-bit display byte. It clamps to
+// [0,255] and rounds halves up, which matches math.Round for the values the
+// pipeline produces while avoiding a call in the per-pixel path. NaN and
+// negative values map to 0 through the inverted comparison.
 func clampRenderByte(value float64) uint8 {
-	if value < 0 {
+	if !(value > 0) {
 		return 0
 	}
-	if value > 255 {
+	if value >= 255 {
 		return 255
 	}
-	return uint8(math.Round(value))
+	return uint8(value + 0.5)
 }
 
 // RenderRGBAImage renders interleaved straight-alpha RGBA pixel data.

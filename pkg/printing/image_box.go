@@ -111,12 +111,31 @@ func (ib *ImageBox) ImageSequence() (*dataset.Dataset, error) {
 	if ib == nil {
 		return nil, fmt.Errorf("printing: nil ImageBox")
 	}
+	sequence, err := ib.imageSequenceView()
+	if err != nil || sequence == nil {
+		return sequence, err
+	}
+	if ib.imageSequence == nil {
+		// The view was built from the legacy buffer and already owns its bytes.
+		return sequence, nil
+	}
+	result, err := sequence.DeepCloneChecked()
+	if err != nil {
+		return nil, fmt.Errorf("printing: clone Image Box sequence: %w", err)
+	}
+	return result, nil
+}
+
+// imageSequenceView returns the stored preformatted image sequence item without
+// cloning it, or a freshly built item when only legacy image data is present.
+// Callers must treat the stored item as read-only; ImageSequence returns the
+// independent copy.
+func (ib *ImageBox) imageSequenceView() (*dataset.Dataset, error) {
+	if ib == nil {
+		return nil, fmt.Errorf("printing: nil ImageBox")
+	}
 	if ib.imageSequence != nil {
-		result, err := ib.imageSequence.DeepCloneChecked()
-		if err != nil {
-			return nil, fmt.Errorf("printing: clone Image Box sequence: %w", err)
-		}
-		return result, nil
+		return ib.imageSequence, nil
 	}
 	imageData := ib.GetImageData()
 	if len(imageData) == 0 {
@@ -170,7 +189,7 @@ func (ib *ImageBox) ValidateImageAttributes() error {
 	if ib == nil {
 		return fmt.Errorf("printing: nil ImageBox")
 	}
-	sequence, err := ib.ImageSequence()
+	sequence, err := ib.imageSequenceView()
 	if err != nil {
 		return err
 	}

@@ -159,6 +159,13 @@ type parseContext struct {
 	firstDatasetTagRaw [4]byte
 	hasFirstDatasetTag bool
 
+	// Header scratch buffers. The parser is single-threaded, so reading a tag,
+	// VR or length into these fields avoids a heap allocation per element
+	// (slices of local arrays escape through the io.Reader interface).
+	tagRaw [4]byte
+	vrRaw  [2]byte
+	lenRaw [4]byte
+
 	// Context for cancellation. Checked before blocking reads.
 	ctx context.Context
 
@@ -202,6 +209,19 @@ type parseContext struct {
 
 // parseReadBufferSize is the read buffer used for the sequential parse path.
 const parseReadBufferSize = 64 * 1024
+
+// parseReaderPool reuses the 64 KiB parse buffer across Parse calls. The
+// buffer is dropped with Reset(nil) before reuse so it never pins a source.
+var parseReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, parseReadBufferSize)
+	},
+}
+
+func releaseParseReader(br *bufio.Reader) {
+	br.Reset(nil)
+	parseReaderPool.Put(br)
+}
 
 type privateCreatorScope map[uint32]*tag.PrivateCreator
 
@@ -467,16 +487,22 @@ func (p *parseContext) parse(r io.Reader) (*ParseResult, error) {
 		if p.stopBeforePixelData || p.stopAtTag != nil {
 			p.reader = p.seekableReader
 		} else {
-			p.bufferedReader = bufio.NewReaderSize(p.seekableReader, parseReadBufferSize)
-			p.reader = p.bufferedReader
+			br := parseReaderPool.Get().(*bufio.Reader)
+			br.Reset(p.seekableReader)
+			p.bufferedReader = br
+			p.reader = br
 			// Leave a caller-supplied seekable reader at the logical end of the
 			// parsed data rather than up to one buffer ahead.
+			defer releaseParseReader(br)
 			defer p.rewindBuffered()
 		}
 	} else {
 		// Wrap reader with context cancellation support so every Read checks
 		// ctx.Err(). Buffer non-seekable readers to cut per-field Read syscalls.
-		p.reader = bufio.NewReaderSize(&ctxReader{ctx: p.ctx, r: r}, parseReadBufferSize)
+		br := parseReaderPool.Get().(*bufio.Reader)
+		br.Reset(&ctxReader{ctx: p.ctx, r: r})
+		p.reader = br
+		defer releaseParseReader(br)
 	}
 
 	// Check if reader is an *os.File (for FileByteBuffer)
@@ -865,6 +891,42 @@ func (p *parseContext) saveFirstDatasetTag(raw [4]byte, metaElements int) {
 	}
 }
 
+// implicitVRDependentTags lists tags whose US/SS choice depends on Pixel
+// Representation (PS3.5 Table 6.2-1). It is read-only and shared by parses.
+var implicitVRDependentTags = map[uint32]bool{
+	tag.SmallestValidPixelValueRETIRED.ToUint32():        true,
+	tag.LargestValidPixelValueRETIRED.ToUint32():         true,
+	tag.SmallestImagePixelValue.ToUint32():               true,
+	tag.LargestImagePixelValue.ToUint32():                true,
+	tag.SmallestPixelValueInSeries.ToUint32():            true,
+	tag.LargestPixelValueInSeries.ToUint32():             true,
+	tag.SmallestImagePixelValueInPlaneRETIRED.ToUint32(): true,
+	tag.LargestImagePixelValueInPlaneRETIRED.ToUint32():  true,
+	tag.PixelPaddingValue.ToUint32():                     true,
+	tag.PixelPaddingRangeLimit.ToUint32():                true,
+	// LUT / palette descriptors: the first mapped value is US or SS depending
+	// on Pixel Representation (PS3.5 Table 6.2-1).
+	tag.LUTDescriptor.ToUint32():                                      true,
+	tag.GrayLookupTableDescriptorRETIRED.ToUint32():                   true,
+	tag.RedPaletteColorLookupTableDescriptor.ToUint32():               true,
+	tag.GreenPaletteColorLookupTableDescriptor.ToUint32():             true,
+	tag.BluePaletteColorLookupTableDescriptor.ToUint32():              true,
+	tag.LargeRedPaletteColorLookupTableDescriptorRETIRED.ToUint32():   true,
+	tag.LargeGreenPaletteColorLookupTableDescriptorRETIRED.ToUint32(): true,
+	tag.LargeBluePaletteColorLookupTableDescriptorRETIRED.ToUint32():  true,
+	// Real World Value and Histogram mapped values are likewise US or SS.
+	tag.RealWorldValueFirstValueMapped.ToUint32(): true,
+	tag.RealWorldValueLastValueMapped.ToUint32():  true,
+	tag.HistogramFirstBinValue.ToUint32():         true,
+	tag.HistogramLastBinValue.ToUint32():          true,
+	// Further PS3.5 Table 6.2-1 attributes whose VR depends on Pixel
+	// Representation and that are registered as US or SS.
+	tag.ZeroVelocityPixelValue.ToUint32():     true,
+	tag.MappedPixelValue.ToUint32():           true,
+	tag.PerimeterValueRETIRED.ToUint32():      true,
+	tag.GrayLookupTableDataRETIRED.ToUint32(): true,
+}
+
 // normalizeImplicitVR resolves dictionary entries whose US/SS choice depends
 // on Pixel Representation. The value may appear before or after the
 // dependent element, so this runs after the dataset has been read.
@@ -872,50 +934,18 @@ func (p *parseContext) normalizeImplicitVR(ds *dataset.Dataset) error {
 	if ds == nil || p.isExplicitVR {
 		return nil
 	}
-	dependentTags := map[uint32]bool{
-		tag.SmallestValidPixelValueRETIRED.ToUint32():        true,
-		tag.LargestValidPixelValueRETIRED.ToUint32():         true,
-		tag.SmallestImagePixelValue.ToUint32():               true,
-		tag.LargestImagePixelValue.ToUint32():                true,
-		tag.SmallestPixelValueInSeries.ToUint32():            true,
-		tag.LargestPixelValueInSeries.ToUint32():             true,
-		tag.SmallestImagePixelValueInPlaneRETIRED.ToUint32(): true,
-		tag.LargestImagePixelValueInPlaneRETIRED.ToUint32():  true,
-		tag.PixelPaddingValue.ToUint32():                     true,
-		tag.PixelPaddingRangeLimit.ToUint32():                true,
-		// LUT / palette descriptors: the first mapped value is US or SS depending
-		// on Pixel Representation (PS3.5 Table 6.2-1).
-		tag.LUTDescriptor.ToUint32():                                      true,
-		tag.GrayLookupTableDescriptorRETIRED.ToUint32():                   true,
-		tag.RedPaletteColorLookupTableDescriptor.ToUint32():               true,
-		tag.GreenPaletteColorLookupTableDescriptor.ToUint32():             true,
-		tag.BluePaletteColorLookupTableDescriptor.ToUint32():              true,
-		tag.LargeRedPaletteColorLookupTableDescriptorRETIRED.ToUint32():   true,
-		tag.LargeGreenPaletteColorLookupTableDescriptorRETIRED.ToUint32(): true,
-		tag.LargeBluePaletteColorLookupTableDescriptorRETIRED.ToUint32():  true,
-		// Real World Value and Histogram mapped values are likewise US or SS.
-		tag.RealWorldValueFirstValueMapped.ToUint32(): true,
-		tag.RealWorldValueLastValueMapped.ToUint32():  true,
-		tag.HistogramFirstBinValue.ToUint32():         true,
-		tag.HistogramLastBinValue.ToUint32():          true,
-		// Further PS3.5 Table 6.2-1 attributes whose VR depends on Pixel
-		// Representation and that are registered as US or SS.
-		tag.ZeroVelocityPixelValue.ToUint32():     true,
-		tag.MappedPixelValue.ToUint32():           true,
-		tag.PerimeterValueRETIRED.ToUint32():      true,
-		tag.GrayLookupTableDataRETIRED.ToUint32(): true,
-	}
 	dictionary := p.dictionary
 	if dictionary == nil {
 		dictionary = dict.Default()
 	}
-	return p.normalizeImplicitVRDataset(ds, nil, dependentTags, dictionary)
+	return p.normalizeImplicitVRDataset(ds, nil, implicitVRDependentTags, dictionary)
 }
 
 func (p *parseContext) normalizeImplicitVRDataset(ds *dataset.Dataset, inherited *uint16, dependentTags map[uint32]bool, dictionary *dict.Dictionary) error {
 	if ds == nil {
 		return nil
 	}
+	elements := ds.Elements()
 	current := inherited
 	if representationElement, ok := ds.Get(tag.PixelRepresentation); ok {
 		if representation, ok := representationElement.(*element.UnsignedShort); ok {
@@ -926,7 +956,7 @@ func (p *parseContext) normalizeImplicitVRDataset(ds *dataset.Dataset, inherited
 		}
 	}
 	if current != nil && *current == 1 {
-		for _, elem := range ds.Elements() {
+		for _, elem := range elements {
 			if elem == nil || !dependentTags[elem.Tag().ToUint32()] {
 				continue
 			}
@@ -954,7 +984,7 @@ func (p *parseContext) normalizeImplicitVRDataset(ds *dataset.Dataset, inherited
 			}
 		}
 	}
-	for _, elem := range ds.Elements() {
+	for _, elem := range elements {
 		sequence, ok := elem.(*dataset.Sequence)
 		if !ok {
 			continue
@@ -1040,7 +1070,8 @@ func (p *parseContext) readDataset() (*dataset.Dataset, error) {
 
 	var firstTag *tag.Tag
 	if p.hasFirstDatasetTag {
-		firstTag = decodeTag(p.firstDatasetTagRaw, p.byteOrder)
+		raw := p.firstDatasetTagRaw
+		firstTag = p.decodeRawTag(raw)
 		p.hasFirstDatasetTag = false
 	}
 
@@ -1135,16 +1166,45 @@ func isEncapsulatedPixelDataTag(t *tag.Tag) bool {
 // readValueData reads exactly length bytes without pre-allocating the declared
 // length up front, so a malformed (or merely over-stated) length cannot force a
 // huge allocation before the data — or an EOF — is actually read.
+//
+// Values up to parseReadBufferSize are allocated once at their exact size.
+// Larger values are read in 64 KiB chunks into a buffer that doubles as needed,
+// so the peak allocation stays near the payload size and there is no final
+// full-size copy like io.ReadAll's exact-size append.
 func (p *parseContext) readValueData(length uint32) ([]byte, error) {
 	if length == 0 {
 		return []byte{}, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(p.reader, int64(length)))
-	if err != nil {
-		return nil, err
+	const chunkSize = uint32(parseReadBufferSize)
+	if length <= chunkSize {
+		data := make([]byte, length)
+		if _, err := io.ReadFull(p.reader, data); err != nil {
+			return nil, err
+		}
+		return data, nil
 	}
-	if uint32(len(data)) != length {
-		return nil, io.ErrUnexpectedEOF
+
+	data := make([]byte, 0, chunkSize)
+	for remaining := length; remaining > 0; {
+		n := remaining
+		if n > chunkSize {
+			n = chunkSize
+		}
+		if cap(data)-len(data) < int(n) {
+			newCap := cap(data) * 2
+			if newCap < len(data)+int(n) {
+				newCap = len(data) + int(n)
+			}
+			grown := make([]byte, len(data), newCap)
+			copy(grown, data)
+			data = grown
+		}
+		offset := len(data)
+		data = data[:offset+int(n)]
+		if _, err := io.ReadFull(p.reader, data[offset:]); err != nil {
+			return nil, err
+		}
+		remaining -= n
 	}
 	return data, nil
 }
@@ -1278,29 +1338,35 @@ func (p *parseContext) readTag() (*tag.Tag, error) {
 
 // readTagWithRaw reads a DICOM tag and returns both decoded tag and raw bytes.
 func (p *parseContext) readTagWithRaw() (*tag.Tag, [4]byte, error) {
-	var raw [4]byte
-	if _, err := io.ReadFull(p.reader, raw[:]); err != nil {
-		return nil, raw, err
+	if _, err := io.ReadFull(p.reader, p.tagRaw[:]); err != nil {
+		return nil, [4]byte{}, err
 	}
-	return decodeTag(raw, p.byteOrder), raw, nil
+	return p.decodeCurrentTag(), p.tagRaw, nil
 }
 
-func decodeTag(raw [4]byte, order binary.ByteOrder) *tag.Tag {
-	if order == nil {
-		order = binary.LittleEndian
+// decodeCurrentTag decodes the tag in tagRaw using the current byte order.
+func (p *parseContext) decodeCurrentTag() *tag.Tag {
+	return p.decodeRawTag(p.tagRaw)
+}
+
+// decodeRawTag decodes raw tag bytes using the current byte order. It avoids
+// slicing a local array into the binary.ByteOrder interface, which would move
+// the array to the heap.
+func (p *parseContext) decodeRawTag(raw [4]byte) *tag.Tag {
+	if p.byteOrder == binary.BigEndian {
+		return tag.New(uint16(raw[0])<<8|uint16(raw[1]), uint16(raw[2])<<8|uint16(raw[3]))
 	}
-	return tag.New(order.Uint16(raw[0:2]), order.Uint16(raw[2:4]))
+	return tag.New(uint16(raw[0])|uint16(raw[1])<<8, uint16(raw[2])|uint16(raw[3])<<8)
 }
 
 // readVR reads the Value Representation.
 func (p *parseContext) readVR(t *tag.Tag) (*vr.VR, error) {
 	if p.isExplicitVR {
 		// Read 2-byte VR code
-		var vrBytes [2]byte
-		if _, err := io.ReadFull(p.reader, vrBytes[:]); err != nil {
+		if _, err := io.ReadFull(p.reader, p.vrRaw[:]); err != nil {
 			return nil, err
 		}
-		v, err := vr.ParseBytes(vrBytes[:])
+		v, err := vr.ParseBytes(p.vrRaw[:])
 		if err != nil {
 			if p.strictVR {
 				return nil, err
@@ -1348,20 +1414,24 @@ func (p *parseContext) readVR(t *tag.Tag) (*vr.VR, error) {
 
 // readUint16 reads a 2-byte value in the current byte order without allocating.
 func (p *parseContext) readUint16() (uint16, error) {
-	var raw [2]byte
-	if _, err := io.ReadFull(p.reader, raw[:]); err != nil {
+	if _, err := io.ReadFull(p.reader, p.lenRaw[:2]); err != nil {
 		return 0, err
 	}
-	return p.byteOrder.Uint16(raw[:]), nil
+	if p.byteOrder == binary.BigEndian {
+		return binary.BigEndian.Uint16(p.lenRaw[:2]), nil
+	}
+	return binary.LittleEndian.Uint16(p.lenRaw[:2]), nil
 }
 
 // readUint32 reads a 4-byte value in the current byte order without allocating.
 func (p *parseContext) readUint32() (uint32, error) {
-	var raw [4]byte
-	if _, err := io.ReadFull(p.reader, raw[:]); err != nil {
+	if _, err := io.ReadFull(p.reader, p.lenRaw[:4]); err != nil {
 		return 0, err
 	}
-	return p.byteOrder.Uint32(raw[:]), nil
+	if p.byteOrder == binary.BigEndian {
+		return binary.BigEndian.Uint32(p.lenRaw[:4]), nil
+	}
+	return binary.LittleEndian.Uint32(p.lenRaw[:4]), nil
 }
 
 // readLength reads the value length field.
@@ -1377,8 +1447,7 @@ func (p *parseContext) readLength(v *vr.VR) (uint32, error) {
 		}
 
 		// 32-bit length: skip 2 reserved bytes first
-		var reserved [2]byte
-		if _, err := io.ReadFull(p.reader, reserved[:]); err != nil {
+		if _, err := io.ReadFull(p.reader, p.lenRaw[:2]); err != nil {
 			return 0, err
 		}
 
@@ -1418,8 +1487,7 @@ func (p *parseContext) readSequence(t *tag.Tag, length uint32) (*dataset.Sequenc
 			// Check for Sequence Delimitation Item (FFFE,E0DD)
 			if itemTag.Group() == 0xFFFE && itemTag.Element() == 0xE0DD {
 				// Read and discard length
-				var delimitLength uint32
-				if err := binary.Read(p.reader, p.byteOrder, &delimitLength); err != nil {
+				if _, err := p.readUint32(); err != nil {
 					return nil, err
 				}
 				break
@@ -1428,8 +1496,7 @@ func (p *parseContext) readSequence(t *tag.Tag, length uint32) (*dataset.Sequenc
 			// Tolerate a redundant Item Delimitation Item; some
 			// implementations emit one after a defined-length item.
 			if itemTag.Group() == 0xFFFE && itemTag.Element() == 0xE00D {
-				var delimitLength uint32
-				if err := binary.Read(p.reader, p.byteOrder, &delimitLength); err != nil {
+				if _, err := p.readUint32(); err != nil {
 					return nil, err
 				}
 				continue
@@ -1441,8 +1508,8 @@ func (p *parseContext) readSequence(t *tag.Tag, length uint32) (*dataset.Sequenc
 			}
 
 			// Read item length
-			var itemLength uint32
-			if err := binary.Read(p.reader, p.byteOrder, &itemLength); err != nil {
+			itemLength, err := p.readUint32()
+			if err != nil {
 				return nil, err
 			}
 
@@ -1471,8 +1538,7 @@ func (p *parseContext) readSequence(t *tag.Tag, length uint32) (*dataset.Sequenc
 				// Tolerate a redundant Item Delimitation Item after a
 				// defined-length item.
 				if itemTag.Group() == 0xFFFE && itemTag.Element() == 0xE00D {
-					var delimitLength uint32
-					if err := binary.Read(p.reader, p.byteOrder, &delimitLength); err != nil {
+					if _, err := p.readUint32(); err != nil {
 						return err
 					}
 					continue
@@ -1484,8 +1550,8 @@ func (p *parseContext) readSequence(t *tag.Tag, length uint32) (*dataset.Sequenc
 				}
 
 				// Read item length
-				var itemLength uint32
-				if err := binary.Read(p.reader, p.byteOrder, &itemLength); err != nil {
+				itemLength, err := p.readUint32()
+				if err != nil {
 					return err
 				}
 
@@ -1567,7 +1633,9 @@ func (p *parseContext) readItemDataset(length uint32) (*dataset.Dataset, error) 
 	defer item.SetAutoValidate(true)
 	privateCreators := make(privateCreatorScope)
 	savedEncoding := p.textEncoding
-	savedEncodings := append([]encoding.Encoding(nil), p.textEncodings...)
+	// Save the slice header, not a copy: updateTextEncoding replaces the slice
+	// instead of mutating it, so restoring the header is enough.
+	savedEncodings := p.textEncodings
 	defer func() {
 		p.textEncoding = savedEncoding
 		p.textEncodings = savedEncodings
@@ -1588,8 +1656,7 @@ func (p *parseContext) readItemDataset(length uint32) (*dataset.Dataset, error) 
 			// Check for Item Delimitation Item (FFFE,E00D)
 			if itemTag.Group() == 0xFFFE && itemTag.Element() == 0xE00D {
 				// Read and discard the length (should be 0)
-				var delimitLength uint32
-				if err := binary.Read(p.reader, p.byteOrder, &delimitLength); err != nil {
+				if _, err := p.readUint32(); err != nil {
 					return nil, err
 				}
 				break
@@ -1925,8 +1992,7 @@ func (p *parseContext) skipFragmentSequence() error {
 
 		// Sequence Delimitation Item (FFFE,E0DD)
 		if itemTag.Group() == 0xFFFE && itemTag.Element() == 0xE0DD {
-			var delimLength uint32
-			if err := binary.Read(p.reader, p.byteOrder, &delimLength); err != nil {
+			if _, err := p.readUint32(); err != nil {
 				return fmt.Errorf("failed to read sequence delimitation length: %w", err)
 			}
 			return nil
@@ -1937,8 +2003,8 @@ func (p *parseContext) skipFragmentSequence() error {
 			return fmt.Errorf("expected Item tag (FFFE,E000) in fragment sequence, got %s", itemTag)
 		}
 
-		var itemLength uint32
-		if err := binary.Read(p.reader, p.byteOrder, &itemLength); err != nil {
+		itemLength, err := p.readUint32()
+		if err != nil {
 			return fmt.Errorf("failed to read fragment item length: %w", err)
 		}
 		if itemLength == 0xFFFFFFFF {
@@ -2007,8 +2073,7 @@ func (p *parseContext) readFragmentSequence(t *tag.Tag, vrValue *vr.VR) (element
 		// Check if this is Sequence Delimitation Item (FFFE,E0DD)
 		if itemTag.Group() == 0xFFFE && itemTag.Element() == 0xE0DD {
 			// Read and discard the length (should be 0)
-			var delimLength uint32
-			if err := binary.Read(p.reader, p.byteOrder, &delimLength); err != nil {
+			if _, err := p.readUint32(); err != nil {
 				return nil, fmt.Errorf("failed to read sequence delimitation length: %w", err)
 			}
 			// End of fragment sequence
@@ -2021,8 +2086,8 @@ func (p *parseContext) readFragmentSequence(t *tag.Tag, vrValue *vr.VR) (element
 		}
 
 		// Read item length
-		var itemLength uint32
-		if err := binary.Read(p.reader, p.byteOrder, &itemLength); err != nil {
+		itemLength, err := p.readUint32()
+		if err != nil {
 			return nil, fmt.Errorf("failed to read fragment item length: %w", err)
 		}
 		if itemLength == 0xFFFFFFFF {

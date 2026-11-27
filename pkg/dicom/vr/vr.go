@@ -147,6 +147,18 @@ const (
 	padSpace byte = 0x20
 )
 
+// registryByBytes indexes the two-byte VR codes. ParseBytes is called once per
+// explicit-VR element, so a [2]byte key avoids converting the code to a string.
+var registryByBytes = func() map[[2]byte]*VR {
+	lookup := make(map[[2]byte]*VR, len(registry))
+	for code, value := range registry {
+		if len(code) == 2 {
+			lookup[[2]byte{code[0], code[1]}] = value
+		}
+	}
+	return lookup
+}()
+
 // Parse parses a VR from its string code.
 // Returns an error if the VR code is unknown.
 func Parse(code string) (*VR, error) {
@@ -164,13 +176,11 @@ func ParseBytes(b []byte) (*VR, error) {
 		return nil, fmt.Errorf("VR byte slice must be at least 2 bytes, got %d", len(b))
 	}
 
-	// Convert bytes to string and lookup in registry
-	code := string(b[0:2])
-	if vr, ok := registry[code]; ok {
-		return vr, nil
+	if v, ok := registryByBytes[[2]byte{b[0], b[1]}]; ok {
+		return v, nil
 	}
 
-	return nil, fmt.Errorf("unknown VR code: '%s'", code)
+	return nil, fmt.Errorf("unknown VR code: '%s'", string(b[0:2]))
 }
 
 // TryParse attempts to parse a VR from its string code.

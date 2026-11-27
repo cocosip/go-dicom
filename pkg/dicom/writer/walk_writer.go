@@ -4,7 +4,6 @@
 package writer
 
 import (
-	"encoding/binary"
 	"fmt"
 	"math"
 
@@ -268,7 +267,9 @@ func (w *Writer) writeDatasetWithWalk(ds *dataset.Dataset, lengths *walkLengths)
 }
 
 func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction, error) {
-	path := dataset.FormatPath(event.Path)
+	// Path strings are only needed to key sequence/item lengths and skipped
+	// containers; formatting them for every element made WalkElement pay for a
+	// tag string join it never uses.
 	switch event.Kind {
 	case dataset.WalkElement:
 		if e.writer.skipRootElement(e.root, event) {
@@ -278,7 +279,7 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 
 	case dataset.WalkSequenceBegin:
 		if e.writer.skipRootElement(e.root, event) {
-			e.skipped[path] = event.Kind
+			e.skipped[dataset.FormatPath(event.Path)] = event.Kind
 			return dataset.WalkSkipChildren, nil
 		}
 		sequence := event.Element.(*dataset.Sequence)
@@ -292,7 +293,7 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 		}
 		length := uint32(math.MaxUint32)
 		if e.writer.explicitLengthSequences {
-			length = e.lengths.sequences[path]
+			length = e.lengths.sequences[dataset.FormatPath(event.Path)]
 		}
 		return dataset.WalkContinue, e.writer.writeLength(vr.SQ, length)
 
@@ -305,9 +306,9 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 		}
 		length := uint32(math.MaxUint32)
 		if e.writer.explicitLengthSequenceItems {
-			length = e.lengths.items[path]
+			length = e.lengths.items[dataset.FormatPath(event.Path)]
 		}
-		return dataset.WalkContinue, binary.Write(e.writer.writer, e.writer.byteOrder, length)
+		return dataset.WalkContinue, e.writer.writeUint32(length)
 
 	case dataset.WalkSequenceItemEnd:
 		if e.writer.explicitLengthSequenceItems {
@@ -316,14 +317,17 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 		return dataset.WalkContinue, e.writer.writeDelimiter(0xE00D)
 
 	case dataset.WalkSequenceEnd:
-		if e.consumeSkipped(path, dataset.WalkSequenceBegin) || e.writer.explicitLengthSequences {
+		if len(e.skipped) > 0 && e.consumeSkipped(dataset.FormatPath(event.Path), dataset.WalkSequenceBegin) {
+			return dataset.WalkContinue, nil
+		}
+		if e.writer.explicitLengthSequences {
 			return dataset.WalkContinue, nil
 		}
 		return dataset.WalkContinue, e.writer.writeDelimiter(0xE0DD)
 
 	case dataset.WalkFragmentBegin:
 		if e.writer.skipRootElement(e.root, event) {
-			e.skipped[path] = event.Kind
+			e.skipped[dataset.FormatPath(event.Path)] = event.Kind
 			return dataset.WalkSkipChildren, nil
 		}
 		fragments := event.Element.(*element.FragmentSequence)
@@ -333,7 +337,7 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 		return dataset.WalkContinue, e.writer.writeFragmentItem(event.Fragment)
 
 	case dataset.WalkFragmentEnd:
-		if e.consumeSkipped(path, dataset.WalkFragmentBegin) {
+		if len(e.skipped) > 0 && e.consumeSkipped(dataset.FormatPath(event.Path), dataset.WalkFragmentBegin) {
 			return dataset.WalkContinue, nil
 		}
 		return dataset.WalkContinue, e.writer.writeDelimiter(0xE0DD)
@@ -353,7 +357,7 @@ func (w *Writer) writeDelimiter(elementNumber uint16) error {
 	if err := w.writeTag(tag.New(0xFFFE, elementNumber)); err != nil {
 		return err
 	}
-	return binary.Write(w.writer, w.byteOrder, uint32(0))
+	return w.writeUint32(0)
 }
 
 func (w *Writer) writeFragmentBegin(fs *element.FragmentSequence, hasExtendedOffsetTable bool) error {
@@ -384,11 +388,11 @@ func (w *Writer) writeFragmentBegin(fs *element.FragmentSequence, hasExtendedOff
 	if len(offsets) > int(math.MaxUint32/4) {
 		return fmt.Errorf("offset table too large: %d entries", len(offsets))
 	}
-	if err := binary.Write(w.writer, w.byteOrder, uint32(len(offsets))*4); err != nil { // #nosec G115 -- checked above
+	if err := w.writeUint32(uint32(len(offsets)) * 4); err != nil { // #nosec G115 -- checked above
 		return fmt.Errorf("failed to write offset table length: %w", err)
 	}
 	for _, offset := range offsets {
-		if err := binary.Write(w.writer, w.byteOrder, offset); err != nil {
+		if err := w.writeUint32(offset); err != nil {
 			return fmt.Errorf("failed to write offset value: %w", err)
 		}
 	}
@@ -471,7 +475,7 @@ func (w *Writer) writeFragmentItem(fragment buffer.ByteBuffer) error {
 	if err := w.writeTag(tag.New(0xFFFE, 0xE000)); err != nil {
 		return fmt.Errorf("failed to write fragment item tag: %w", err)
 	}
-	if err := binary.Write(w.writer, w.byteOrder, paddedLength); err != nil {
+	if err := w.writeUint32(paddedLength); err != nil {
 		return fmt.Errorf("failed to write fragment length: %w", err)
 	}
 	written, err := fragment.WriteTo(w.writer)

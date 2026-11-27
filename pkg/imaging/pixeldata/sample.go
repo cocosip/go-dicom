@@ -83,6 +83,66 @@ func decodePixelSampleLE(data []byte, offset int, info *Info) (int64, bool) {
 	return int64(sample) - int64(1<<bitsStored), true
 }
 
+// preparedSamples decodes the stored-value samples of one native frame format.
+// Its fields restate what decodePixelSampleLE derives per call (sample width,
+// BitsStored/HighBit shift, mask, and signedness), so a loop can compute them
+// once per frame instead of once per sample.
+type preparedSamples struct {
+	bytesPerSample int
+	shift          uint
+	mask           uint32
+	sign           int64
+}
+
+// prepareSamples returns the decoder for info's native sample format. It
+// reports false for the formats the typed loops do not cover (1-bit packed
+// samples and widths other than 8, 16, and 32 bits), which keep the generic
+// per-sample decode path.
+func prepareSamples(info *Info) (preparedSamples, bool) {
+	if info == nil || info.BitsAllocated == 1 {
+		return preparedSamples{}, false
+	}
+	bytesPerSample := info.BytesAllocated()
+	if bytesPerSample != 1 && bytesPerSample != 2 && bytesPerSample != 4 {
+		return preparedSamples{}, false
+	}
+	bitsStored := info.BitsStored
+	if bitsStored == 0 || bitsStored > info.BitsAllocated {
+		bitsStored = info.BitsAllocated
+	}
+	highBit := info.HighBit
+	if highBit+1 < bitsStored {
+		highBit = bitsStored - 1
+	}
+	decoder := preparedSamples{
+		bytesPerSample: bytesPerSample,
+		shift:          uint(highBit + 1 - bitsStored),
+		mask:           uint32(1)<<bitsStored - 1,
+	}
+	if info.PixelRepresentation == pixel.SignedPixels {
+		// Sign extending with (value^sign)-sign leaves the value untouched when
+		// sign is zero, so unsigned samples skip the branch entirely.
+		decoder.sign = int64(1) << (bitsStored - 1)
+	}
+	return decoder, true
+}
+
+// value returns the sample at index exactly as decodePixelSampleLE would decode
+// it. Callers keep index inside frameSampleCount, so no bounds check is needed.
+func (p preparedSamples) value(frame []byte, index int) int64 {
+	var raw uint32
+	switch p.bytesPerSample {
+	case 1:
+		raw = uint32(frame[index])
+	case 2:
+		raw = uint32(binary.LittleEndian.Uint16(frame[index*2:]))
+	default:
+		raw = binary.LittleEndian.Uint32(frame[index*4:])
+	}
+	sample := int64((raw >> p.shift) & p.mask)
+	return (sample ^ p.sign) - p.sign
+}
+
 func frameSampleCount(frame []byte, info *Info) int {
 	if info == nil {
 		return 0

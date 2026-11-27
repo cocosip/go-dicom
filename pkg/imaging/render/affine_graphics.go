@@ -218,5 +218,5 @@ func sample(read rgbaReader, bounds image.Rectangle, x, y float64, mode interpol
 func blend(a, b, c, d uint8, tx, ty float64) uint8 {
 	top := float64(a)*(1-tx) + float64(b)*tx
 	bottom := float64(c)*(1-tx) + float64(d)*tx
-	return uint8(math.Round(top*(1-ty) + bottom*ty))
+	return clampRenderByte(top*(1-ty) + bottom*ty)
 }

@@ -162,3 +162,145 @@ func TestGrayscaleRenderingUsesCurrentWindowAfterCaching(t *testing.T) {
 		t.Fatalf("window change did not affect the rendered value %d", before.GrayAt(0, 0).Y)
 	}
 }
+
+// clampRenderByteReference is the previous implementation: clamp, then
+// math.Round. NaN is pinned to 0 because that is what the old conversion
+// produced on this platform.
+func clampRenderByteReference(value float64) uint8 {
+	if math.IsNaN(value) || value < 0 {
+		return 0
+	}
+	if value > 255 {
+		return 255
+	}
+	return uint8(math.Round(value))
+}
+
+func TestClampRenderByteMatchesRound(t *testing.T) {
+	edgeCases := []float64{
+		math.NaN(), math.Inf(1), math.Inf(-1),
+		-1e9, -0.4, -0.0001, 0, 0.4, 0.5, 0.5001, 1.5, 127.5,
+		254.4, 254.5, 254.9, 255, 255.4, 1e9,
+	}
+	for _, value := range edgeCases {
+		if got, want := clampRenderByte(value), clampRenderByteReference(value); got != want {
+			t.Fatalf("clampRenderByte(%v) = %d, want %d", value, got, want)
+		}
+	}
+	// Sweep the whole byte range at millipixel resolution, including the
+	// fractional values around every rounding boundary.
+	for milli := -1000; milli <= 256000; milli++ {
+		value := float64(milli) / 1000
+		if got, want := clampRenderByte(value), clampRenderByteReference(value); got != want {
+			t.Fatalf("clampRenderByte(%v) = %d, want %d", value, got, want)
+		}
+	}
+}
+
+// TestPrecalculatedTransformByteMatchesTransform guards the table fast path
+// against the float transform plus clamp it replaced.
+func TestPrecalculatedTransformByteMatchesTransform(t *testing.T) {
+	unsigned := NewImageExporter(NewGrayscalePipeline(1, 0, 128, 256, 0, 65535, false))
+	table := unsigned.precalculatedLUT(16, false)
+	if table == nil {
+		t.Fatal("precalculatedLUT(16) = nil, want a table")
+	}
+	source := unsigned.pipeline.LUT()
+	for value := int64(0); value <= 65535; value++ {
+		want := clampRenderByte(source.Transform(float64(value)))
+		if got := table.TransformByte(value); got != want {
+			t.Fatalf("TransformByte(%d) = %d, want %d", value, got, want)
+		}
+	}
+
+	signed := NewImageExporter(NewGrayscalePipeline(1, 0, 0, 4096, -2048, 2047, false))
+	signedTable := signed.precalculatedLUT(12, true)
+	if signedTable == nil {
+		t.Fatal("precalculatedLUT(12) = nil, want a table")
+	}
+	signedSource := signed.pipeline.LUT()
+	for value := int64(-2048); value <= 2047; value++ {
+		want := clampRenderByte(signedSource.Transform(float64(value)))
+		if got := signedTable.TransformByte(value); got != want {
+			t.Fatalf("TransformByte(%d) = %d, want %d", value, got, want)
+		}
+	}
+}
+
+// TestRenderGrayscaleStoredValueLayoutPreservesOutput renders frames whose
+// stored values need a shift, a mask and sign extension, and checks every pixel
+// against the LUT applied to the independently extracted stored value.
+func TestRenderGrayscaleStoredValueLayoutPreservesOutput(t *testing.T) {
+	t.Run("unsigned 8-bit precalculated", func(t *testing.T) {
+		const size = 16 // 256 pixels: exactly the 8-bit table size
+		pipeline := NewGrayscalePipeline(1, 0, 128, 256, 0, 255, false)
+		pixelData := make([]byte, size*size)
+		for i := range pixelData {
+			pixelData[i] = byte(i)
+		}
+		img, err := NewImageExporter(pipeline).RenderGrayscaleImageWithBitDepth(
+			pixelData, size, size, 8, 8, 7, false, "MONOCHROME2",
+		)
+		if err != nil {
+			t.Fatalf("RenderGrayscaleImageWithBitDepth() error = %v", err)
+		}
+		for i, raw := range pixelData {
+			want := clampRenderByte(pipeline.LUT().Transform(float64(raw)))
+			if got := img.Pix[i]; got != want {
+				t.Fatalf("pixel %d = %d, want %d", i, got, want)
+			}
+		}
+	})
+
+	t.Run("signed high bit shift", func(t *testing.T) {
+		const (
+			size       = 128 // 16384 pixels: builds the 12-bit table
+			bitsStored = 12
+			highBit    = 14
+		)
+		// 12 stored bits ending at bit 14, so the sample is shifted by 3.
+		pipeline := NewGrayscalePipeline(1, 0, 0, 4096, -2048, 2047, false)
+		pixelData := make([]byte, size*size*2)
+		stored := make([]int64, size*size)
+		for i := range stored {
+			value := int64((i*37)%4096) - 2048 // signed 12-bit domain
+			stored[i] = value
+			raw := uint16(value&0xFFF) << 3
+			binary.LittleEndian.PutUint16(pixelData[i*2:], raw)
+		}
+		img, err := NewImageExporter(pipeline).RenderGrayscaleImageWithBitDepth(
+			pixelData, size, size, 16, bitsStored, highBit, true, "MONOCHROME2",
+		)
+		if err != nil {
+			t.Fatalf("RenderGrayscaleImageWithBitDepth() error = %v", err)
+		}
+		source := pipeline.LUT()
+		for i, value := range stored {
+			want := clampRenderByte(source.Transform(float64(value)))
+			if got := img.Pix[i]; got != want {
+				t.Fatalf("pixel %d (stored %d) = %d, want %d", i, value, got, want)
+			}
+		}
+	})
+
+	t.Run("monochrome1 inversion", func(t *testing.T) {
+		const size = 16
+		pipeline := NewGrayscalePipeline(1, 0, 128, 256, 0, 255, false)
+		pixelData := make([]byte, size*size)
+		for i := range pixelData {
+			pixelData[i] = byte(i)
+		}
+		img, err := NewImageExporter(pipeline).RenderGrayscaleImageWithBitDepth(
+			pixelData, size, size, 8, 8, 7, false, "MONOCHROME1",
+		)
+		if err != nil {
+			t.Fatalf("RenderGrayscaleImageWithBitDepth() error = %v", err)
+		}
+		for i, raw := range pixelData {
+			want := 255 - clampRenderByte(pipeline.LUT().Transform(float64(raw)))
+			if got := img.Pix[i]; got != want {
+				t.Fatalf("pixel %d = %d, want %d", i, got, want)
+			}
+		}
+	})
+}

@@ -6,6 +6,7 @@ package render
 import (
 	"image"
 	"image/color"
+	"math"
 	"testing"
 
 	"github.com/cocosip/go-dicom/pkg/imaging/interpolation"
@@ -173,6 +174,31 @@ func gradientNRGBA() *image.NRGBA {
 		}
 	}
 	return img
+}
+
+// TestBlendMatchesRound verifies the clamp+0.5 conversion reproduces the
+// math.Round formula the bilinear blend used before, including the .5 boundary.
+func TestBlendMatchesRound(t *testing.T) {
+	neighbors := [][4]uint8{
+		{0, 0, 0, 0},
+		{255, 255, 255, 255},
+		{0, 255, 10, 200},
+		{127, 128, 129, 130},
+		{1, 2, 254, 253},
+	}
+	fractions := []float64{0, 0.1, 0.25, 0.5, 0.75, 0.9, 0.999}
+	for _, values := range neighbors {
+		for _, tx := range fractions {
+			for _, ty := range fractions {
+				top := float64(values[0])*(1-tx) + float64(values[1])*tx
+				bottom := float64(values[2])*(1-tx) + float64(values[3])*tx
+				want := uint8(math.Round(top*(1-ty) + bottom*ty))
+				if got := blend(values[0], values[1], values[2], values[3], tx, ty); got != want {
+					t.Fatalf("blend(%v, %v, %v) = %d, want %d", values, tx, ty, got, want)
+				}
+			}
+		}
+	}
 }
 
 func BenchmarkApplyAffine512Gray16(b *testing.B) {

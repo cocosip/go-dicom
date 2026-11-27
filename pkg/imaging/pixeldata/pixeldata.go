@@ -345,8 +345,16 @@ func (pd *Data) PaddingMask(frameIndex int) ([]bool, error) {
 	}
 
 	frame := pd.frames[frameIndex]
-	bytesPerSample := pd.Info.BytesAllocated()
 	mask := make([]bool, frameSampleCount(frame, pd.Info))
+	if decoder, typed := prepareSamples(pd.Info); typed {
+		for index := range mask {
+			value := decoder.value(frame, index)
+			mask[index] = value >= minimum && value <= maximum
+		}
+		return mask, nil
+	}
+
+	bytesPerSample := pd.Info.BytesAllocated()
 	for index := range mask {
 		offset := sampleOffset(index, pd.Info)
 		if pd.Info.BitsAllocated != 1 && offset+bytesPerSample > len(frame) {
@@ -457,6 +465,38 @@ func (pd *Data) AddFrame(ctx context.Context, frameData []byte) error {
 	}
 
 	// Update frame count
+	pd.Info.NumberOfFrames = len(pd.frames)
+
+	return nil
+}
+
+// AddFrameOwned appends frameData as a new frame without copying it, so a
+// producer that already allocated the frame can hand it over instead of paying
+// AddFrame's copy.
+//
+// The Data takes ownership of frameData: the caller must not read-modify-write
+// or reuse it afterwards. Frame size validation is identical to AddFrame; an
+// uncompressed frame is trimmed to its expected size.
+func (pd *Data) AddFrameOwned(frameData []byte) error {
+	if pd == nil || pd.Info == nil {
+		return fmt.Errorf("pixel data info is nil")
+	}
+	if !pd.Info.Encapsulated {
+		expectedSize := pd.Info.UncompressedFrameSize()
+		if len(frameData) < expectedSize {
+			return fmt.Errorf("frame data too small: got %d bytes, expected %d bytes",
+				len(frameData), expectedSize)
+		}
+		// Cap the capacity so a later append to this frame cannot write into the
+		// remainder of the caller's buffer.
+		pd.frames = append(pd.frames, frameData[:expectedSize:expectedSize])
+	} else {
+		if len(frameData) == 0 {
+			return fmt.Errorf("encapsulated frame data must not be empty")
+		}
+		pd.frames = append(pd.frames, frameData)
+	}
+
 	pd.Info.NumberOfFrames = len(pd.frames)
 
 	return nil

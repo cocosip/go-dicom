@@ -47,6 +47,14 @@ func ReadPDU(conn net.Conn, timeout time.Duration) (*pdu.RawPDU, error) {
 // ReadPDUMaxLength reads a PDU while applying the caller's negotiated payload limit.
 // A zero maxLength keeps the transport safety cap but does not add a negotiated limit.
 func ReadPDUMaxLength(conn net.Conn, timeout time.Duration, maxLength uint32) (*pdu.RawPDU, error) {
+	return ReadPDUMaxLengthInto(conn, timeout, maxLength, nil)
+}
+
+// ReadPDUMaxLengthInto is ReadPDUMaxLength with a reusable payload buffer: when
+// buffer is large enough, the returned PDU data aliases it and the read does not
+// allocate. A caller reusing the buffer must not use the previous PDU data after
+// the next read.
+func ReadPDUMaxLengthInto(conn net.Conn, timeout time.Duration, maxLength uint32, buffer []byte) (*pdu.RawPDU, error) {
 	// Set read deadline if timeout is specified
 	if timeout > 0 {
 		deadline := time.Now().Add(timeout)
@@ -58,7 +66,7 @@ func ReadPDUMaxLength(conn net.Conn, timeout time.Duration, maxLength uint32) (*
 	}
 
 	rawPDU := &pdu.RawPDU{}
-	if err := rawPDU.ReadMax(conn, maxLength); err != nil {
+	if err := rawPDU.ReadMaxInto(conn, maxLength, buffer); err != nil {
 		return nil, err
 	}
 	return rawPDU, nil

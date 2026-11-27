@@ -145,6 +145,14 @@ func (p *RawPDU) Read(r io.Reader) error {
 // negotiated limit. Payload data is read incrementally, so an announced length
 // that is never delivered holds at most about one chunk of memory.
 func (p *RawPDU) ReadMax(r io.Reader, maxLength uint32) error {
+	return p.ReadMaxInto(r, maxLength, nil)
+}
+
+// ReadMaxInto is ReadMax with a caller-owned payload buffer: when buffer has at
+// least Length bytes of capacity the payload is read into it without allocating,
+// and the resulting p.Data aliases buffer. The caller must not reuse buffer for
+// another read while the previous payload is still in use.
+func (p *RawPDU) ReadMaxInto(r io.Reader, maxLength uint32, buffer []byte) error {
 	// Read 6-byte header
 	var header [6]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
@@ -170,7 +178,7 @@ func (p *RawPDU) ReadMax(r io.Reader, maxLength uint32) error {
 	}
 
 	// Read PDU data
-	data, err := ReadPDUData(r, p.Length)
+	data, err := ReadPDUDataInto(r, p.Length, buffer)
 	if err != nil {
 		return fmt.Errorf("reading PDU data (length=%d): %w", p.Length, err)
 	}
@@ -186,8 +194,24 @@ func (p *RawPDU) ReadMax(r io.Reader, maxLength uint32) error {
 // announced length that is never delivered holds at most about one chunk of
 // memory instead of the full announced size.
 func ReadPDUData(r io.Reader, length uint32) ([]byte, error) {
+	return ReadPDUDataInto(r, length, nil)
+}
+
+// ReadPDUDataInto reads exactly length payload bytes from r, reusing buffer when
+// it already has enough capacity. The result aliases buffer in that case, so the
+// caller must not reuse it while the payload is still in use.
+func ReadPDUDataInto(r io.Reader, length uint32, buffer []byte) ([]byte, error) {
 	if length == 0 {
 		return nil, nil
+	}
+	if uint64(cap(buffer)) >= uint64(length) {
+		// The memory is already committed, so read it in one go instead of
+		// growing in chunks.
+		data := buffer[:length]
+		if _, err := io.ReadFull(r, data); err != nil {
+			return nil, err
+		}
+		return data, nil
 	}
 	if length <= pduDataChunkSize {
 		data := make([]byte, length)

@@ -15,6 +15,10 @@ type Record struct {
 	offset     uint32
 	children   []*Record
 	key        string
+	// childIndex maps a child key to the first child carrying that key, so
+	// AddFile does not scan a long series for every instance. It is built on
+	// first use because records read from a DICOMDIR are attached directly.
+	childIndex map[string]*Record
 }
 
 // recordKey returns the value AddFile merges records by: the Patient ID
@@ -45,6 +49,44 @@ func recordKey(recordType RecordType, ds *dataset.Dataset) string {
 
 func (r *Record) addChild(child *Record) {
 	r.children = append(r.children, child)
+	if r.childIndex != nil && child != nil && child.key != "" {
+		if _, exists := r.childIndex[child.key]; !exists {
+			r.childIndex[child.key] = child
+		}
+	}
+}
+
+// removeChild detaches target from r. When the child index is built it only
+// tracks the first child with a key, and a record created by AddFile has a
+// unique key, so removing it cannot hide an earlier duplicate.
+func (r *Record) removeChild(target *Record) {
+	r.children = removeRecord(r.children, target)
+	if r.childIndex == nil || target == nil || target.key == "" {
+		return
+	}
+	if r.childIndex[target.key] == target {
+		delete(r.childIndex, target.key)
+	}
+}
+
+// childByKey returns the first child whose key matches. Callers that need a
+// specific record type compare Type() on the result.
+func (r *Record) childByKey(key string) *Record {
+	if key == "" {
+		return nil
+	}
+	if r.childIndex == nil {
+		r.childIndex = make(map[string]*Record, len(r.children))
+		for _, child := range r.children {
+			if child == nil || child.key == "" {
+				continue
+			}
+			if _, exists := r.childIndex[child.key]; !exists {
+				r.childIndex[child.key] = child
+			}
+		}
+	}
+	return r.childIndex[key]
 }
 
 func newRecord(recordType RecordType, ds *dataset.Dataset, offset uint32) *Record {

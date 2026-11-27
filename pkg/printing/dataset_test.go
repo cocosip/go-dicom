@@ -459,6 +459,60 @@ func TestImageBoxDatasetRoundTripsCompleteImageSequenceIndependently(t *testing.
 	}
 }
 
+// TestImageBoxToDatasetDoesNotAliasImageSequence verifies that the sequence
+// ToDataset returns owns its item: mutating it must not change the Image Box.
+func TestImageBoxToDatasetDoesNotAliasImageSequence(t *testing.T) {
+	item := dataset.New()
+	for _, value := range []element.Element{
+		element.NewUnsignedShort(tag.Rows, []uint16{2}),
+		element.NewUnsignedShort(tag.Columns, []uint16{2}),
+		element.NewUnsignedShort(tag.SamplesPerPixel, []uint16{1}),
+		element.NewString(tag.PhotometricInterpretation, vr.CS, []string{testPhotometricMonochrome2}),
+		element.NewUnsignedShort(tag.BitsAllocated, []uint16{8}),
+		element.NewUnsignedShort(tag.BitsStored, []uint16{8}),
+		element.NewUnsignedShort(tag.HighBit, []uint16{7}),
+		element.NewUnsignedShort(tag.PixelRepresentation, []uint16{0}),
+		element.NewOtherByte(tag.PixelData, []byte{1, 2, 3, 4}),
+	} {
+		if err := item.Add(value); err != nil {
+			t.Fatalf("add image item element %s: %v", value.Tag(), err)
+		}
+	}
+
+	image := NewImageBox("2.25.135", false)
+	if err := image.SetImageSequence(item); err != nil {
+		t.Fatalf("SetImageSequence() error = %v", err)
+	}
+	// The print client validates and then encodes the same Image Box.
+	if err := image.ValidateImageAttributes(); err != nil {
+		t.Fatalf("ValidateImageAttributes() error = %v", err)
+	}
+	ds, err := image.ToDataset()
+	if err != nil {
+		t.Fatalf("ToDataset() error = %v", err)
+	}
+	sequence, err := ds.GetSequence(tag.BasicGrayscaleImageSequence)
+	if err != nil || sequence.Count() != 1 {
+		t.Fatalf("image sequence = %#v, %v", sequence, err)
+	}
+	returned := sequence.GetItem(0)
+	returned.Remove(tag.Rows)
+	if err := returned.AddOrUpdate(element.NewOtherByte(tag.PixelData, []byte{9, 9, 9, 9})); err != nil {
+		t.Fatalf("mutate returned image item: %v", err)
+	}
+
+	stored, err := image.ImageSequence()
+	if err != nil {
+		t.Fatalf("ImageSequence() error = %v", err)
+	}
+	if !stored.Contains(tag.Rows) {
+		t.Fatal("ToDataset() aliased the Image Box image sequence")
+	}
+	if pixelData, ok := stored.Get(tag.PixelData); !ok || !reflect.DeepEqual(pixelData.Buffer().Data(), []byte{1, 2, 3, 4}) {
+		t.Fatalf("stored Pixel Data = %v, %v; returned Dataset mutation leaked", pixelData, ok)
+	}
+}
+
 func TestImageBoxImageSequencePreservesPixelDataVR(t *testing.T) {
 	item := dataset.New()
 	if err := item.Add(element.NewOtherWord(tag.PixelData, []byte{1, 0, 2, 0})); err != nil {

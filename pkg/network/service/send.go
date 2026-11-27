@@ -175,6 +175,12 @@ func (s *Service) sendMessage(req *sendRequest) error {
 		return fmt.Errorf("presentation context ID %d has no accepted transfer syntax", pc.ID)
 	}
 	message.SetPresentationContextID(pc.ID)
+	// Record the context before the message reaches the wire: an in-memory
+	// transport can deliver the response before sendMessage returns, and
+	// handleResponse must not validate it while sentContextID is still zero.
+	if request, ok := message.(dimse.Request); ok {
+		s.recordPendingSentContextID(request.MessageID(), pc.ID)
+	}
 
 	// Encode the message. A C-STORE data set is streamed into PDUs while it is
 	// serialized, so a large data set is never held as a second, full-size copy

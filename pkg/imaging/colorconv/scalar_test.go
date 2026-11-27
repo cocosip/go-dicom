@@ -325,23 +325,74 @@ func TestConvertToRGBWithBytesPerSampleSixteenBit(t *testing.T) {
 	})
 }
 
+// clampUint8Reference is the previous implementation: clamp, then math.Round.
+// NaN is pinned to 0 because that is what the old conversion produced on this
+// platform.
+func clampUint8Reference(value float64) uint8 {
+	if math.IsNaN(value) || value < 0 {
+		return 0
+	}
+	if value > 255 {
+		return 255
+	}
+	return uint8(math.Round(value))
+}
+
 func TestClampUint8(t *testing.T) {
 	testCases := []struct {
 		input    float64
 		expected uint8
 	}{
+		{math.NaN(), 0},
+		{-1e9, 0},
 		{-10, 0},
+		{-0.4, 0},
 		{0, 0},
+		{0.4, 0},
+		{0.5, 1},
 		{127.4, 127},
+		{127.5, 128},
 		{127.6, 128},
+		{254.5, 255},
 		{255, 255},
-		{300, 255},
+		{1e9, 255},
 	}
 
 	for _, tc := range testCases {
 		result := clampUint8(tc.input)
 		if result != tc.expected {
 			t.Errorf("clampUint8(%f): expected %d, got %d", tc.input, tc.expected, result)
+		}
+	}
+
+	// Sweep the byte range at millipixel resolution so the clamp+0.5 conversion
+	// is proven to match math.Round, including every .5 boundary.
+	for milli := -1000; milli <= 256000; milli++ {
+		value := float64(milli) / 1000
+		if got, want := clampUint8(value), clampUint8Reference(value); got != want {
+			t.Fatalf("clampUint8(%v) = %d, want %d", value, got, want)
+		}
+	}
+}
+
+// TestYBRFullToRGBMatchesFormula covers every luminance value with a chroma
+// grid, guarding the rounding conversion used by the per-pixel converter.
+func TestYBRFullToRGBMatchesFormula(t *testing.T) {
+	for y := 0; y <= 255; y++ {
+		for cb := 0; cb <= 255; cb += 5 {
+			for cr := 0; cr <= 255; cr += 5 {
+				yf := float64(y)
+				cbShift := float64(cb) - 128
+				crShift := float64(cr) - 128
+				wantR := clampUint8Reference(yf + 1.402*crShift)
+				wantG := clampUint8Reference(yf - 0.344136*cbShift - 0.714136*crShift)
+				wantB := clampUint8Reference(yf + 1.772*cbShift)
+				r, g, b := YBRFullToRGB(uint8(y), uint8(cb), uint8(cr))
+				if r != wantR || g != wantG || b != wantB {
+					t.Fatalf("YBRFullToRGB(%d,%d,%d) = %d,%d,%d, want %d,%d,%d",
+						y, cb, cr, r, g, b, wantR, wantG, wantB)
+				}
+			}
 		}
 	}
 }

@@ -110,6 +110,57 @@ func TestVolumeCutIsDeterministicAcrossWorkerCountsAndCancelable(t *testing.T) {
 	}
 }
 
+// TestVolumeCutMatchesPerPixelPointFormula checks that the row-major worker
+// blocks produce exactly the values of the original per-pixel point formula.
+// The column spacing is deliberately unrepeatable in binary so an accumulated
+// column step would drift.
+func TestVolumeCutMatchesPerPixelPointFormula(t *testing.T) {
+	volume := testVolumeWithPixels(t,
+		[]float64{0, 5, 10},
+		[][]uint16{{0, 10, 20, 30}, {40, 50, 60, 70}, {100, 110, 120, 130}},
+	)
+	spec := CutSpec{
+		TopLeft:             math3d.Point3{X: 0.05, Y: 0.02, Z: 5},
+		RowDirection:        math3d.Vector3{X: 1},
+		ColumnDirection:     math3d.Vector3{Y: 1},
+		Rows:                5,
+		Columns:             7,
+		PixelSpacingRows:    1.0 / 7,
+		PixelSpacingColumns: 1.0 / 13,
+	}
+	normalized, err := normalizeCutSpec(spec)
+	if err != nil {
+		t.Fatalf("normalizeCutSpec() error = %v", err)
+	}
+	got, err := volume.Cut(context.Background(), spec, CutOptions{Workers: 4})
+	if err != nil {
+		t.Fatalf("Cut() error = %v", err)
+	}
+
+	want := &Slice{
+		Spec:   normalized,
+		Values: make([]float64, normalized.Rows*normalized.Columns),
+		Valid:  make([]bool, normalized.Rows*normalized.Columns),
+	}
+	for row := 0; row < normalized.Rows; row++ {
+		for column := 0; column < normalized.Columns; column++ {
+			point := normalized.TopLeft.
+				Add(normalized.RowDirection.Scale(float64(column) * normalized.PixelSpacingColumns)).
+				Add(normalized.ColumnDirection.Scale(float64(row) * normalized.PixelSpacingRows))
+			value, valid, err := volume.Sample(point)
+			if err != nil {
+				t.Fatalf("Sample(row=%d, column=%d) error = %v", row, column, err)
+			}
+			index := row*normalized.Columns + column
+			want.Values[index] = value
+			want.Valid[index] = valid
+		}
+	}
+	if !reflect.DeepEqual(got.Values, want.Values) || !reflect.DeepEqual(got.Valid, want.Valid) {
+		t.Fatalf("Cut() = %v/%v, want %v/%v", got.Values, got.Valid, want.Values, want.Valid)
+	}
+}
+
 func TestVolumeCutRejectsInvalidSpecification(t *testing.T) {
 	volume := testVolumeWithPixels(t, []float64{0, 1}, [][]uint16{{1, 2, 3, 4}, {5, 6, 7, 8}})
 	_, err := volume.Cut(context.Background(), CutSpec{

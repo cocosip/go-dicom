@@ -530,7 +530,12 @@ func (t *Transcoder) decode(ctx context.Context, ds *dataset.Dataset, outputSynt
 	// Reconstruct uncompressed pixel data from decoded frames
 	var uncompressedData []byte
 	for i := 0; i < newPixelData.FrameCount(); i++ {
-		frameData, err := newPixelData.Frame(ctx, i)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// FrameView aliases the decoded frame and append copies it once;
+		// newPixelData outlives this loop, so the view stays valid.
+		frameData, err := newPixelData.FrameView(i)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get decoded frame %d: %w", i, err)
 		}
@@ -636,11 +641,16 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 		return nil, fmt.Errorf("create native frame source: %w", err)
 	}
 	for i := 0; i < frameCount; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// nativeFrameBytes returns a freshly allocated frame, so the ownership
+		// can move into oldPixelData without AddFrame's copy.
 		frameData, err := nativeFrameBytes(pixelData, i, frameCount, frameInfo)
 		if err != nil {
 			return nil, fmt.Errorf("native frame %d: %w", i, err)
 		}
-		if err := oldPixelData.AddFrame(ctx, frameData); err != nil {
+		if err := oldPixelData.AddFrameOwned(frameData); err != nil {
 			return nil, fmt.Errorf("failed to add frame to oldPixelData: %w", err)
 		}
 	}
@@ -668,7 +678,10 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 	// Collect encoded frames and build fragment sequence
 	var frameFragments [][]byte
 	for i := 0; i < newPixelData.FrameCount(); i++ {
-		frameData, err := newPixelData.Frame(ctx, i)
+		// The fragment sequence takes ownership of each frame buffer, and
+		// newPixelData is not used for pixel bytes afterwards, so a view avoids
+		// copying every encoded frame.
+		frameData, err := newPixelData.FrameView(i)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get encoded frame %d: %w", i, err)
 		}
@@ -843,16 +856,35 @@ func applyLossyImageCompressionMetadata(
 	return nil
 }
 
+// frameViewer is implemented by frame sources that lend a frame buffer instead
+// of copying it (pkg/imaging/pixeldata.Data).
+type frameViewer interface {
+	FrameView(int) ([]byte, error)
+}
+
+// pixelDataSize returns the summed payload length of every frame, without the
+// even-length padding that fragment item encoding adds. Frame sources that
+// expose a view are measured in place; copying every frame only to take its
+// length would double the transcode's memory traffic.
 func pixelDataSize(ctx context.Context, pixelData codec.FrameSource) (int, error) {
 	total := 0
 	for frame := 0; frame < pixelData.FrameCount(); frame++ {
-		data, err := pixelData.Frame(ctx, frame)
+		length, err := frameLen(ctx, pixelData, frame)
 		if err != nil {
 			return 0, fmt.Errorf("read frame %d: %w", frame, err)
 		}
-		total += len(data)
+		total += length
 	}
 	return total, nil
+}
+
+func frameLen(ctx context.Context, pixelData codec.FrameSource, frame int) (int, error) {
+	if viewer, ok := pixelData.(frameViewer); ok {
+		data, err := viewer.FrameView(frame)
+		return len(data), err
+	}
+	data, err := pixelData.Frame(ctx, frame)
+	return len(data), err
 }
 
 // buildFragmentSequence creates a fragment sequence from per-frame compressed data,

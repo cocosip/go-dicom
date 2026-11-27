@@ -9,6 +9,7 @@ import (
 
 	"github.com/cocosip/go-dicom/pkg/dicom/dict"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
+	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
 )
 
@@ -59,16 +60,33 @@ func (ds *Dataset) Validate() error {
 	return validateDataset(ds, nil)
 }
 
+// ValidateSkipping validates every element recursively like Validate, but does
+// not descend into sequences whose tags are listed in skip. Callers that
+// validate those subtrees themselves use this to avoid walking them twice.
+func (ds *Dataset) ValidateSkipping(skip ...*tag.Tag) error {
+	return validateDatasetSkipping(ds, nil, skip)
+}
+
 func validateDataset(ds *Dataset, path Path) error {
+	return validateDatasetSkipping(ds, path, nil)
+}
+
+func validateDatasetSkipping(ds *Dataset, path Path, skip []*tag.Tag) error {
 	if ds == nil {
 		return validationError(ValidationStructural, path, fmt.Errorf("dataset is nil"))
 	}
 	err := Walk(ds, func(event WalkEvent) (WalkAction, error) {
-		eventPath := append(ClonePath(path), ClonePath(event.Path)...)
+		// Paths are read-only here; validationError clones the path it retains,
+		// so sharing the walk's tag pointers is safe.
+		eventPath := joinPath(path, event.Path)
 		switch event.Kind {
 		case WalkElement, WalkFragmentBegin:
 			if err := validateElementAtPath(event.Element, eventPath); err != nil {
 				return WalkContinue, err
+			}
+		case WalkSequenceBegin:
+			if isSkippedSequence(event.Element, skip) {
+				return WalkSkipChildren, nil
 			}
 		}
 		return WalkContinue, nil
@@ -82,10 +100,37 @@ func validateDataset(ds *Dataset, path Path) error {
 	}
 	var walkErr *WalkError
 	if errors.As(err, &walkErr) {
-		walkPath := append(ClonePath(path), ClonePath(walkErr.Path)...)
+		walkPath := joinPath(path, walkErr.Path)
 		return validationError(ValidationStructural, walkPath, walkErr.Cause)
 	}
 	return validationError(ValidationStructural, path, err)
+}
+
+// joinPath concatenates two read-only paths without cloning tags.
+func joinPath(base, extra Path) Path {
+	if len(base) == 0 {
+		return extra
+	}
+	if len(extra) == 0 {
+		return base
+	}
+	joined := make(Path, len(base)+len(extra))
+	copy(joined, base)
+	copy(joined[len(base):], extra)
+	return joined
+}
+
+func isSkippedSequence(elem element.Element, skip []*tag.Tag) bool {
+	if len(skip) == 0 || isNilElement(elem) || elem.Tag() == nil {
+		return false
+	}
+	value := elem.Tag().ToUint32()
+	for _, t := range skip {
+		if t != nil && t.ToUint32() == value {
+			return true
+		}
+	}
+	return false
 }
 
 func validateElement(elem element.Element, path Path) error {

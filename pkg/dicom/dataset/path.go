@@ -65,6 +65,26 @@ func FormatPath(path Path) string {
 }
 
 func appendPath(path Path, segment PathSegment) Path {
-	result := ClonePath(path)
-	return append(result, ClonePath(Path{segment})[0])
+	// Build the result directly instead of appending to ClonePath(path): that
+	// allocated a throwaway one-element path for the segment and then grew the
+	// result, i.e. two slice allocations and a copy per visited element.
+	result := make(Path, len(path)+1)
+	for index, existing := range path {
+		result[index] = cloneSegment(existing)
+	}
+	result[len(path)] = cloneSegment(segment)
+	return result
+}
+
+func cloneSegment(segment PathSegment) PathSegment {
+	cloned := PathSegment{Tag: segment.Tag.Clone()}
+	if segment.ItemIndex != nil {
+		index := *segment.ItemIndex
+		cloned.ItemIndex = &index
+	}
+	if segment.FragmentIndex != nil {
+		index := *segment.FragmentIndex
+		cloned.FragmentIndex = &index
+	}
+	return cloned
 }

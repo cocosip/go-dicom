@@ -128,17 +128,23 @@ func (ds *DecimalString) GetFloat(index int) (float64, error) {
 }
 
 // GetFloats parses and returns all float values.
+//
+// The value is decoded and split once; calling GetFloat per index would decode
+// the whole multi-valued string again for every element.
 func (ds *DecimalString) GetFloats() ([]float64, error) {
-	count := ds.Count()
-	if count == 0 {
+	values := ds.GetValues()
+	if len(values) == 0 {
 		return nil, nil
 	}
 
-	floats := make([]float64, count)
-	for i := 0; i < count; i++ {
-		f, err := ds.GetFloat(i)
+	floats := make([]float64, len(values))
+	for i, strVal := range values {
+		if strVal == "" {
+			return nil, fmt.Errorf("failed to parse float at index %d: decimal string at index %d is empty", i, i)
+		}
+		f, err := strconv.ParseFloat(strVal, 64)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse float at index %d: %w", i, err)
+			return nil, fmt.Errorf("failed to parse float at index %d: failed to parse decimal string %q: %w", i, strVal, err)
 		}
 		floats[i] = f
 	}
@@ -273,16 +279,19 @@ func (is *IntegerString) GetInt(index int) (int, error) {
 
 // GetInts parses and returns all int values.
 func (is *IntegerString) GetInts() ([]int, error) {
-	count := is.Count()
-	if count == 0 {
+	values := is.GetValues()
+	if len(values) == 0 {
 		return nil, nil
 	}
 
-	ints := make([]int, count)
-	for i := 0; i < count; i++ {
-		val, err := is.GetInt(i)
+	ints := make([]int, len(values))
+	for i, strVal := range values {
+		if strVal == "" {
+			return nil, fmt.Errorf("failed to parse int at index %d: integer string at index %d is empty", i, i)
+		}
+		val, err := strconv.Atoi(strVal)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse int at index %d: %w", i, err)
+			return nil, fmt.Errorf("failed to parse int at index %d: failed to parse integer string %q: %w", i, strVal, err)
 		}
 		ints[i] = val
 	}
@@ -305,18 +314,21 @@ func (is *IntegerString) GetInt32(index int) (int32, error) {
 
 // GetInt32s parses and returns all int32 values.
 func (is *IntegerString) GetInt32s() ([]int32, error) {
-	count := is.Count()
-	if count == 0 {
+	values := is.GetValues()
+	if len(values) == 0 {
 		return nil, nil
 	}
 
-	ints := make([]int32, count)
-	for i := 0; i < count; i++ {
-		val, err := is.GetInt32(i)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse int32 at index %d: %w", i, err)
+	ints := make([]int32, len(values))
+	for i, strVal := range values {
+		if strVal == "" {
+			return nil, fmt.Errorf("failed to parse int32 at index %d: integer string at index %d is empty", i, i)
 		}
-		ints[i] = val
+		val, err := strconv.ParseInt(strVal, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse int32 at index %d: failed to parse integer string %q: %w", i, strVal, err)
+		}
+		ints[i] = int32(val)
 	}
 	return ints, nil
 }
@@ -337,16 +349,19 @@ func (is *IntegerString) GetInt64(index int) (int64, error) {
 
 // GetInt64s parses and returns all int64 values.
 func (is *IntegerString) GetInt64s() ([]int64, error) {
-	count := is.Count()
-	if count == 0 {
+	values := is.GetValues()
+	if len(values) == 0 {
 		return nil, nil
 	}
 
-	ints := make([]int64, count)
-	for i := 0; i < count; i++ {
-		val, err := is.GetInt64(i)
+	ints := make([]int64, len(values))
+	for i, strVal := range values {
+		if strVal == "" {
+			return nil, fmt.Errorf("failed to parse int64 at index %d: integer string at index %d is empty", i, i)
+		}
+		val, err := strconv.ParseInt(strVal, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse int64 at index %d: %w", i, err)
+			return nil, fmt.Errorf("failed to parse int64 at index %d: failed to parse integer string %q: %w", i, strVal, err)
 		}
 		ints[i] = val
 	}

@@ -11,6 +11,37 @@ import (
 	"os"
 )
 
+const (
+	// maxWriteChunk caps the WriteTo staging buffer.
+	maxWriteChunk = 1024 * 1024
+	// minWriteChunk is the smallest staging buffer worth allocating for a large
+	// buffer; smaller buffers simply stage their whole length.
+	minWriteChunk = 32 * 1024
+	// writeChunkAlignment rounds the staging buffer up to whole 4 KiB pages.
+	writeChunkAlignment = 4 * 1024
+)
+
+// writeChunkSize sizes the WriteTo staging buffer from the buffer length, so a
+// small buffer does not allocate a fixed 1 MiB chunk.
+func writeChunkSize(size uint32) int {
+	if size == 0 {
+		return 0
+	}
+	chunk := size
+	if chunk > maxWriteChunk {
+		chunk = maxWriteChunk
+	}
+	chunk = (chunk + writeChunkAlignment - 1) &^ (writeChunkAlignment - 1)
+	if chunk < minWriteChunk {
+		chunk = minWriteChunk
+	}
+	if chunk > size {
+		// Never stage more bytes than the buffer holds.
+		return int(size)
+	}
+	return int(chunk)
+}
+
 // FileByteBuffer represents a buffer backed by a file on disk.
 // It provides efficient access to a specific range within a file without loading
 // the entire file into memory.
@@ -197,9 +228,9 @@ func (f *FileByteBuffer) WriteTo(w io.Writer) (int64, error) {
 	// Use a limited reader to read only 'size' bytes
 	limitedReader := io.LimitReader(file, int64(f.size))
 
-	// Copy data in chunks (1MB at a time for efficiency)
-	const chunkSize = 1024 * 1024
-	buffer := make([]byte, chunkSize)
+	// Copy data in chunks sized from the buffer: one aligned read for buffers up
+	// to 1 MiB, page-aligned 1 MiB chunks above that.
+	buffer := make([]byte, writeChunkSize(f.size))
 	var totalWritten int64
 
 	for {

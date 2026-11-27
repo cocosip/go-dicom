@@ -14,6 +14,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
+	"github.com/cocosip/go-dicom/pkg/network/association"
 	"github.com/cocosip/go-dicom/pkg/network/dimse"
 	"github.com/cocosip/go-dicom/pkg/network/observability"
 	"github.com/cocosip/go-dicom/pkg/network/pdu"
@@ -48,6 +49,11 @@ import (
 func (s *Service) recvLoop(ctx context.Context) error {
 	// Message reassembly state
 	fragments := make(map[byte]*dimseMessageFragments)
+	// payloadBuffer is the PDU payload buffer handed to the next read. The
+	// receive loop is the only reader, and the decoded DIMSE message copies its
+	// element values out of the payload, so the buffer is dead once the PDU has
+	// been handled. See retainPDUPayloadBuffer for the size bound.
+	var payloadBuffer []byte
 
 	for {
 		select {
@@ -59,7 +65,7 @@ func (s *Service) recvLoop(ctx context.Context) error {
 
 		default:
 			// Read PDU from connection
-			rawPDU, err := transport.ReadPDUMaxLength(s.conn, readTimeoutFromContext(ctx, s.config.readTimeout), s.config.maxPDULength)
+			rawPDU, err := transport.ReadPDUMaxLengthInto(s.conn, readTimeoutFromContext(ctx, s.config.readTimeout), s.config.maxPDULength, payloadBuffer)
 			if err != nil {
 				switch {
 				case errors.Is(err, transport.ErrUnrecognizedPDUType):
@@ -130,8 +136,32 @@ func (s *Service) recvLoop(ctx context.Context) error {
 				_ = s.Abort(ctx, pdu.AbortSourceServiceProvider, pdu.AbortReasonServiceProviderUnrecognizedPDU)
 				return fmt.Errorf("unexpected PDU type in recvLoop: 0x%02X", rawPDU.Type)
 			}
+
+			// Every handler above has finished with the payload by now, so its
+			// buffer can be reused for the next PDU.
+			payloadBuffer = retainPDUPayloadBuffer(rawPDU.Data, payloadBuffer)
 		}
 	}
+}
+
+// maxRetainedBufferBytes bounds the buffers kept between PDUs/messages so a
+// single very large instance cannot pin its full size for the association
+// lifetime. Larger buffers are dropped and reallocated on demand.
+//
+// ponytail: the bound is per buffer, so an association that negotiated many
+// presentation contexts can pin up to twice this per context. Add a global
+// per-association budget if a peer can negotiate many contexts and is untrusted.
+const maxRetainedBufferBytes = 1 << 20 // 1 MiB
+
+// retainPDUPayloadBuffer returns the buffer to use for the next PDU payload.
+// The read payload is retained when it stays within the bound; otherwise the
+// previous (smaller) buffer is kept, because a payload larger than the bound was
+// freshly allocated and must not be pinned.
+func retainPDUPayloadBuffer(read, previous []byte) []byte {
+	if cap(read) > 0 && cap(read) <= maxRetainedBufferBytes {
+		return read[:0]
+	}
+	return previous
 }
 
 type dimseMessageFragments struct {
@@ -139,6 +169,46 @@ type dimseMessageFragments struct {
 	dataset         []byte
 	commandComplete bool
 	expectsDataset  bool
+
+	// association is the association transferSyntax was resolved from, and
+	// transferSyntax the accepted syntax of this presentation context. The
+	// mapping is fixed for the association lifetime, so it is resolved once per
+	// context instead of once per PDV (each lookup takes two RLocks and scans
+	// every presented context).
+	association    *association.Association
+	transferSyntax *transfer.Syntax
+}
+
+// reset clears the reassembled message while keeping the backing buffers, so a
+// long-lived association does not allocate and grow them again per message. The
+// caller must not use the buffers after reset: the parser copies every element
+// value out of them, which is what makes the reuse safe.
+func (f *dimseMessageFragments) reset() {
+	f.command = retainReassemblyBuffer(f.command)
+	f.dataset = retainReassemblyBuffer(f.dataset)
+	f.commandComplete = false
+	f.expectsDataset = false
+}
+
+func retainReassemblyBuffer(buffer []byte) []byte {
+	if cap(buffer) == 0 || cap(buffer) > maxRetainedBufferBytes {
+		return nil
+	}
+	return buffer[:0]
+}
+
+// transferSyntaxForContext returns the accepted transfer syntax for the context,
+// resolving it at most once per association.
+func (f *dimseMessageFragments) transferSyntaxForContext(assoc *association.Association, contextID byte) (*transfer.Syntax, error) {
+	if f.transferSyntax != nil {
+		return f.transferSyntax, nil
+	}
+	syntax, err := acceptedTransferSyntaxForContext(assoc, contextID)
+	if err != nil {
+		return nil, err
+	}
+	f.transferSyntax = syntax
+	return syntax, nil
 }
 
 // validateCommandDataset enforces the PS3.7 rule that the command set only
@@ -179,8 +249,9 @@ func (s *Service) getTransferSyntaxForContext(contextID byte) *transfer.Syntax {
 	return pc.AcceptedTransferSyntax
 }
 
-func (s *Service) acceptedTransferSyntaxForContext(contextID byte) (*transfer.Syntax, error) {
-	assoc := s.GetAssociation()
+// acceptedTransferSyntaxForContext returns the accepted transfer syntax for a
+// presentation context of the given association.
+func acceptedTransferSyntaxForContext(assoc *association.Association, contextID byte) (*transfer.Syntax, error) {
 	if assoc == nil {
 		return nil, fmt.Errorf("presentation context ID %d is not negotiated", contextID)
 	}
@@ -244,19 +315,23 @@ func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, fragments map[byte]*dimseMes
 		return fmt.Errorf("failed to parse P-DATA-TF PDU: %w", err)
 	}
 
+	// Read the association once per PDU: the presentation-context lookup below is
+	// then served from the per-context cache instead of per PDV.
+	assoc := s.GetAssociation()
+
 	// Process each PDV
 	for _, pdv := range pdvs {
 		if pdv.PresentationContextID == 0 || pdv.PresentationContextID%2 == 0 {
 			return fmt.Errorf("invalid presentation context ID %d", pdv.PresentationContextID)
 		}
-		transferSyntax, err := s.acceptedTransferSyntaxForContext(pdv.PresentationContextID)
+		state := fragments[pdv.PresentationContextID]
+		if state == nil || state.association != assoc {
+			state = &dimseMessageFragments{association: assoc}
+			fragments[pdv.PresentationContextID] = state
+		}
+		transferSyntax, err := state.transferSyntaxForContext(assoc, pdv.PresentationContextID)
 		if err != nil {
 			return err
-		}
-		state := fragments[pdv.PresentationContextID]
-		if state == nil {
-			state = &dimseMessageFragments{}
-			fragments[pdv.PresentationContextID] = state
 		}
 		// Bound the total reassembled message size when configured, so a peer
 		// cannot exhaust memory by streaming unlimited fragments for one message.
@@ -286,7 +361,7 @@ func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, fragments map[byte]*dimseMes
 					if err := s.processReceivedMessage(state.command, state.dataset, transferSyntax, pdv.PresentationContextID); err != nil {
 						return fmt.Errorf("failed to process received message: %w", err)
 					}
-					delete(fragments, pdv.PresentationContextID)
+					state.reset()
 				} else {
 					state.commandComplete = true
 					state.expectsDataset = true
@@ -295,7 +370,7 @@ func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, fragments map[byte]*dimseMes
 				if err := s.processReceivedMessage(state.command, state.dataset, transferSyntax, pdv.PresentationContextID); err != nil {
 					return fmt.Errorf("failed to process received message: %w", err)
 				}
-				delete(fragments, pdv.PresentationContextID)
+				state.reset()
 			}
 		}
 	}

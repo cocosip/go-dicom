@@ -26,11 +26,24 @@ func PlanarToInterleaved(data []byte, samplesPerPixel int, bytesPerSample int) (
 		return data, nil
 	}
 	dst := make([]byte, len(data))
-	for i := 0; i < pixelCount; i++ {
+	// Copy one channel at a time instead of 1-2 bytes per sample: each source
+	// plane is read sequentially and every destination byte is written once.
+	switch bytesPerSample {
+	case 1:
 		for s := 0; s < samplesPerPixel; s++ {
-			srcOffset := (s*pixelCount + i) * bytesPerSample
-			dstOffset := (i*samplesPerPixel + s) * bytesPerSample
-			copy(dst[dstOffset:dstOffset+bytesPerSample], data[srcOffset:srcOffset+bytesPerSample])
+			channel := data[s*pixelCount:]
+			for i := 0; i < pixelCount; i++ {
+				dst[i*samplesPerPixel+s] = channel[i]
+			}
+		}
+	case 2:
+		for s := 0; s < samplesPerPixel; s++ {
+			channel := data[s*pixelCount*2:]
+			for i := 0; i < pixelCount; i++ {
+				dstOffset := (i*samplesPerPixel + s) * 2
+				dst[dstOffset] = channel[2*i]
+				dst[dstOffset+1] = channel[2*i+1]
+			}
 		}
 	}
 	return dst, nil
@@ -54,11 +67,24 @@ func InterleavedToPlanar(data []byte, samplesPerPixel int, bytesPerSample int) (
 		return data, nil
 	}
 	dst := make([]byte, len(data))
-	for i := 0; i < pixelCount; i++ {
+	// Copy one channel at a time: each destination plane is written sequentially
+	// and the strided source reads replace a per-sample copy call.
+	switch bytesPerSample {
+	case 1:
 		for s := 0; s < samplesPerPixel; s++ {
-			srcOffset := (i*samplesPerPixel + s) * bytesPerSample
-			dstOffset := (s*pixelCount + i) * bytesPerSample
-			copy(dst[dstOffset:dstOffset+bytesPerSample], data[srcOffset:srcOffset+bytesPerSample])
+			channel := dst[s*pixelCount:]
+			for i := 0; i < pixelCount; i++ {
+				channel[i] = data[i*samplesPerPixel+s]
+			}
+		}
+	case 2:
+		for s := 0; s < samplesPerPixel; s++ {
+			channelOffset := s * pixelCount * 2
+			for i := 0; i < pixelCount; i++ {
+				srcOffset := (i*samplesPerPixel + s) * 2
+				dst[channelOffset+2*i] = data[srcOffset]
+				dst[channelOffset+2*i+1] = data[srcOffset+1]
+			}
 		}
 	}
 	return dst, nil

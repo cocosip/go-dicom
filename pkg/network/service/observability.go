@@ -544,7 +544,39 @@ func (s *Service) unregisterInboundRequest(messageID uint16, lifecycle *requestL
 	s.inboundRequestsMu.Unlock()
 }
 
+// observationAssociation returns the immutable association snapshot carried by
+// events and metrics. It is built once and reused: emitMetric runs for every PDU,
+// and rebuilding the endpoint strings and presentation-context copies per
+// emission dominated the observed fast path. The snapshot is invalidated whenever
+// the association or its identity changes. Callers must treat the returned value
+// (including its PresentationContexts slice) as read-only.
 func (s *Service) observationAssociation() observability.Association {
+	if snapshot := s.assocSnapshot.Load(); snapshot != nil {
+		return *snapshot
+	}
+	// Serialize the build so concurrent emitters publish one snapshot instead of
+	// one each, and so an invalidation cannot be overwritten by a build that
+	// started before it.
+	s.assocSnapshotMu.Lock()
+	defer s.assocSnapshotMu.Unlock()
+	if snapshot := s.assocSnapshot.Load(); snapshot != nil {
+		return *snapshot
+	}
+	snapshot := s.buildObservationAssociation()
+	s.assocSnapshot.Store(&snapshot)
+	return snapshot
+}
+
+// invalidateAssociationSnapshot drops the cached snapshot after the association
+// or its identity changed. It must not be called while holding assocMu: the
+// builder takes assocSnapshotMu first and assocMu.RLock second.
+func (s *Service) invalidateAssociationSnapshot() {
+	s.assocSnapshotMu.Lock()
+	s.assocSnapshot.Store(nil)
+	s.assocSnapshotMu.Unlock()
+}
+
+func (s *Service) buildObservationAssociation() observability.Association {
 	s.assocMu.RLock()
 	defer s.assocMu.RUnlock()
 	info := observability.Association{
@@ -722,7 +754,6 @@ func applyUserInformation(info *observability.Association, userInfo *pdu.UserInf
 
 func (s *Service) ensureAssociationIdentity(callingAE, calledAE string) {
 	s.assocMu.Lock()
-	defer s.assocMu.Unlock()
 	if s.associationID == 0 {
 		s.associationID = observability.NewAssociationID()
 	}
@@ -732,6 +763,10 @@ func (s *Service) ensureAssociationIdentity(callingAE, calledAE string) {
 	if calledAE != "" {
 		s.calledAE = calledAE
 	}
+	s.assocMu.Unlock()
+	// The identity is part of the observation snapshot, which is already
+	// published by the connection-opened event emitted at construction.
+	s.invalidateAssociationSnapshot()
 }
 
 func (s *Service) emitEvent(ctx context.Context, event observability.Event) {

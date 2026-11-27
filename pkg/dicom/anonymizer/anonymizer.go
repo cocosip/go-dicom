@@ -94,6 +94,7 @@ type SecurityProfile struct {
 	// exactRules so a lookup does not scan every row of the default profile.
 	rules          []profileRule
 	exactRules     map[uint32]exactRule
+	exactActions   map[uint32]SecurityProfileAction // resolved exactRules, nil until built
 	exactOverrides map[uint32]SecurityProfileAction
 	options        SecurityProfileOptions
 	nextOrder      int
@@ -134,7 +135,13 @@ func (sp *SecurityProfile) AddRule(pattern string, action SecurityProfileAction)
 		}
 		// Preserve insertion-order precedence: an earlier rule wins.
 		if _, exists := sp.exactRules[key]; !exists {
-			sp.exactRules[key] = exactRule{action: action, order: order}
+			exact := exactRule{action: action, order: order}
+			sp.exactRules[key] = exact
+			if sp.exactActions != nil {
+				// The rule was added after the resolved index was built and it
+				// has the latest order, so only its own entry can change.
+				sp.exactActions[key] = sp.resolveExactAction(key, exact)
+			}
 		}
 		return nil
 	}
@@ -142,12 +149,60 @@ func (sp *SecurityProfile) AddRule(pattern string, action SecurityProfileAction)
 	if err != nil {
 		return fmt.Errorf("invalid pattern %q: %w", pattern, err)
 	}
+	// A wildcard added after the resolved index was built is the latest rule,
+	// so it cannot win against any exact row already indexed above.
 	sp.rules = append(sp.rules, profileRule{
 		pattern: re,
 		action:  action,
 		order:   order,
 	})
 	return nil
+}
+
+// rebuildExactActions resolves the effective action of every exact tag once,
+// applying the same precedence as FindAction: of the exact row and the first
+// matching wildcard row, the earlier one wins. The resulting map is read-only;
+// FindAction never mutates it.
+func (sp *SecurityProfile) rebuildExactActions() {
+	if len(sp.exactRules) == 0 {
+		sp.exactActions = nil
+		return
+	}
+	actions := make(map[uint32]SecurityProfileAction, len(sp.exactRules))
+	for key, exact := range sp.exactRules {
+		actions[key] = sp.resolveExactAction(key, exact)
+	}
+	sp.exactActions = actions
+}
+
+// resolveExactAction returns the action FindAction must report for an exact tag.
+func (sp *SecurityProfile) resolveExactAction(key uint32, exact exactRule) SecurityProfileAction {
+	if len(sp.rules) == 0 {
+		return exact.action
+	}
+	var tagString [len("GGGG,EEEE")]byte
+	formatTagKey(tagString[:], key)
+	for _, rule := range sp.rules {
+		if rule.pattern.Match(tagString[:]) {
+			if exact.order < rule.order {
+				return exact.action
+			}
+			return rule.action
+		}
+	}
+	return exact.action
+}
+
+// formatTagKey writes "gggg,eeee" for a tag key into buf. The format matches
+// tag.Tag.String() without the parentheses.
+func formatTagKey(buf []byte, key uint32) {
+	const hexDigits = "0123456789abcdef"
+	buf[4] = ','
+	for i := 0; i < 4; i++ {
+		shift := uint(12 - 4*i)
+		buf[i] = hexDigits[(key>>(16+shift))&0xF]
+		buf[5+i] = hexDigits[(key>>shift)&0xF]
+	}
 }
 
 // exactTagKey reports whether pattern is a literal "GGGG,EEEE" tag row and
@@ -197,7 +252,9 @@ func (sp *SecurityProfile) exactRuleAction(t *tag.Tag) (SecurityProfileAction, b
 }
 
 // FindAction finds the action for a given tag. Overrides are checked first,
-// then the exact-tag index, and only wildcard rows require a regex match.
+// then the precomputed exact-tag index, and only tags without an exact row
+// require a regex match. FindAction only reads the profile, so a loaded profile
+// can be shared by concurrent anonymizers.
 func (sp *SecurityProfile) FindAction(t *tag.Tag) (SecurityProfileAction, bool) {
 	if sp == nil {
 		return 0, false
@@ -205,6 +262,14 @@ func (sp *SecurityProfile) FindAction(t *tag.Tag) (SecurityProfileAction, bool) 
 	key := t.ToUint32()
 	if action, ok := sp.exactOverrides[key]; ok {
 		return action, true
+	}
+	// A private tag with a private creator includes the creator in its string
+	// form, which the resolved index cannot hold, so such tags keep the
+	// original string-based resolution.
+	if sp.exactActions != nil && t.PrivateCreator() == nil {
+		if action, ok := sp.exactActions[key]; ok {
+			return action, true
+		}
 	}
 	exact, hasExact := sp.exactRules[key]
 	if len(sp.rules) == 0 {
@@ -246,7 +311,7 @@ type Anonymizer struct {
 // If profile is nil, uses the default BasicProfile
 func NewAnonymizer(profile *SecurityProfile) *Anonymizer {
 	if profile == nil {
-		profile = NewSecurityProfile(BasicProfile)
+		profile = basicSecurityProfile()
 	}
 	a := &Anonymizer{
 		Profile:      profile,
@@ -285,8 +350,11 @@ func (s *anonymizationState) retain(t *tag.Tag) {
 	s.retained[t.ToUint32()] = t
 }
 
-// basicProfileOnce initializes the Basic Profile-only rule set used to decide
-// whether a retained value is protected identifiable information.
+// basicProfileOnce initializes the Basic Profile-only rule set shared by the
+// retention check and by NewAnonymizer(nil). The profile is immutable after
+// construction: FindAction only reads its precomputed indexes, so sharing it
+// across anonymizers is safe. Callers that need different rules or replacement
+// values must pass an explicit profile to NewAnonymizer.
 var (
 	basicProfileOnce sync.Once
 	basicProfile     *SecurityProfile

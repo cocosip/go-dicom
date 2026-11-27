@@ -312,7 +312,9 @@ func validateContentItem(item *ContentItem, root bool, path string) error {
 	if err := validateContentValue(item, valueType); err != nil {
 		return validationPathError(path, err)
 	}
-	if err := item.dataset.Validate(); err != nil {
+	// Content Sequence items are validated exactly once, by the recursion below;
+	// walking them here as well would make validation O(n*depth).
+	if err := item.dataset.ValidateSkipping(tag.ContentSequence); err != nil {
 		return validationPathError(path, WrapError("validate content item dataset", err))
 	}
 	children, err := item.Children()

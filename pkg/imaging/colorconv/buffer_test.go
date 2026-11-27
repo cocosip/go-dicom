@@ -307,6 +307,61 @@ func BenchmarkInterleavedToPlanar24(b *testing.B) {
 	}
 }
 
+// TestPlanarConversionMatchesReference compares the channel-wise copy loops
+// with the previous per-sample copy implementation for every supported sample
+// width and frame layout.
+func TestPlanarConversionMatchesReference(t *testing.T) {
+	cases := []struct {
+		samplesPerPixel int
+		bytesPerSample  int
+		pixels          int
+	}{
+		{3, 1, 37},
+		{4, 1, 25},
+		{3, 2, 37},
+		{4, 2, 25},
+	}
+	for _, tc := range cases {
+		interleaved := make([]byte, tc.pixels*tc.samplesPerPixel*tc.bytesPerSample)
+		for i := range interleaved {
+			interleaved[i] = byte(i*7 + 3)
+		}
+		planar := referenceInterleavedToPlanar(interleaved, tc.samplesPerPixel, tc.bytesPerSample)
+
+		gotPlanar, err := InterleavedToPlanar(interleaved, tc.samplesPerPixel, tc.bytesPerSample)
+		if err != nil {
+			t.Fatalf("InterleavedToPlanar(%d samples, %d bytes) error = %v", tc.samplesPerPixel, tc.bytesPerSample, err)
+		}
+		if !bytes.Equal(gotPlanar, planar) {
+			t.Fatalf("InterleavedToPlanar(%d samples, %d bytes) = %v, want %v",
+				tc.samplesPerPixel, tc.bytesPerSample, gotPlanar, planar)
+		}
+
+		gotInterleaved, err := PlanarToInterleaved(planar, tc.samplesPerPixel, tc.bytesPerSample)
+		if err != nil {
+			t.Fatalf("PlanarToInterleaved(%d samples, %d bytes) error = %v", tc.samplesPerPixel, tc.bytesPerSample, err)
+		}
+		if !bytes.Equal(gotInterleaved, interleaved) {
+			t.Fatalf("PlanarToInterleaved(%d samples, %d bytes) = %v, want %v",
+				tc.samplesPerPixel, tc.bytesPerSample, gotInterleaved, interleaved)
+		}
+	}
+}
+
+// referenceInterleavedToPlanar is the previous per-sample copy implementation.
+func referenceInterleavedToPlanar(data []byte, samplesPerPixel, bytesPerSample int) []byte {
+	pixelCount := len(data) / (samplesPerPixel * bytesPerSample)
+	dst := make([]byte, len(data))
+	for i := 0; i < pixelCount; i++ {
+		for s := 0; s < samplesPerPixel; s++ {
+			srcOffset := (i*samplesPerPixel + s) * bytesPerSample
+			dstOffset := (s*pixelCount + i) * bytesPerSample
+			copy(dst[dstOffset:dstOffset+bytesPerSample], data[srcOffset:srcOffset+bytesPerSample])
+		}
+	}
+	return dst
+}
+
 func BenchmarkYBRFullToRGB(b *testing.B) {
 	data := make([]byte, 1920*1080*3) // Full HD image
 

@@ -308,13 +308,15 @@ func toRGB8(data []byte, bytesPerSample, bitsStored, highBit int) []byte {
 	return result
 }
 
-// clampUint8 clamps a float64 value to the uint8 range [0, 255]
+// clampUint8 clamps a float64 value to the uint8 range [0, 255] and rounds
+// halves up. NaN and negative values map to 0 through the inverted comparison;
+// this matches math.Round without a call in the per-pixel conversion paths.
 func clampUint8(value float64) uint8 {
-	if value < 0 {
+	if !(value > 0) {
 		return 0
 	}
-	if value > 255 {
+	if value >= 255 {
 		return 255
 	}
-	return uint8(math.Round(value))
+	return uint8(value + 0.5)
 }

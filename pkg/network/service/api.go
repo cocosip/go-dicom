@@ -251,6 +251,18 @@ func (s *Service) setPendingSentContextID(messageID uint16, pending *pendingRequ
 	pending.sentContextID = contextID
 }
 
+// recordPendingSentContextID stores the presentation context a request is about
+// to be written on. sendMessage calls it before writing, so handleResponse can
+// validate the context even when the response arrives before Send returns (an
+// in-memory transport can deliver it that quickly).
+func (s *Service) recordPendingSentContextID(messageID uint16, contextID byte) {
+	s.pendingRequestsMu.Lock()
+	defer s.pendingRequestsMu.Unlock()
+	if pending, exists := s.pendingRequests[messageID]; exists {
+		pending.sentContextID = contextID
+	}
+}
+
 // unregisterPendingRequest removes a pending request.
 func (s *Service) unregisterPendingRequest(messageID uint16) {
 	s.pendingRequestsMu.Lock()

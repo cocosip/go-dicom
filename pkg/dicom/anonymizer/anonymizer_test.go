@@ -44,6 +44,27 @@ func TestNewAnonymizer(t *testing.T) {
 	}
 }
 
+// TestNewAnonymizerNilReusesCachedProfile verifies that the default profile is
+// built once and that the shared profile answers lookups without being rebuilt.
+func TestNewAnonymizerNilReusesCachedProfile(t *testing.T) {
+	first := NewAnonymizer(nil)
+	second := NewAnonymizer(nil)
+	if first.Profile != second.Profile {
+		t.Fatal("NewAnonymizer(nil) built a new default profile per call")
+	}
+	if first.Profile != basicSecurityProfile() {
+		t.Fatal("NewAnonymizer(nil) did not use the cached basic profile")
+	}
+
+	action, found := first.Profile.FindAction(tag.PatientName)
+	if !found || action != ActionZ {
+		t.Fatalf("Patient Name action = %v, found = %v, want Z, true", action, found)
+	}
+	if action, found := first.Profile.FindAction(tag.SOPInstanceUID); !found || action != ActionU {
+		t.Fatalf("SOP Instance UID action = %v, found = %v, want U, true", action, found)
+	}
+}
+
 func TestNewSecurityProfile(t *testing.T) {
 	profile := NewSecurityProfile(BasicProfile)
 	if profile == nil {

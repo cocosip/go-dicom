@@ -6,6 +6,7 @@ package media
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -502,5 +503,70 @@ func TestPresentationRecordWithoutInstanceNumberUsesType2(t *testing.T) {
 	}
 	if item.Length() != 0 {
 		t.Fatalf("Instance Number length = %d, want 0", item.Length())
+	}
+}
+
+// TestAddFileLargeSeriesUsesKeyIndex verifies that instances in one series are
+// resolved through the record key index: every instance is found again without
+// creating a duplicate record, including when the index has to be rebuilt from
+// children attached directly, as when reading a DICOMDIR.
+func TestAddFileLargeSeriesUsesKeyIndex(t *testing.T) {
+	dir, err := NewDirectory()
+	if err != nil {
+		t.Fatalf("NewDirectory() error = %v", err)
+	}
+
+	const instanceCount = 512
+	files := make([]*parser.ParseResult, 0, instanceCount)
+	fileIDs := make([]FileID, 0, instanceCount)
+	entries := make([]*Entry, 0, instanceCount)
+	for i := 0; i < instanceCount; i++ {
+		instanceUID := fmt.Sprintf("%s.%d", testSeriesUID, i+1)
+		file := testParseResult(t, testFileValues{
+			PatientID: testPatientID, PatientName: testPatientName, StudyUID: testStudyUID,
+			SeriesUID: testSeriesUID, SOPInstanceUID: instanceUID,
+		})
+		fileID, err := ParseFileID(fmt.Sprintf("DIR1/IMG%04d", i+1))
+		if err != nil {
+			t.Fatalf("ParseFileID() error = %v", err)
+		}
+		entry, err := dir.AddFile(file, fileID)
+		if err != nil {
+			t.Fatalf("AddFile(%s) error = %v", instanceUID, err)
+		}
+		files = append(files, file)
+		fileIDs = append(fileIDs, fileID)
+		entries = append(entries, entry)
+	}
+
+	series := entries[0].Series
+	if got := len(series.Children()); got != instanceCount {
+		t.Fatalf("series children = %d, want %d", got, instanceCount)
+	}
+	if got := len(series.childIndex); got != instanceCount {
+		t.Fatalf("series child index = %d entries, want %d", got, instanceCount)
+	}
+	for i, entry := range entries {
+		duplicate, err := dir.AddFile(files[i], fileIDs[i])
+		if err != nil {
+			t.Fatalf("re-adding instance %d error = %v", i, err)
+		}
+		if duplicate.Instance != entry.Instance {
+			t.Fatalf("instance %d was not resolved by key", i)
+		}
+	}
+	if got := len(series.Children()); got != instanceCount {
+		t.Fatalf("series children after re-adding = %d, want %d", got, instanceCount)
+	}
+
+	// A directory read from disk attaches children without addChild; the index
+	// must rebuild from the existing children on first use.
+	series.childIndex = nil
+	duplicate, err := dir.AddFile(files[0], fileIDs[0])
+	if err != nil {
+		t.Fatalf("AddFile() after index reset error = %v", err)
+	}
+	if duplicate.Instance != entries[0].Instance {
+		t.Fatal("instance was not found after rebuilding the index from children")
 	}
 }

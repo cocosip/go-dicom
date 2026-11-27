@@ -901,8 +901,10 @@ func TestRoundTrip(t *testing.T) {
 // Benchmark tests for Writer
 
 func BenchmarkWriteSmallDataset(b *testing.B) {
-	// Create a small dataset
+	// A Part 10 write requires SOP Class/Instance UID; without them Write
+	// returns an error and writes nothing.
 	ds := dataset.New()
+	addBenchmarkSOPCommon(ds)
 	_ = ds.Add(element.NewString(tag.PatientName, vr.PN, []string{testPatientNameJohn}))
 	_ = ds.Add(element.NewString(tag.StudyDate, vr.DA, []string{"20250106"}))
 	_ = ds.Add(element.NewString(tag.Modality, vr.CS, []string{"CT"}))
@@ -910,13 +912,16 @@ func BenchmarkWriteSmallDataset(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		buf := &bytes.Buffer{}
-		_ = Write(buf, ds, WithTransferSyntax(transfer.ExplicitVRLittleEndian))
+		if err := Write(buf, ds, WithTransferSyntax(transfer.ExplicitVRLittleEndian)); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkWriteMediumDataset(b *testing.B) {
 	// Create a medium dataset with 50 elements
 	ds := dataset.New()
+	addBenchmarkSOPCommon(ds)
 	for elem := uint16(0); elem < 50; elem++ {
 		t := tag.New(0x0010, elem)
 		_ = ds.Add(element.NewString(t, vr.LO, []string{"TestValue"}))
@@ -925,13 +930,16 @@ func BenchmarkWriteMediumDataset(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		buf := &bytes.Buffer{}
-		_ = Write(buf, ds, WithTransferSyntax(transfer.ExplicitVRLittleEndian))
+		if err := Write(buf, ds, WithTransferSyntax(transfer.ExplicitVRLittleEndian)); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkWriteLargeDataset(b *testing.B) {
 	// Create a large dataset with 200 elements
 	ds := dataset.New()
+	addBenchmarkSOPCommon(ds)
 	for elem := uint16(0); elem < 200; elem++ {
 		t := tag.New(0x0010, elem)
 		_ = ds.Add(element.NewString(t, vr.LO, []string{"TestValue"}))
@@ -940,8 +948,16 @@ func BenchmarkWriteLargeDataset(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		buf := &bytes.Buffer{}
-		_ = Write(buf, ds, WithTransferSyntax(transfer.ExplicitVRLittleEndian))
+		if err := Write(buf, ds, WithTransferSyntax(transfer.ExplicitVRLittleEndian)); err != nil {
+			b.Fatal(err)
+		}
 	}
+}
+
+// addBenchmarkSOPCommon adds the Part 10 identifiers every dataset needs.
+func addBenchmarkSOPCommon(ds *dataset.Dataset) {
+	_ = ds.Add(element.NewString(tag.SOPClassUID, vr.UI, []string{"1.2.840.10008.5.1.4.1.1.2"}))
+	_ = ds.Add(element.NewString(tag.SOPInstanceUID, vr.UI, []string{"1.2.826.0.1.3680043.10.1"}))
 }
 
 func BenchmarkWriteTag(b *testing.B) {

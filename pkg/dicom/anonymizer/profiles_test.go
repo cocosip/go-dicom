@@ -27,6 +27,100 @@ func TestNewProfileFromReaderAcceptsGeneralReader(t *testing.T) {
 	}
 }
 
+// TestSecurityProfileExactWildcardPrecedence pins the insertion-order rule
+// between an exact row and a wildcard row once the exact-tag index is built.
+func TestSecurityProfileExactWildcardPrecedence(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    SecurityProfileAction
+	}{
+		{name: "wildcard earlier wins", content: "0010,00[0-9A-F]{2};X\n0010,0010;Z\n", want: ActionX},
+		{name: "exact earlier wins", content: "0010,0010;Z\n0010,00[0-9A-F]{2};X\n", want: ActionZ},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			profile, err := NewProfileFromReader(strings.NewReader(tt.content), BasicProfile)
+			if err != nil {
+				t.Fatalf("NewProfileFromReader() error = %v", err)
+			}
+			action, found := profile.FindAction(tag.PatientName)
+			if !found || action != tt.want {
+				t.Fatalf("Patient Name action = %v, found = %v, want %v, true", action, found, tt.want)
+			}
+
+			// An explicit override always beats both kinds of row.
+			profile.OverrideAction(tag.PatientName, ActionK)
+			if action, found = profile.FindAction(tag.PatientName); !found || action != ActionK {
+				t.Fatalf("overridden Patient Name action = %v, found = %v, want K, true", action, found)
+			}
+		})
+	}
+}
+
+// TestSecurityProfileAddRuleAfterLoad keeps the resolved index in step with
+// rules added after the profile has been loaded and used.
+func TestSecurityProfileAddRuleAfterLoad(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		pattern string
+		action  SecurityProfileAction
+		tag     *tag.Tag
+		want    SecurityProfileAction
+		found   bool
+	}{
+		{
+			name: "new exact tag", content: "0010,0010;Z\n",
+			pattern: "0009,0001", action: ActionU, tag: tag.New(0x0009, 0x0001), want: ActionU, found: true,
+		},
+		{
+			name: "new exact row loses to earlier wildcard", content: "0010,00[0-9A-F]{2};X\n",
+			pattern: "0010,0010", action: ActionZ, tag: tag.PatientName, want: ActionX, found: true,
+		},
+		{
+			name: "new wildcard row does not beat earlier exact row", content: "0010,0010;Z\n",
+			pattern: "0010,00[0-9A-F]{2}", action: ActionX, tag: tag.PatientName, want: ActionZ, found: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			profile, err := NewProfileFromReader(strings.NewReader(tt.content), BasicProfile)
+			if err != nil {
+				t.Fatalf("NewProfileFromReader() error = %v", err)
+			}
+			// Use the profile first so the resolved index exists before AddRule.
+			_, _ = profile.FindAction(tt.tag)
+			if err := profile.AddRule(tt.pattern, tt.action); err != nil {
+				t.Fatalf("AddRule() error = %v", err)
+			}
+			action, found := profile.FindAction(tt.tag)
+			if found != tt.found || action != tt.want {
+				t.Fatalf("action = %v, found = %v, want %v, %v", action, found, tt.want, tt.found)
+			}
+		})
+	}
+}
+
+// TestFindActionPrivateCreatorKeepsTagString verifies the resolved index does
+// not drop the private creator suffix that wildcard rows may match.
+func TestFindActionPrivateCreatorKeepsTagString(t *testing.T) {
+	const content = "0019,0010:MYCREATOR;X\n0019,0010;Z\n"
+	profile, err := NewProfileFromReader(strings.NewReader(content), BasicProfile)
+	if err != nil {
+		t.Fatalf("NewProfileFromReader() error = %v", err)
+	}
+
+	privateTag := tag.New(0x0019, 0x0010)
+	privateTag.SetPrivateCreator(tag.NewPrivateCreator("MYCREATOR"))
+	if action, found := profile.FindAction(privateTag); !found || action != ActionX {
+		t.Fatalf("private creator action = %v, found = %v, want X, true", action, found)
+	}
+	if action, found := profile.FindAction(tag.New(0x0019, 0x0010)); !found || action != ActionZ {
+		t.Fatalf("plain tag action = %v, found = %v, want Z, true", action, found)
+	}
+}
+
 func TestLoadProfileFromFileMatchesReader(t *testing.T) {
 	const content = "0010,0010;Z\n0008,0018;K\n"
 	path := filepath.Join(t.TempDir(), "profile.csv")

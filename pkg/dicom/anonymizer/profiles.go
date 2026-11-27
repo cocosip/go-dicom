@@ -160,6 +160,7 @@ func NewMinimalProfile() *SecurityProfile {
 
 		_ = profile.AddRule(tagPattern, action)
 	}
+	profile.rebuildExactActions()
 
 	return profile
 }

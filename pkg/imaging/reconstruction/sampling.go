@@ -119,30 +119,45 @@ func (volume *VolumeData) Cut(ctx context.Context, spec CutSpec, options CutOpti
 		failures[worker].index = -1
 	}
 
+	// Each worker owns a contiguous block of rows. Walking row-major blocks
+	// keeps output writes and client-space points sequential in memory, unlike
+	// a strided per-pixel workload sharing.
+	rowsPerWorker := (normalized.Rows + workers - 1) / workers
+
 	var wait sync.WaitGroup
 	wait.Add(workers)
 	for worker := 0; worker < workers; worker++ {
 		go func(worker int) {
 			defer wait.Done()
-			for index := worker; index < count; index += workers {
+			startRow := worker * rowsPerWorker
+			endRow := min(startRow+rowsPerWorker, normalized.Rows)
+			for row := startRow; row < endRow; row++ {
 				if err := ctx.Err(); err != nil {
-					failures[worker] = workerFailure{index: index, err: err}
+					failures[worker] = workerFailure{index: row * normalized.Columns, err: err}
 					return
 				}
-				row := index / normalized.Columns
-				column := index % normalized.Columns
-				point := normalized.TopLeft.
-					Add(normalized.RowDirection.Scale(float64(column) * normalized.PixelSpacingColumns)).
-					Add(normalized.ColumnDirection.Scale(float64(row) * normalized.PixelSpacingRows))
-				value, valid, err := volume.Sample(point)
-				if err != nil {
-					if failures[worker].index < 0 {
-						failures[worker] = workerFailure{index: index, err: err}
+				// The row term is constant for the whole row, so it is computed
+				// once. The column term stays an exact multiplication of column
+				// and spacing: accumulating it would drift the floating-point
+				// result away from the per-pixel formula.
+				rowTerm := normalized.ColumnDirection.Scale(float64(row) * normalized.PixelSpacingRows)
+				index := row * normalized.Columns
+				for column := 0; column < normalized.Columns; column++ {
+					point := normalized.TopLeft.
+						Add(normalized.RowDirection.Scale(float64(column) * normalized.PixelSpacingColumns)).
+						Add(rowTerm)
+					value, valid, err := volume.Sample(point)
+					if err != nil {
+						if failures[worker].index < 0 {
+							failures[worker] = workerFailure{index: index, err: err}
+						}
+						index++
+						continue
 					}
-					continue
+					slice.Values[index] = value
+					slice.Valid[index] = valid
+					index++
 				}
-				slice.Values[index] = value
-				slice.Valid[index] = valid
 			}
 		}(worker)
 	}
@@ -179,28 +194,54 @@ func bilinearImageSample(image *ImageData, patient math3d.Point3) (float64, bool
 	x1 := min(x0+1, image.geometry.Columns-1)
 	y1 := min(y0+1, image.geometry.Rows-1)
 	dx, dy := point.X-float64(x0), point.Y-float64(y0)
-	samples := []struct {
-		x, y   int
-		weight float64
-	}{
-		{x0, y0, (1 - dx) * (1 - dy)},
-		{x1, y0, dx * (1 - dy)},
-		{x0, y1, (1 - dx) * dy},
-		{x1, y1, dx * dy},
-	}
+	oneMinusDX, oneMinusDY := 1-dx, 1-dy
+	// Accumulate the four neighbors in a fixed order with their bilinear
+	// weights. Zero-weight neighbors are skipped, so an integer coordinate does
+	// not depend on the far neighbor being valid.
 	value := 0.0
-	for _, sample := range samples {
-		if sample.weight <= 0 {
-			continue
-		}
-		entry, valid, err := image.ValueAt(sample.x, sample.y)
+	weight := oneMinusDX * oneMinusDY
+	if weight > 0 {
+		entry, valid, err := image.ValueAt(x0, y0)
 		if err != nil {
 			return 0, false, err
 		}
 		if !valid {
 			return 0, false, nil
 		}
-		value += entry * sample.weight
+		value += entry * weight
+	}
+	weight = dx * oneMinusDY
+	if weight > 0 {
+		entry, valid, err := image.ValueAt(x1, y0)
+		if err != nil {
+			return 0, false, err
+		}
+		if !valid {
+			return 0, false, nil
+		}
+		value += entry * weight
+	}
+	weight = oneMinusDX * dy
+	if weight > 0 {
+		entry, valid, err := image.ValueAt(x0, y1)
+		if err != nil {
+			return 0, false, err
+		}
+		if !valid {
+			return 0, false, nil
+		}
+		value += entry * weight
+	}
+	weight = dx * dy
+	if weight > 0 {
+		entry, valid, err := image.ValueAt(x1, y1)
+		if err != nil {
+			return 0, false, err
+		}
+		if !valid {
+			return 0, false, nil
+		}
+		value += entry * weight
 	}
 	return value, true, nil
 }

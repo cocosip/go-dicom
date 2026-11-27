@@ -164,6 +164,11 @@ type Writer struct {
 	isExplicitVR   bool
 	transferSyntax *transfer.Syntax
 
+	// header is scratch space for the tag/VR/length fields of one element. It
+	// lives in the Writer so those writes do not allocate a scratch buffer per
+	// field; the Writer is used by a single goroutine.
+	header [6]byte
+
 	// Write options
 	includePreamble             bool   // Whether to include 128-byte preamble + DICM
 	explicitLengthSequences     bool   // Use explicit length for sequences
@@ -385,7 +390,7 @@ func WriteContext(ctx context.Context, w io.Writer, ds *dataset.Dataset, opts ..
 	// become a syscall. The positionWriter (when enabled) is placed above this
 	// buffer, so every byte it counts was accepted for delivery to the
 	// destination and item offsets match the final encoded stream.
-	buffered := bufio.NewWriter(w)
+	buffered := bufio.NewWriterSize(w, 16*1024)
 	defer func() {
 		if flushErr := buffered.Flush(); flushErr != nil {
 			err = errors.Join(err, flushErr)
@@ -538,19 +543,21 @@ func validateDatasetCharacterSets(ds *dataset.Dataset, inherited bool, visited m
 		return nil
 	}
 	visited[ds] = struct{}{}
-	declared := inherited || len(ds.SpecificCharacterSet()) > 0
-	declaredEncodings := charset.GetEncodings(ds.SpecificCharacterSet())
+	specificCharacterSet := ds.SpecificCharacterSet()
+	declared := inherited || len(specificCharacterSet) > 0
+	declaredEncodings := charset.GetEncodings(specificCharacterSet)
 	for _, elem := range ds.Elements() {
 		if err := element.EncodingError(elem); err != nil {
 			return fmt.Errorf("cannot write tag %s: %w", elem.Tag(), err)
 		}
 		if enc := element.CharacterSetEncoding(elem); enc != nil {
-			raw := elem.Buffer()
-			hasExtendedBytes := raw != nil && containsExtendedBytes(raw.Data())
-			if hasExtendedBytes && !declared {
-				return fmt.Errorf("cannot write tag %s: value uses an extended character set but Specific Character Set is not declared", elem.Tag())
-			}
-			if hasExtendedBytes && len(ds.SpecificCharacterSet()) > 0 {
+			// Only scan the value when the write could actually be rejected:
+			// with a declared and matching encoding, or an inherited one, the
+			// bytes cannot trigger the checks below.
+			checkExtended := false
+			if !declared {
+				checkExtended = true
+			} else if len(specificCharacterSet) > 0 {
 				matches := false
 				for _, candidate := range declaredEncodings {
 					if candidate == enc {
@@ -558,7 +565,14 @@ func validateDatasetCharacterSets(ds *dataset.Dataset, inherited bool, visited m
 						break
 					}
 				}
-				if !matches {
+				checkExtended = !matches
+			}
+			if checkExtended {
+				raw := elem.Buffer()
+				if raw != nil && containsExtendedBytes(raw.Data()) {
+					if !declared {
+						return fmt.Errorf("cannot write tag %s: value uses an extended character set but Specific Character Set is not declared", elem.Tag())
+					}
 					return fmt.Errorf("cannot write tag %s: element encoding does not match Specific Character Set", elem.Tag())
 				}
 			}
@@ -890,7 +904,7 @@ func (w *Writer) writeFileMetaInformation(ds *dataset.Dataset) error {
 	}
 
 	// Write length (UL is 16-bit length)
-	if err := binary.Write(w.writer, w.byteOrder, uint16(4)); err != nil {
+	if err := w.writeLength(vr.UL, 4); err != nil {
 		w.byteOrder = savedByteOrder
 		w.isExplicitVR = savedIsExplicitVR
 		return err
@@ -901,7 +915,7 @@ func (w *Writer) writeFileMetaInformation(ds *dataset.Dataset) error {
 	// the number of bytes following this element up to and including the last
 	// File Meta Information Group element (i.e., excluding the Group Length element itself)
 	groupLength := uint32(tempBuf.Len()) // #nosec G115 -- DICOM group length within uint32 range
-	if err := binary.Write(w.writer, w.byteOrder, groupLength); err != nil {
+	if err := w.writeUint32(groupLength); err != nil {
 		w.byteOrder = savedByteOrder
 		w.isExplicitVR = savedIsExplicitVR
 		return err
@@ -1023,7 +1037,8 @@ func (w *Writer) writeElement(elem element.Element) error {
 		}
 	}
 	if needsPadding {
-		if err := writeAll(w.writer, []byte{padByteForVR(elemVR)}); err != nil {
+		w.header[0] = padByteForVR(elemVR)
+		if err := writeAll(w.writer, w.header[:1]); err != nil {
 			return fmt.Errorf("failed to write padding for tag %s: %w", elem.Tag(), err)
 		}
 	}
@@ -1119,12 +1134,9 @@ func writeAll(w io.Writer, data []byte) error {
 
 // writeTag writes a DICOM tag (4 bytes).
 func (w *Writer) writeTag(t *tag.Tag) error {
-	// Encode into a stack buffer instead of using binary.Write, which allocates
-	// a scratch slice for every field; this runs once per element.
-	var buf [4]byte
-	w.byteOrder.PutUint16(buf[0:2], t.Group())
-	w.byteOrder.PutUint16(buf[2:4], t.Element())
-	return writeAll(w.writer, buf[:])
+	w.byteOrder.PutUint16(w.header[0:2], t.Group())
+	w.byteOrder.PutUint16(w.header[2:4], t.Element())
+	return writeAll(w.writer, w.header[:4])
 }
 
 // writeVR writes the Value Representation (2 bytes).
@@ -1133,8 +1145,8 @@ func (w *Writer) writeVR(v *vr.VR) error {
 	if len(vrCode) != 2 {
 		return fmt.Errorf("invalid VR code length: %d", len(vrCode))
 	}
-	_, err := w.writer.Write([]byte(vrCode))
-	return err
+	w.header[0], w.header[1] = vrCode[0], vrCode[1]
+	return writeAll(w.writer, w.header[:2])
 }
 
 // writeLength writes the value length field.
@@ -1146,19 +1158,25 @@ func (w *Writer) writeLength(v *vr.VR, length uint32) error {
 			if length > 0xFFFF {
 				return fmt.Errorf("length %d exceeds maximum for 16-bit VR %s", length, v.Code())
 			}
-			return binary.Write(w.writer, w.byteOrder, uint16(length))
+			w.byteOrder.PutUint16(w.header[:2], uint16(length))
+			return writeAll(w.writer, w.header[:2])
 		}
 
 		// 32-bit length: write 2 reserved bytes first
-		reserved := uint16(0)
-		if err := binary.Write(w.writer, w.byteOrder, reserved); err != nil {
-			return err
-		}
-		return binary.Write(w.writer, w.byteOrder, length)
+		w.byteOrder.PutUint16(w.header[:2], 0)
+		w.byteOrder.PutUint32(w.header[2:6], length)
+		return writeAll(w.writer, w.header[:6])
 	}
 
 	// Implicit VR: always 32-bit length
-	return binary.Write(w.writer, w.byteOrder, length)
+	w.byteOrder.PutUint32(w.header[:4], length)
+	return writeAll(w.writer, w.header[:4])
+}
+
+// writeUint32 writes one 32-bit value in the configured byte order.
+func (w *Writer) writeUint32(value uint32) error {
+	w.byteOrder.PutUint32(w.header[:4], value)
+	return writeAll(w.writer, w.header[:4])
 }
 
 // writeSequence writes a sequence element (VR=SQ).

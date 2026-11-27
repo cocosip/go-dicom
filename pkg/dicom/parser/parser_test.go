@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/iotest"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
@@ -573,6 +574,64 @@ func TestReadTag(t *testing.T) {
 		_, err := ctx.readTag()
 		if err == nil {
 			t.Error("readTag() should return error for EOF")
+		}
+	})
+}
+
+// TestReadValueData verifies the chunked exact read used for element values.
+func TestReadValueData(t *testing.T) {
+	t.Run("ExactMultiChunk", func(t *testing.T) {
+		payload := make([]byte, 3*parseReadBufferSize+17)
+		for i := range payload {
+			payload[i] = byte(i % 251)
+		}
+		ctx := newParseContext()
+		// OneByteReader forces many short reads, the case that made the old
+		// io.ReadAll path allocate growing chunks and a final copy.
+		ctx.reader = iotest.OneByteReader(bytes.NewReader(payload))
+
+		data, err := ctx.readValueData(uint32(len(payload)))
+		if err != nil {
+			t.Fatalf("readValueData() error = %v", err)
+		}
+		if !bytes.Equal(data, payload) {
+			t.Fatalf("readValueData() returned %d bytes, want %d identical bytes", len(data), len(payload))
+		}
+	})
+
+	t.Run("SmallerThanChunk", func(t *testing.T) {
+		payload := []byte("exact value")
+		ctx := newParseContext()
+		ctx.reader = bytes.NewReader(payload)
+
+		data, err := ctx.readValueData(uint32(len(payload)))
+		if err != nil {
+			t.Fatalf("readValueData() error = %v", err)
+		}
+		if !bytes.Equal(data, payload) {
+			t.Fatalf("readValueData() = %q, want %q", data, payload)
+		}
+	})
+
+	t.Run("DeclaredLongerThanStream", func(t *testing.T) {
+		ctx := newParseContext()
+		ctx.reader = bytes.NewReader(make([]byte, 100))
+
+		if _, err := ctx.readValueData(parseReadBufferSize * 2); err == nil {
+			t.Fatal("readValueData() should fail when the stream is shorter than the declared length")
+		}
+	})
+
+	t.Run("ZeroLength", func(t *testing.T) {
+		ctx := newParseContext()
+		ctx.reader = bytes.NewReader(nil)
+
+		data, err := ctx.readValueData(0)
+		if err != nil {
+			t.Fatalf("readValueData(0) error = %v", err)
+		}
+		if len(data) != 0 {
+			t.Fatalf("readValueData(0) returned %d bytes, want 0", len(data))
 		}
 	})
 }

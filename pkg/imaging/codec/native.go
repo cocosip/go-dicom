@@ -109,17 +109,19 @@ func (c *NativeCodec) copyFrames(ctx context.Context, oldPixelData FrameSource, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// Frame returns an independently owned copy, which lets convertFrame hand
+		// the buffer straight to the sink when no conversion is needed.
 		srcFrame, err := oldPixelData.Frame(ctx, i)
 		if err != nil {
 			return fmt.Errorf("failed to get frame %d: %w", i, err)
 		}
 
-		var dstFrame []byte
-		if err := c.convertFrame(ctx, srcFrame, &dstFrame, frameInfo, params); err != nil {
+		dstFrame, err := c.convertFrame(ctx, srcFrame, frameInfo, params)
+		if err != nil {
 			return fmt.Errorf("failed to %s frame %d: %w", operation, i, err)
 		}
 
-		if err := newPixelData.AddFrame(ctx, dstFrame); err != nil {
+		if err := addOwnedFrame(ctx, newPixelData, dstFrame); err != nil {
 			return fmt.Errorf("failed to add frame %d: %w", i, err)
 		}
 	}
@@ -127,54 +129,60 @@ func (c *NativeCodec) copyFrames(ctx context.Context, oldPixelData FrameSource, 
 	return nil
 }
 
-// convertFrame copies one frame, applying word byte swapping when the codec's
+// frameSinkOwned is implemented by sinks that take ownership of a frame buffer
+// instead of copying it (pkg/imaging/pixeldata.Data). The codec ports stay
+// copy-based for every other sink.
+type frameSinkOwned interface {
+	AddFrameOwned([]byte) error
+}
+
+// addOwnedFrame gives frame to sink, avoiding the sink's defensive copy when it
+// can take ownership.
+func addOwnedFrame(ctx context.Context, sink FrameSink, frame []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if owned, ok := sink.(frameSinkOwned); ok {
+		return owned.AddFrameOwned(frame)
+	}
+	return sink.AddFrame(ctx, frame)
+}
+
+// convertFrame returns one frame, applying word byte swapping when the codec's
 // transfer syntax requires it. Encoding and decoding share it because both
 // convert between native byte orders by reversing each multi-byte sample.
-func (c *NativeCodec) convertFrame(ctx context.Context, src []byte, dst *[]byte, info FrameInfo, params NativeParameters) error {
+//
+// src must be an independently owned frame buffer: when no conversion is
+// needed it is returned as the result instead of being copied.
+func (c *NativeCodec) convertFrame(ctx context.Context, src []byte, info FrameInfo, params NativeParameters) ([]byte, error) {
 	if len(src) == 0 {
-		return fmt.Errorf("source frame data must not be empty")
+		return nil, fmt.Errorf("source frame data must not be empty")
 	}
 	// Bits Allocated selects whether native Pixel Data is byte- or word-based.
 	bytesAllocated := info.BitDepth.BytesAllocated()
 
-	// If single-byte samples, no swapping needed
-	if bytesAllocated == 1 {
-		return copyFrame(ctx, src, dst)
-	}
-
 	// Multi-byte native Pixel Data uses OW and may need word byte swapping.
-	shouldSwap := c.isBigEndian
-	switch params.ByteSwap {
-	case ByteSwapDisabled:
-		shouldSwap = false
-	case ByteSwapEnabled:
-		shouldSwap = true
-	}
-
-	*dst = make([]byte, len(src))
-
-	if !shouldSwap {
-		// No swapping, just copy
-		return copyFrameInto(ctx, src, *dst)
-	}
-
-	return c.swapSampleBytes(ctx, src, *dst, bytesAllocated)
-}
-
-func copyFrame(ctx context.Context, src []byte, dst *[]byte) error {
-	*dst = make([]byte, len(src))
-	return copyFrameInto(ctx, src, *dst)
-}
-
-func copyFrameInto(ctx context.Context, src, dst []byte) error {
-	for offset := 0; offset < len(src); offset += contextCopyChunkSize {
-		if err := ctx.Err(); err != nil {
-			return err
+	shouldSwap := bytesAllocated != 1
+	if shouldSwap {
+		switch params.ByteSwap {
+		case ByteSwapDisabled:
+			shouldSwap = false
+		case ByteSwapEnabled:
+			shouldSwap = true
+		default:
+			shouldSwap = c.isBigEndian
 		}
-		end := min(offset+contextCopyChunkSize, len(src))
-		copy(dst[offset:end], src[offset:end])
 	}
-	return ctx.Err()
+	if !shouldSwap {
+		// src is already in the codec's byte order and owned by the caller.
+		return src, ctx.Err()
+	}
+
+	dst := make([]byte, len(src))
+	if err := c.swapSampleBytes(ctx, src, dst, bytesAllocated); err != nil {
+		return nil, err
+	}
+	return dst, nil
 }
 
 // swapSampleBytes reverses the byte order of each native sample. A 16-bit

@@ -21,10 +21,14 @@ type Directory struct {
 	fileMeta       *dataset.Dataset
 	transferSyntax *transfer.Syntax
 	roots          []*Record
-	diagnostics    []Diagnostic
-	iconGenerator  IconGenerator
-	imageIcons     bool
-	fileIDs        map[string]struct{}
+	// rootIndex maps a root record key to the first root carrying that key. It
+	// is built on first use because records read from a DICOMDIR are attached
+	// directly. See Record.childIndex for the same index on children.
+	rootIndex     map[string]*Record
+	diagnostics   []Diagnostic
+	iconGenerator IconGenerator
+	imageIcons    bool
+	fileIDs       map[string]struct{}
 }
 
 // NewDirectory creates an empty DICOMDIR.
@@ -135,6 +139,44 @@ func (d *Directory) RootRecords() []*Record {
 		return nil
 	}
 	return append([]*Record(nil), d.roots...)
+}
+
+func (d *Directory) addRoot(record *Record) {
+	d.roots = append(d.roots, record)
+	if d.rootIndex != nil && record != nil && record.key != "" {
+		if _, exists := d.rootIndex[record.key]; !exists {
+			d.rootIndex[record.key] = record
+		}
+	}
+}
+
+func (d *Directory) removeRoot(target *Record) {
+	d.roots = removeRecord(d.roots, target)
+	if d.rootIndex == nil || target == nil || target.key == "" {
+		return
+	}
+	if d.rootIndex[target.key] == target {
+		delete(d.rootIndex, target.key)
+	}
+}
+
+// rootByKey returns the first root record whose key matches.
+func (d *Directory) rootByKey(key string) *Record {
+	if key == "" {
+		return nil
+	}
+	if d.rootIndex == nil {
+		d.rootIndex = make(map[string]*Record, len(d.roots))
+		for _, record := range d.roots {
+			if record == nil || record.key == "" {
+				continue
+			}
+			if _, exists := d.rootIndex[record.key]; !exists {
+				d.rootIndex[record.key] = record
+			}
+		}
+	}
+	return d.rootIndex[key]
 }
 
 // Diagnostics returns a defensive copy of non-fatal DICOMDIR diagnostics.

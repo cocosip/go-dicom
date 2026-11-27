@@ -98,6 +98,25 @@ func (p *PrecalculatedLUT) Transform(input float64) float64 {
 	return float64(p.table[index])
 }
 
+// TransformByte returns the precalculated 8-bit table entry for an integer
+// input, clamping inputs outside [minValue, maxValue] exactly like Transform.
+//
+// It is intended for per-pixel loops: it avoids the float conversion and the
+// LUT interface call of Transform.
+func (p *PrecalculatedLUT) TransformByte(input int64) uint8 {
+	if len(p.table) == 0 {
+		return 0
+	}
+	index := int(input) + p.offset
+	if index < 0 {
+		return p.table[0]
+	}
+	if index >= len(p.table) {
+		return p.table[len(p.table)-1]
+	}
+	return p.table[index]
+}
+
 // Recalculate rebuilds the precalculated table.
 //
 // This should be called if the source LUT parameters change

@@ -187,15 +187,16 @@ func voiLUTTransform(pd *Data, ds *dataset.Dataset, modality lut.LUT) (lut.LUT, 
 	if err != nil {
 		return nil, err
 	}
-	if modality == nil {
-		return table, nil
+	chain := table
+	if modality != nil {
+		// The modality LUT maps stored values first, then the VOI/table chain
+		// scales them into the 0..255 output range (PS3.4 C.11.1).
+		composite := lut.NewCompositeLUT()
+		composite.Add(modality)
+		composite.Add(table)
+		chain = composite
 	}
-	// The modality LUT maps stored values first, then the VOI/table chain
-	// scales them into the 0..255 output range (PS3.4 C.11.1).
-	composite := lut.NewCompositeLUT()
-	composite.Add(modality)
-	composite.Add(table)
-	return composite, nil
+	return precalculateStoredValues(pd.Info, chain), nil
 }
 
 // voiTableLUT adapts VOI LUT Data to the shared LUT interface.

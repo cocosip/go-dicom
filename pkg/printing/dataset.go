@@ -517,7 +517,7 @@ func (ib *ImageBox) ToDataset() (*dataset.Dataset, error) {
 			}
 		}
 	}
-	imageSequence, err := ib.ImageSequence()
+	imageSequence, err := ib.imageSequenceView()
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +526,17 @@ func (ib *ImageBox) ToDataset() (*dataset.Dataset, error) {
 		if ib.IsColor {
 			sequenceTag = tag.BasicColorImageSequence
 		}
-		if err := addElement(ds, dataset.NewSequenceWithItems(sequenceTag, []*dataset.Dataset{imageSequence})); err != nil {
+		item := imageSequence
+		if ib.imageSequence != nil {
+			// NewSequenceWithItems keeps the item pointer, so the stored
+			// sequence is cloned once here; the returned Dataset must not alias
+			// the Image Box internals. A legacy view is already a fresh copy.
+			item, err = imageSequence.DeepCloneChecked()
+			if err != nil {
+				return nil, fmt.Errorf("printing: clone Image Box sequence: %w", err)
+			}
+		}
+		if err := addElement(ds, dataset.NewSequenceWithItems(sequenceTag, []*dataset.Dataset{item})); err != nil {
 			return nil, err
 		}
 	}

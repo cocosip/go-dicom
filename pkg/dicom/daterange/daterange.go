@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -480,6 +481,40 @@ func ParseDateTimeRange(s string) (*DateTimeRange, error) {
 	return r, nil
 }
 
+// dicomDateTimeLayouts maps the number of DT date/time digits to its layout.
+// It is read-only.
+var dicomDateTimeLayouts = map[int]string{
+	4:  "2006",
+	6:  "200601",
+	8:  "20060102",
+	10: "2006010215",
+	12: "200601021504",
+	14: "20060102150405",
+}
+
+// DICOM DT offsets run from -1200 to +1400 in whole minutes (PS3.5 Table 6.2-1).
+const (
+	minDateTimeOffsetMinutes = -12 * 60
+	maxDateTimeOffsetMinutes = 14 * 60
+)
+
+// dicomTimeZones caches one FixedZone per minute offset so parsing does not
+// allocate a Location per value. It is built once, on first use, and then only
+// read.
+var (
+	dicomTimeZonesOnce sync.Once
+	dicomTimeZones     [maxDateTimeOffsetMinutes - minDateTimeOffsetMinutes + 1]*time.Location
+)
+
+func dicomFixedZone(offsetSeconds int) *time.Location {
+	dicomTimeZonesOnce.Do(func() {
+		for index := range dicomTimeZones {
+			dicomTimeZones[index] = time.FixedZone("", (index+minDateTimeOffsetMinutes)*60)
+		}
+	})
+	return dicomTimeZones[offsetSeconds/60-minDateTimeOffsetMinutes]
+}
+
 // parseDicomDateTime parses a DICOM datetime string (DT format), honouring an
 // optional fractional-second part (1-6 digits) and an optional &ZZXX timezone
 // offset such as "+0800". A missing offset is treated as UTC. It also reports
@@ -513,7 +548,7 @@ func parseDicomDateTime(s string) (time.Time, int, int, error) {
 			hh > 14 || mm > 59 || (hh == 14 && mm != 0) || (sign < 0 && hh > 12) {
 			return time.Time{}, 0, 0, fmt.Errorf("%w: invalid timezone offset %q", ErrInvalidDateTimeFormat, off)
 		}
-		loc = time.FixedZone("", sign*(hh*3600+mm*60))
+		loc = dicomFixedZone(sign * (hh*3600 + mm*60))
 	}
 
 	frac := ""
@@ -523,15 +558,7 @@ func parseDicomDateTime(s string) (time.Time, int, int, error) {
 	}
 	digits := len(s)
 
-	layouts := map[int]string{
-		4:  "2006",
-		6:  "200601",
-		8:  "20060102",
-		10: "2006010215",
-		12: "200601021504",
-		14: "20060102150405",
-	}
-	layout, ok := layouts[digits]
+	layout, ok := dicomDateTimeLayouts[digits]
 	if !ok {
 		return time.Time{}, 0, 0, fmt.Errorf("%w: %q", ErrInvalidDateTimeFormat, s)
 	}
