@@ -904,7 +904,10 @@ func TestTranscoderEncodeRejectsMissingNativeFrame(t *testing.T) {
 	}
 }
 
-func TestTranscoderPropagatesMetadataCopyErrors(t *testing.T) {
+// A Dataset that was already accepted (for example, parsed from a
+// non-conformant file) must transcode without its metadata being re-validated;
+// explicit Validate still reports the invalid content.
+func TestTranscoderCopiesAcceptedMetadataWithoutRevalidating(t *testing.T) {
 	ds := dataset.New()
 	ds.SetAutoValidate(false)
 	for _, elem := range []element.Element{
@@ -931,8 +934,15 @@ func TestTranscoderPropagatesMetadataCopyErrors(t *testing.T) {
 		transfer.ExplicitVRLittleEndian,
 		transfer.ImplicitVRLittleEndian,
 	)
-	if _, err := transcoder.Transcode(context.Background(), ds); err == nil {
-		t.Fatal("Transcode() succeeded after dropping invalid metadata element")
+	result, err := transcoder.Transcode(context.Background(), ds)
+	if err != nil {
+		t.Fatalf("Transcode() error = %v, want accepted metadata copied as-is", err)
+	}
+	if got := result.TryGetString(tag.PatientName); got != "1.2.3" {
+		t.Fatalf("PatientName = %q, want %q", got, "1.2.3")
+	}
+	if err := result.Validate(); err == nil {
+		t.Fatal("Validate() error = nil, want VR mismatch error")
 	}
 }
 
@@ -997,15 +1007,21 @@ func TestTranscoderKeepsEnabledDatasetAutoValidation(t *testing.T) {
 	ds := newAutoValidationPolicyTestDataset(t, transfer.ExplicitVRLittleEndian)
 	ds.SetAutoValidate(true)
 
-	_, err := newTestTranscoder(t,
+	result, err := newTestTranscoder(t,
 		transfer.ExplicitVRLittleEndian,
 		transfer.ImplicitVRLittleEndian,
 	).Transcode(context.Background(), ds)
-	if err == nil {
-		t.Fatal("Transcode() error = nil, want invalid AS value error")
+	if err != nil {
+		t.Fatalf("Transcode() error = %v, want source value copied as-is", err)
 	}
-	if !strings.Contains(err.Error(), "VR AS") || !strings.Contains(err.Error(), invalidPatientAgeValue) {
-		t.Fatalf("Transcode() error = %q, want invalid PatientAge AS context", err)
+	if !result.AutoValidate() {
+		t.Fatal("transcoded Dataset AutoValidate() = false, want source instance policy true")
+	}
+	if got := result.TryGetString(tag.PatientAge); got != invalidPatientAgeValue {
+		t.Fatalf("PatientAge = %q, want %q", got, invalidPatientAgeValue)
+	}
+	if err := result.Validate(); err == nil {
+		t.Fatal("Validate() error = nil, want invalid AS value error")
 	}
 }
 

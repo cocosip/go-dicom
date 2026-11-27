@@ -1147,6 +1147,14 @@ func nativeFrameBytes(pixelData []byte, frameIndex, frameCount int, info codec.F
 }
 
 func copyDatasetElements(dst, src *dataset.Dataset) error {
+	// The source values were already accepted when they entered the Dataset (the
+	// parser reads with automatic validation disabled), so re-validating them
+	// here would reject files that parse: a transcoder preserves metadata as-is
+	// instead of cleansing it. Explicit Dataset.Validate still reports the value.
+	previous := dst.AutoValidate()
+	dst.SetAutoValidate(false)
+	defer dst.SetAutoValidate(previous)
+
 	for _, elem := range src.Elements() {
 		if encapsulated.IsPixelDataMetadataTag(elem.Tag()) {
 			continue
