@@ -6,6 +6,7 @@ package serialization
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/xml"
 	"fmt"
 	"strconv"
@@ -206,17 +207,28 @@ func (w *xmlWriter) writeElementValue(elem element.Element, vrValue *vr.VR) erro
 	return w.writeStringValues(elem)
 }
 
-// writeBinaryValue writes binary data as base64-encoded InlineBinary
+// writeBinaryValue writes binary data as base64-encoded InlineBinary. An
+// encapsulated Pixel Data element has no single value buffer, so its PS3.5 A.4
+// Item stream is emitted verbatim as the value PS3.19 A.1.5 defines.
 func (w *xmlWriter) writeBinaryValue(elem element.Element) error {
-	raw, err := readBufferData(elem.Buffer())
-	if err != nil {
-		return fmt.Errorf("write %s value: %w", elem.Tag(), err)
+	var data []byte
+	if sequence, ok := fragmentSequenceOf(elem); ok {
+		encoded, err := encapsulatedInlineBinary(sequence)
+		if err != nil {
+			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
+		}
+		data = encoded
+	} else {
+		raw, err := readBufferData(elem.Buffer())
+		if err != nil {
+			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
+		}
+		data = littleEndianBinary(elem, raw)
 	}
-	if len(raw) == 0 {
+	if len(data) == 0 {
 		return nil
 	}
 
-	data := littleEndianBinary(elem, raw)
 	encoded := base64.StdEncoding.EncodeToString(data)
 
 	w.indent++
@@ -972,24 +984,33 @@ func (r *xmlReader) readBinary(t *tag.Tag, vrCode *vr.VR, data string) (element.
 		return nil, fmt.Errorf("failed to decode base64: %w", err)
 	}
 
+	var elem element.Element
 	switch vrCode {
 	case vr.OB:
-		return element.NewOtherByte(t, decoded), nil
+		elem = element.NewOtherByte(t, decoded)
 	case vr.OW:
-		return element.NewOtherWord(t, decoded), nil
+		elem = element.NewOtherWord(t, decoded)
 	case vr.OD:
-		return element.NewOtherDouble(t, decoded), nil
+		elem = element.NewOtherDouble(t, decoded)
 	case vr.OF:
-		return element.NewOtherFloat(t, decoded), nil
+		elem = element.NewOtherFloat(t, decoded)
 	case vr.OL:
-		return element.NewOtherLong(t, decoded), nil
+		elem = element.NewOtherLong(t, decoded)
 	case vr.OV:
-		return element.NewOtherVeryLong(t, decoded), nil
+		elem = element.NewOtherVeryLong(t, decoded)
 	case vr.UN:
-		return element.NewUnknown(t, decoded), nil
+		elem = element.NewUnknown(t, decoded)
 	default:
 		return nil, fmt.Errorf("unsupported binary VR %s", vrCode)
 	}
+	// InlineBinary is little endian (PS3.19 A.1.5 referencing PS3.18 F.2.7).
+	// Recording the order lets a later Explicit VR Big Endian write swap these
+	// values instead of emitting the little-endian bytes unchanged.
+	switch vrCode {
+	case vr.OW, vr.OL, vr.OV, vr.OD, vr.OF:
+		element.SetByteOrder(elem, binary.LittleEndian)
+	}
+	return elem, nil
 }
 
 // readPersonName parses PersonName values
@@ -1158,7 +1179,9 @@ func (r *xmlReader) readStringElement(t *tag.Tag, vrCode *vr.VR, values []xmlVal
 	case vr.CodeAT:
 		var parsed []*tag.Tag
 		parsed, err = parseXMLValues(strValues, tag.Parse)
-		result = element.NewAttributeTag(t, parsed)
+		if err == nil {
+			result, err = element.NewAttributeTag(t, parsed)
+		}
 	default:
 		if len(strValues) == 0 {
 			strValues = append(strValues, "")

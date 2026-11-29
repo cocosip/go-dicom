@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/charset"
@@ -15,6 +16,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
 	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/unicode"
 )
 
@@ -29,12 +31,24 @@ var _ Element = (*String)(nil)
 // Applicable VRs: AE, AS, CS, DA, DS, DT, IS, LO, LT, PN, SH, ST, TM, UC, UI, UR, UT
 type String struct {
 	*base
-	encoding  encoding.Encoding
+	encoding encoding.Encoding
+	// encodings holds the complete list only when Specific Character Set
+	// declares code extensions. A single encoding is kept in encoding, and a
+	// non-empty slice is shared with the constructor caller (no copy). No code
+	// path mutates it after construction; Encodings returns a copy.
 	encodings []encoding.Encoding
 	encodeErr error
 	// requiresCharacterSet marks legacy NewString values that were encoded as
 	// UTF-8 after failing the DICOM default repertoire.
 	requiresCharacterSet bool
+
+	// decodeOnce caches the decoded value and its per-value split. Element
+	// buffers are immutable after construction, so the cache never needs
+	// invalidation; sync.Once keeps the lazy build race-free.
+	decodeOnce sync.Once
+	decoded    string
+	values     []string
+	decodeErr  error
 }
 
 // NewString creates a new string element with the given tag, VR, and values.
@@ -101,46 +115,62 @@ func NewStringFromBuffer(t *tag.Tag, v *vr.VR, buf buffer.ByteBuffer, enc encodi
 	if enc == nil {
 		enc = charset.Default
 	}
-	return NewStringFromBufferWithEncodings(t, v, buf, []encoding.Encoding{enc})
+	// A single encoding is stored inline, so no per-element encoding slice is
+	// needed.
+	return &String{
+		base:     newBase(t, v, buf),
+		encoding: enc,
+	}
 }
 
 // NewStringFromBufferWithEncodings creates a string element from an existing buffer.
 // Multiple encodings are used for DICOM SpecificCharacterSet code extensions.
+// A single encoding is stored inline; a longer list is shared with the caller,
+// which must not modify it afterwards.
 func NewStringFromBufferWithEncodings(t *tag.Tag, v *vr.VR, buf buffer.ByteBuffer, encodings []encoding.Encoding) *String {
-	if len(encodings) == 0 {
-		encodings = []encoding.Encoding{charset.Default}
+	primary := charset.Default
+	if len(encodings) > 0 && encodings[0] != nil {
+		primary = encodings[0]
 	}
-	copied := make([]encoding.Encoding, len(encodings))
-	copy(copied, encodings)
-	if copied[0] == nil {
-		copied[0] = charset.Default
+
+	var stored []encoding.Encoding
+	if len(encodings) > 1 {
+		if encodings[0] == nil {
+			stored = append([]encoding.Encoding(nil), encodings...)
+			stored[0] = charset.Default
+		} else {
+			// Shared with the caller, which must treat it as immutable.
+			stored = encodings
+		}
 	}
 
 	return &String{
 		base:      newBase(t, v, buf),
-		encoding:  copied[0],
-		encodings: copied,
+		encoding:  primary,
+		encodings: stored,
 	}
 }
 
 // Count returns the number of values in this element.
 // Values are separated by backslashes.
 func (s *String) Count() int {
-	str := s.GetString()
-	if str == "" {
+	if s == nil {
 		return 0
 	}
-	if s.hasLiteralBackslash() {
-		return 1
-	}
-	return strings.Count(str, "\\") + 1
+	_, values, _ := s.decode()
+	return len(values)
 }
 
 // GetString returns the complete string value (all values joined by backslash).
+// When decoding fails, the raw value bytes are returned viewed as ISO-8859-1 so
+// the value is not silently lost; GetStringWithError still reports the failure.
 func (s *String) GetString() string {
+	if s == nil {
+		return ""
+	}
 	decoded, err := s.GetStringWithError()
 	if err != nil {
-		return ""
+		return s.latin1Fallback()
 	}
 	return decoded
 }
@@ -148,50 +178,104 @@ func (s *String) GetString() string {
 // GetStringWithError returns the decoded string and reports encoding errors
 // instead of exposing undecoded bytes as a different character set.
 func (s *String) GetStringWithError() (string, error) {
+	decoded, _, err := s.decode()
+	return decoded, err
+}
+
+// decode lazily decodes the whole value once and splits it into values. The
+// result is cached on the element; the buffers are immutable after
+// construction.
+func (s *String) decode() (string, []string, error) {
 	if s == nil {
-		return "", fmt.Errorf("string element is nil")
+		return "", nil, fmt.Errorf("string element is nil")
 	}
 	if s.encodeErr != nil {
-		return "", s.encodeErr
+		return "", nil, s.encodeErr
 	}
+	s.decodeOnce.Do(func() {
+		s.decoded, s.values, s.decodeErr = s.decodeBuffer()
+	})
+	return s.decoded, s.values, s.decodeErr
+}
+
+func (s *String) decodeBuffer() (string, []string, error) {
 	if s.buffer == nil || s.buffer.Size() == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 
 	data := s.buffer.Data()
-	if data == nil && s.buffer.Size() > 0 {
+	if data == nil {
 		// ByteBuffer.Data cannot report a read failure; a non-empty buffer that
 		// yields no bytes means the underlying file or stream failed.
-		return "", fmt.Errorf("read string value: %w", io.ErrUnexpectedEOF)
+		return "", nil, fmt.Errorf("read string value: %w", io.ErrUnexpectedEOF)
 	}
 
 	// Remove DICOM padding before decoding (UI uses a trailing NUL byte, other
 	// VRs a trailing space) instead of converting the decoded string back to
 	// bytes just to trim it.
-	decoded, err := charset.DecodeString(bytes.TrimRight(data, "\x00 "), s.encodings)
+	decoded, err := charset.DecodeStringForVR(bytes.TrimRight(data, "\x00 "), s.encodingList(), s.vrCode())
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return decoded, nil
+	if decoded == "" {
+		return "", nil, nil
+	}
+	if s.hasLiteralBackslash() {
+		return decoded, []string{decoded}, nil
+	}
+
+	values := strings.Split(decoded, "\\")
+	// Only trailing spaces are insignificant; leading spaces are significant
+	// (PS3.5 §6.2), so do not use TrimSpace here.
+	for i, v := range values {
+		values[i] = strings.TrimRight(v, " ")
+	}
+	return decoded, values, nil
+}
+
+// latin1Fallback returns the value bytes viewed as ISO-8859-1 with DICOM
+// padding trimmed. The code table covers every byte value, so no byte of an
+// undecodable value is lost.
+func (s *String) latin1Fallback() string {
+	if s == nil || s.buffer == nil || s.buffer.Size() == 0 {
+		return ""
+	}
+	data := s.buffer.Data()
+	if data == nil {
+		return ""
+	}
+	decoded, err := charmap.ISO8859_1.NewDecoder().Bytes(bytes.TrimRight(data, "\x00 "))
+	if err != nil {
+		return ""
+	}
+	return string(decoded)
+}
+
+func (s *String) vrCode() string {
+	if s.vr == nil {
+		return ""
+	}
+	return s.vr.Code()
 }
 
 // GetValue returns the value at the specified index.
 // If index is -1 or out of range, returns the complete string.
 func (s *String) GetValue(index int) string {
-	str := s.GetString()
-	if str == "" {
+	if s == nil {
 		return ""
 	}
-	if s.hasLiteralBackslash() {
-		return str
+	decoded, values, err := s.decode()
+	if err != nil {
+		return s.latin1Fallback()
+	}
+	if len(values) == 0 {
+		return ""
+	}
+	if s.hasLiteralBackslash() || index < 0 || index >= len(values) {
+		return decoded
 	}
 
-	values := strings.Split(str, "\\")
-	if index < 0 || index >= len(values) {
-		return str
-	}
-
-	return strings.TrimRight(values[index], " ")
+	return values[index]
 }
 
 // GetValues returns all values as a slice of strings.
@@ -202,24 +286,15 @@ func (s *String) GetValues() []string {
 
 // GetValuesWithError returns all decoded values and any character set error.
 func (s *String) GetValuesWithError() ([]string, error) {
-	str, err := s.GetStringWithError()
+	_, values, err := s.decode()
 	if err != nil {
 		return nil, err
 	}
-	if str == "" {
+	if len(values) == 0 {
 		return nil, nil
 	}
-	if s.hasLiteralBackslash() {
-		return []string{str}, nil
-	}
-
-	values := strings.Split(str, "\\")
-	// Only trailing spaces are insignificant; leading spaces are significant
-	// (PS3.5 §6.2), so do not use TrimSpace here.
-	for i, v := range values {
-		values[i] = strings.TrimRight(v, " ")
-	}
-	return values, nil
+	// Return a copy so callers cannot modify the cached values.
+	return append([]string(nil), values...), nil
 }
 
 func (s *String) hasLiteralBackslash() bool {
@@ -236,7 +311,24 @@ func (s *String) Encodings() []encoding.Encoding {
 	if s == nil {
 		return nil
 	}
-	return append([]encoding.Encoding(nil), s.encodings...)
+	if len(s.encodings) > 0 {
+		return append([]encoding.Encoding(nil), s.encodings...)
+	}
+	if s.encoding == nil {
+		return nil
+	}
+	return []encoding.Encoding{s.encoding}
+}
+
+// encodingList returns the complete encoding list without copying.
+func (s *String) encodingList() []encoding.Encoding {
+	if len(s.encodings) > 0 {
+		return s.encodings
+	}
+	if s.encoding == nil {
+		return nil
+	}
+	return []encoding.Encoding{s.encoding}
 }
 
 // CharacterSetEncoding returns the primary encoding used by a string-like element.

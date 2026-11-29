@@ -218,7 +218,7 @@ func TestWriteElementConvertsNumericValueByteOrder(t *testing.T) {
 		},
 		{
 			name: "AT swaps 16-bit components",
-			elem: element.NewAttributeTagWithEndian(testTag, []*tag.Tag{tag.New(0x0102, 0x0304)}, endian.Big),
+			elem: mustAttributeTag(t, testTag, []*tag.Tag{tag.New(0x0102, 0x0304)}, endian.Big),
 			want: []byte{0x02, 0x01, 0x04, 0x03},
 		},
 		{
@@ -1056,4 +1056,13 @@ func BenchmarkWritePreamble(b *testing.B) {
 		w.writer = buf
 		_ = w.writePreamble()
 	}
+}
+
+func mustAttributeTag(t *testing.T, tg *tag.Tag, values []*tag.Tag, e endian.Endian) element.Element {
+	t.Helper()
+	attr, err := element.NewAttributeTagWithEndian(tg, values, e)
+	if err != nil {
+		t.Fatalf("NewAttributeTagWithEndian() error = %v", err)
+	}
+	return attr
 }

@@ -569,7 +569,12 @@ func validateDatasetCharacterSets(ds *dataset.Dataset, inherited bool, visited m
 			}
 			if checkExtended {
 				raw := elem.Buffer()
-				if raw != nil && containsExtendedBytes(raw.Data()) {
+				// Only in-memory values are inspected. A non-memory buffer is a
+				// large payload (FileByteBuffer / LazyByteBuffer) and Data() would
+				// load it in full just to scan it, while the write itself streams
+				// it; text values large enough to qualify do not exist in
+				// practice, so the scan is skipped rather than paying that cost.
+				if raw != nil && raw.IsMemory() && containsExtendedBytes(raw.Data()) {
 					if !declared {
 						return fmt.Errorf("cannot write tag %s: value uses an extended character set but Specific Character Set is not declared", elem.Tag())
 					}
@@ -600,6 +605,14 @@ func containsExtendedBytes(data []byte) bool {
 }
 
 func validatePixelDataTransferSyntax(ds *dataset.Dataset, ts *transfer.Syntax) error {
+	// An unknown transfer syntax is synthesized from a generic guess (see
+	// transfer.lookupSyntax), so its encapsulation flag says nothing about the
+	// pixel data in this dataset. Enforcing it would make a file that the
+	// library can read impossible to write back.
+	if !ts.IsKnown() {
+		return nil
+	}
+
 	hasTopLevelPixelData := false
 	for _, pixelTag := range []*tag.Tag{tag.PixelData, tag.FloatPixelData, tag.DoubleFloatPixelData} {
 		pixelData, exists := ds.Get(pixelTag)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
@@ -101,6 +102,60 @@ func TestFileByteBufferShortReadFails(t *testing.T) {
 	err = fb.GetByteRange(0, 4, out)
 	if !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("GetByteRange() error = %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
+func TestFileByteBufferLoadErrorReportsMissingBackingFile(t *testing.T) {
+	path := createTempFile(t, []byte{1, 2, 3, 4})
+
+	fb, err := buffer.NewFile(path, 0, 4)
+	if err != nil {
+		t.Fatalf("NewFile() error = %v", err)
+	}
+	if err := fb.LoadError(); err != nil {
+		t.Fatalf("LoadError() before removal = %v, want nil", err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+
+	loadErr := fb.LoadError()
+	if loadErr == nil {
+		t.Fatal("LoadError() = nil after the backing file was removed")
+	}
+	if !strings.Contains(loadErr.Error(), path) {
+		t.Fatalf("LoadError() = %q, want the backing path %q", loadErr, path)
+	}
+
+	// Data still returns nil rather than panicking, and the range/write paths
+	// report the same underlying failure instead of a bare short read.
+	if data := fb.Data(); data != nil {
+		t.Fatalf("Data() = %v, want nil when the backing file is gone", data)
+	}
+	out := make([]byte, 4)
+	if err := fb.GetByteRange(0, 4, out); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("GetByteRange() error = %v, want error naming %q", err, path)
+	}
+	var written bytes.Buffer
+	if _, err := fb.WriteTo(&written); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("WriteTo() error = %v, want error naming %q", err, path)
+	}
+}
+
+func TestFileByteBufferLoadErrorReportsTruncatedFile(t *testing.T) {
+	path := createTempFile(t, []byte{1, 2, 3, 4})
+
+	fb, err := buffer.NewFile(path, 0, 4)
+	if err != nil {
+		t.Fatalf("NewFile() error = %v", err)
+	}
+	if err := os.Truncate(path, 2); err != nil {
+		t.Fatalf("Truncate() error = %v", err)
+	}
+
+	if err := fb.LoadError(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("LoadError() = %v, want io.ErrUnexpectedEOF", err)
 	}
 }
 
@@ -442,5 +497,28 @@ func TestFileByteBuffer_MultipleRangesFromSameFile(t *testing.T) {
 
 	if !bytes.Equal(data3, testData[800:1000]) {
 		t.Error("Buffer #3 data mismatch")
+	}
+}
+
+// TestFileByteBufferLoadErrorDoesNotReadPayload guards the cost of the probe:
+// LoadError must not read the represented range, because callers read it
+// immediately afterwards. A payload-sized allocation here means the file is
+// being read twice.
+func TestFileByteBufferLoadErrorDoesNotReadPayload(t *testing.T) {
+	const payload = 1 << 20
+	path := createTempFile(t, make([]byte, payload))
+
+	fb, err := buffer.NewFile(path, 0, payload)
+	if err != nil {
+		t.Fatalf("NewFile() error = %v", err)
+	}
+
+	allocations := testing.AllocsPerRun(20, func() {
+		if err := fb.LoadError(); err != nil {
+			t.Fatalf("LoadError() error = %v", err)
+		}
+	})
+	if allocations > 32 {
+		t.Fatalf("LoadError() allocated %v times for a %d-byte range; it must stat the file, not read it", allocations, payload)
 	}
 }

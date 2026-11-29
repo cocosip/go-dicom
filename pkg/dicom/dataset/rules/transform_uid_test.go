@@ -110,3 +110,41 @@ func (generator *deterministicUIDGenerator) Generate(source *uid.UID) *uid.UID {
 	generator.calls[source.UID()]++
 	return generator.values[source.UID()]
 }
+
+// TestGenerateUIDsReplacesNonConformantSource verifies that a source UID which
+// violates PS3.5 9.1 is replaced instead of aborting the transform: the rule
+// exists to rewrite such values, and refusing them made a whole anonymisation
+// pass fail on a file the library can otherwise read.
+func TestGenerateUIDsReplacesNonConformantSource(t *testing.T) {
+	const leadingZeroUID = "1.2.840.011619.2.55.3.1"
+	generator := uid.NewGenerator()
+
+	source := dataset.New()
+	source.SetAutoValidate(false)
+	if err := source.Add(element.NewString(tag.StudyInstanceUID, vr.UI, []string{leadingZeroUID})); err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	source.SetAutoValidate(true)
+
+	transformer, err := NewTransformer(mustTransformRule(GenerateUIDs(tag.StudyInstanceUID, generator)))
+	if err != nil {
+		t.Fatalf("NewTransformer() error = %v", err)
+	}
+	result, changes, err := transformer.Apply(source)
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if len(changes) != 1 {
+		t.Fatalf("changes = %d, want 1", len(changes))
+	}
+	mapped, ok := result.GetString(tag.StudyInstanceUID)
+	if !ok {
+		t.Fatal("StudyInstanceUID missing from the result")
+	}
+	if mapped == leadingZeroUID {
+		t.Fatal("non-conformant UID was not replaced")
+	}
+	if !uid.IsValid(mapped) {
+		t.Fatalf("mapped UID %q is not valid", mapped)
+	}
+}

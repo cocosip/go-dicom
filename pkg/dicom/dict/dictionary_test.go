@@ -4,6 +4,7 @@
 package dict_test
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/dict"
@@ -449,4 +450,93 @@ func TestDefaultDictionarySize(t *testing.T) {
 	}
 
 	t.Logf("Dictionary loaded with %d entries", len(entries))
+}
+
+// TestDictionaryLookupIsConcurrentAndLockFree covers both halves of the
+// lock-free read path: concurrent public/private lookups stay correct under
+// -race, and a published lookup takes no locks, so it allocates nothing.
+func TestDictionaryLookupIsConcurrentAndLockFree(t *testing.T) {
+	d := dict.Default()
+	publicTag := tag.New(0x0010, 0x0010)
+	if d.Lookup(publicTag) == nil {
+		t.Fatal("Lookup(PatientName) returned nil")
+	}
+	privateTag := tag.NewWithPrivateCreator(0x0011, 0x1010, d.GetPrivateCreator("MED NM"))
+	if d.Lookup(privateTag) == nil {
+		t.Fatal("Lookup() of a bundled private tag returned nil")
+	}
+
+	const (
+		goroutines = 32
+		iterations = 500
+	)
+	var workers sync.WaitGroup
+	workers.Add(goroutines)
+	for range goroutines {
+		go func() {
+			defer workers.Done()
+			for range iterations {
+				if d.Lookup(publicTag) == nil {
+					t.Error("concurrent public Lookup() returned nil")
+				}
+				if d.Lookup(privateTag) == nil {
+					t.Error("concurrent private Lookup() returned nil")
+				}
+				if d.LookupKeyword(testKeywordPatientName) == nil {
+					t.Error("concurrent LookupKeyword() returned nil")
+				}
+			}
+		}()
+	}
+	workers.Wait()
+
+	if allocs := testing.AllocsPerRun(1000, func() {
+		if d.Lookup(publicTag) == nil {
+			t.Fatal("Lookup() returned nil")
+		}
+	}); allocs != 0 {
+		t.Errorf("Lookup() allocates %.2f objects per call, want 0 (lock-free reads)", allocs)
+	}
+}
+
+// TestDictionaryConcurrentAddAndLookup exercises copy-on-write publication: a
+// writer invalidates and clones the published view while readers use it, which
+// the race detector must accept and readers must never observe as nil.
+func TestDictionaryConcurrentAddAndLookup(t *testing.T) {
+	d := dict.New()
+	lookupTag := tag.New(0x0010, 0x0010)
+	entry := dict.NewEntry(lookupTag, testNamePatientName, testKeywordPatientName, vm.VM1, false, vr.PN)
+	d.Add(entry)
+
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	readers.Add(1)
+	go func() {
+		defer readers.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if d.Lookup(lookupTag) == nil {
+					t.Error("Lookup() returned nil while a writer was publishing")
+				}
+				if d.LookupKeyword(testKeywordPatientName) == nil {
+					t.Error("LookupKeyword() returned nil while a writer was publishing")
+				}
+			}
+		}
+	}()
+
+	const rewrites = 100
+	for range rewrites {
+		d.Add(entry)
+	}
+
+	close(stop)
+	readers.Wait()
+
+	if got := d.Lookup(lookupTag); got == nil || got.Name() != testNamePatientName {
+		t.Fatalf("Lookup() after concurrent writes = %#v, want the Patient Name entry", got)
+	}
 }

@@ -29,15 +29,7 @@ func ClonePath(path Path) Path {
 	}
 	clone := make(Path, len(path))
 	for index, segment := range path {
-		clone[index].Tag = segment.Tag.Clone()
-		if segment.ItemIndex != nil {
-			itemIndex := *segment.ItemIndex
-			clone[index].ItemIndex = &itemIndex
-		}
-		if segment.FragmentIndex != nil {
-			fragmentIndex := *segment.FragmentIndex
-			clone[index].FragmentIndex = &fragmentIndex
-		}
+		clone[index] = cloneSegment(segment)
 	}
 	return clone
 }
@@ -64,14 +56,15 @@ func FormatPath(path Path) string {
 	return strings.Join(parts, "/")
 }
 
+// appendPath returns path plus segment as a new slice.
+//
+// The existing segments are shared with path rather than cloned. Every path the
+// walk builds is already walk-owned and every event hands the caller a
+// ClonePath snapshot, so the independence contract is preserved while a deep
+// sequence no longer re-clones its whole ancestor chain per visited element.
 func appendPath(path Path, segment PathSegment) Path {
-	// Build the result directly instead of appending to ClonePath(path): that
-	// allocated a throwaway one-element path for the segment and then grew the
-	// result, i.e. two slice allocations and a copy per visited element.
 	result := make(Path, len(path)+1)
-	for index, existing := range path {
-		result[index] = cloneSegment(existing)
-	}
+	copy(result, path)
 	result[len(path)] = cloneSegment(segment)
 	return result
 }

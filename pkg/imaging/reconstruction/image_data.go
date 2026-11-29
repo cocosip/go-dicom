@@ -78,7 +78,7 @@ func NewImageData(ds *dataset.Dataset, frame int, options ...ImageDataOption) (*
 	if err := validateSourceDimensions(ds, count); err != nil {
 		return nil, err
 	}
-	pixels, err := pixeldata.FromDataset(ds)
+	pixels, err := pixeldata.FrameFromDataset(ds, frame)
 	if err != nil {
 		return nil, fmt.Errorf("read frame %d pixel data: %w", frame, err)
 	}
@@ -88,10 +88,10 @@ func NewImageData(ds *dataset.Dataset, frame int, options ...ImageDataOption) (*
 			option(config)
 		}
 	}
-	return newImageData(ds, frame, pixels, config.transcodeManager)
+	return newImageData(ds, frame, count, pixels, config.transcodeManager)
 }
 
-func newImageData(ds *dataset.Dataset, frame int, sourcePixels *pixeldata.Data, manager *transcode.Manager) (*ImageData, error) {
+func newImageData(ds *dataset.Dataset, frame, sourceFrameCount int, sourcePixels *pixeldata.Data, manager *transcode.Manager) (*ImageData, error) {
 	sopClass := ds.TryGetString(tag.SOPClassUID)
 	if !supportedSourceSOPClass(sopClass) {
 		return nil, fmt.Errorf("unsupported reconstruction SOP Class UID %q", sopClass)
@@ -121,11 +121,15 @@ func newImageData(ds *dataset.Dataset, frame int, sourcePixels *pixeldata.Data, 
 	if pixels.Info.BitsAllocated != 8 && pixels.Info.BitsAllocated != 16 && pixels.Info.BitsAllocated != 32 {
 		return nil, fmt.Errorf("unsupported Bits Allocated %d", pixels.Info.BitsAllocated)
 	}
-	if frame < 0 || frame >= pixels.FrameCount() {
-		return nil, fmt.Errorf("frame index %d out of pixel data range [0, %d)", frame, pixels.FrameCount())
+	if frame < 0 || frame >= sourceFrameCount {
+		return nil, fmt.Errorf("frame index %d out of source range [0, %d)", frame, sourceFrameCount)
 	}
 
 	pixelFrame := frame
+	if pixels.FrameCount() == 1 {
+		// Single-frame sources (FrameFromDataset) hold only the requested frame.
+		pixelFrame = 0
+	}
 	if pixels.Encapsulated() {
 		pixels, err = decodeFrame(ds, pixels, frame, manager)
 		if err != nil {
@@ -181,7 +185,7 @@ func NewImageDataFromDataset(ds *dataset.Dataset, options ...ImageDataOption) ([
 	}
 	images := make([]*ImageData, count)
 	for frame := range count {
-		image, err := newImageData(ds, frame, pixels, config.transcodeManager)
+		image, err := newImageData(ds, frame, count, pixels, config.transcodeManager)
 		if err != nil {
 			return nil, err
 		}

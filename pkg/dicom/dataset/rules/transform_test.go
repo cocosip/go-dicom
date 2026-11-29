@@ -316,7 +316,7 @@ func TestInvalidReadableDatasetTransformsWithoutValidatingUnrelatedElements(t *t
 }
 
 func TestConcurrentTransformerReuseOnIndependentDatasets(t *testing.T) {
-	condition := mustMatchRule(Wildcard(tag.PatientID, "case-*"))
+	condition := mustMatchRule(Wildcard(tag.PatientID, "CASE-*"))
 	transformer, err := NewConditionalTransformer(
 		condition,
 		mustTransformRule(ToUpper(tag.PatientID)),

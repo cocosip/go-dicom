@@ -16,7 +16,11 @@ const (
 type readConfig struct {
 	vrMode    VRMode
 	lutVRMode LUTVRMode
+	frame     int
 }
+
+// allFrames selects every frame when a ReadOption does not restrict extraction.
+const allFrames = -1
 
 // LUTVRMode controls validation of LUT Data value representations.
 type LUTVRMode uint8
@@ -43,5 +47,14 @@ func WithPixelDataVRMode(mode VRMode) ReadOption {
 func WithLUTVRMode(mode LUTVRMode) ReadOption {
 	return func(config *readConfig) {
 		config.lutVRMode = mode
+	}
+}
+
+// WithFrame restricts extraction to one zero-based frame. For native data the
+// other frames are not copied; for encapsulated data only that frame's
+// fragments are assembled.
+func WithFrame(frame int) ReadOption {
+	return func(config *readConfig) {
+		config.frame = frame
 	}
 }

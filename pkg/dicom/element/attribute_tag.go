@@ -23,16 +23,17 @@ type AttributeTag struct {
 }
 
 // NewAttributeTag creates a new AT element with the given tag values.
-func NewAttributeTag(t *tag.Tag, values []*tag.Tag) *AttributeTag {
+func NewAttributeTag(t *tag.Tag, values []*tag.Tag) (*AttributeTag, error) {
 	return NewAttributeTagWithEndian(t, values, endian.Native())
 }
 
 // NewAttributeTagWithEndian creates a new AT element with specific byte order.
-func NewAttributeTagWithEndian(t *tag.Tag, values []*tag.Tag, e endian.Endian) *AttributeTag {
+// A nil value is an error instead of being encoded as (0000,0000).
+func NewAttributeTagWithEndian(t *tag.Tag, values []*tag.Tag, e endian.Endian) (*AttributeTag, error) {
 	data := make([]byte, len(values)*4)
 	for i, v := range values {
 		if v == nil {
-			continue
+			return nil, fmt.Errorf("attribute tag value[%d] is nil", i)
 		}
 		// Tag is stored as: group (2 bytes) + element (2 bytes)
 		if e == endian.Little {
@@ -47,7 +48,7 @@ func NewAttributeTagWithEndian(t *tag.Tag, values []*tag.Tag, e endian.Endian) *
 	buf := buffer.NewMemory(data)
 	return &AttributeTag{
 		base: newBaseWithByteOrder(t, vr.AT, buf, e.ByteOrder()),
-	}
+	}, nil
 }
 
 // NewAttributeTagFromBuffer creates an AT element from an existing buffer.

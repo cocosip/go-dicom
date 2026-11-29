@@ -151,7 +151,10 @@ func TestMapSamplesTo8bitMatchesGenericDecode(t *testing.T) {
 				t.Fatalf("windowTransform() = %T, want a *lut.PrecalculatedLUT", chain)
 			}
 			for _, ignorePadding := range []bool{false, true} {
-				got := mapSamplesTo8bit(pd, chain, ignorePadding)
+				got, err := mapSamplesTo8bit(pd, chain, ignorePadding)
+				if err != nil {
+					t.Fatalf("mapSamplesTo8bit() error = %v", err)
+				}
 				want := genericMapTo8bit(pd, chain, ignorePadding)
 				if len(got) != len(want) {
 					t.Fatalf("ignorePadding=%v: %d frames, want %d", ignorePadding, len(got), len(want))
@@ -172,7 +175,10 @@ func TestMapSamplesTo8bitMatchesGenericDecode(t *testing.T) {
 			composite := lut.NewCompositeLUT()
 			composite.Add(modality)
 			composite.Add(voi)
-			got := mapSamplesTo8bit(pd, composite, true)
+			got, err := mapSamplesTo8bit(pd, composite, true)
+			if err != nil {
+				t.Fatalf("mapSamplesTo8bit() error = %v", err)
+			}
 			want := genericMapTo8bit(pd, composite, true)
 			for index := range want {
 				if !bytes.Equal(got[index], want[index]) {

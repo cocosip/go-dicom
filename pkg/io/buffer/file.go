@@ -115,35 +115,94 @@ func (f *FileByteBuffer) Size() uint32 {
 	return f.size
 }
 
-// Data reads and returns all data from the file range.
-// For large files, consider using GetByteRange or WriteTo to avoid loading
-// everything into memory at once.
-func (f *FileByteBuffer) Data() []byte {
+// openFile opens the backing file, naming the path in every failure so callers
+// can tell which file could not be read.
+func (f *FileByteBuffer) openFile() (*os.File, error) {
+	file, err := os.Open(f.filePath)
+	if err != nil {
+		return nil, fmt.Errorf("open file %s: %w", f.filePath, err)
+	}
+	return file, nil
+}
+
+// readAll reads the complete represented range. Data and LoadError share this
+// path so they observe exactly the same failures.
+func (f *FileByteBuffer) readAll() ([]byte, error) {
 	if f.ctx != nil {
 		if err := f.ctx.Err(); err != nil {
-			return nil
+			return nil, err
 		}
 	}
 	if f.size == 0 {
-		return nil
+		return nil, nil
 	}
 
-	file, err := os.Open(f.filePath)
+	file, err := f.openFile()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 
 	data := make([]byte, f.size)
 	n, err := file.ReadAt(data, f.position)
 	if err != nil && err != io.EOF {
-		return nil
+		return nil, fmt.Errorf("read file %s at offset %d: %w", f.filePath, f.position, err)
 	}
 	if n != len(data) {
+		// The file was deleted, truncated, or moved after the buffer was
+		// created; a short read is not an empty value.
+		return nil, fmt.Errorf("read file %s: read %d of %d bytes at offset %d: %w",
+			f.filePath, n, len(data), f.position, io.ErrUnexpectedEOF)
+	}
+
+	return data, nil
+}
+
+// Data reads and returns all data from the file range.
+// For large files, consider using GetByteRange or WriteTo to avoid loading
+// everything into memory at once. Data cannot report a read failure and returns
+// nil instead; callers that must distinguish an empty buffer from an
+// unreadable file use LoadError.
+func (f *FileByteBuffer) Data() []byte {
+	data, _ := f.readAll()
+	return data
+}
+
+// LoadError reports whether the represented range is still readable, naming the
+// backing file in any failure.
+//
+// Data cannot report a read failure and returns nil instead, so callers that must
+// not lose data silently (serializers, writers) probe this method, as they
+// already do for LazyByteBuffer. It deliberately stats the file instead of
+// reading the range: the caller goes on to read the bytes anyway, and reading
+// them here copied every file-backed value twice.
+func (f *FileByteBuffer) LoadError() error {
+	if f.ctx != nil {
+		if err := f.ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if f.size == 0 || f.filePath == "" {
 		return nil
 	}
 
-	return data
+	file, err := f.openFile()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("stat file %s: %w", f.filePath, err)
+	}
+	// A deleted or moved file fails above; a truncated file fails here.
+	required := f.position + int64(f.size)
+	if info.Size() < required {
+		return fmt.Errorf("read file %s: file is %d bytes but the buffer needs %d bytes at offset %d: %w",
+			f.filePath, info.Size(), f.size, f.position, io.ErrUnexpectedEOF)
+	}
+	return nil
 }
 
 // GetByteRange reads a sub-range of bytes from the file into the output buffer.
@@ -176,19 +235,21 @@ func (f *FileByteBuffer) GetByteRange(offset, count uint32, output []byte) error
 		return nil
 	}
 
-	file, err := os.Open(f.filePath)
+	file, err := f.openFile()
 	if err != nil {
-		return fmt.Errorf("cannot open file: %w", err)
+		return err
 	}
 	defer func() { _ = file.Close() }()
 
 	// Read from the absolute position: buffer position + offset
-	n, err := file.ReadAt(output[:int(count)], f.position+int64(offset))
+	absolute := f.position + int64(offset)
+	n, err := file.ReadAt(output[:int(count)], absolute)
 	if err != nil && err != io.EOF {
-		return fmt.Errorf("failed to read from file: %w", err)
+		return fmt.Errorf("read file %s at offset %d: %w", f.filePath, absolute, err)
 	}
 	if n != int(count) {
-		return fmt.Errorf("failed to read from file: %w", io.ErrUnexpectedEOF)
+		return fmt.Errorf("read file %s: read %d of %d bytes at offset %d: %w",
+			f.filePath, n, count, absolute, io.ErrUnexpectedEOF)
 	}
 
 	return nil
@@ -213,16 +274,16 @@ func (f *FileByteBuffer) WriteTo(w io.Writer) (int64, error) {
 		return 0, nil
 	}
 
-	file, err := os.Open(f.filePath)
+	file, err := f.openFile()
 	if err != nil {
-		return 0, fmt.Errorf("cannot open file: %w", err)
+		return 0, err
 	}
 	defer func() { _ = file.Close() }()
 
 	// Seek to the starting position
 	_, err = file.Seek(f.position, io.SeekStart)
 	if err != nil {
-		return 0, fmt.Errorf("cannot seek to position %d: %w", f.position, err)
+		return 0, fmt.Errorf("seek file %s to position %d: %w", f.filePath, f.position, err)
 	}
 
 	// Use a limited reader to read only 'size' bytes
@@ -247,14 +308,15 @@ func (f *FileByteBuffer) WriteTo(w io.Writer) (int64, error) {
 			break
 		}
 		if err != nil {
-			return totalWritten, fmt.Errorf("read failed: %w", err)
+			return totalWritten, fmt.Errorf("read file %s: %w", f.filePath, err)
 		}
 	}
 
 	if totalWritten != int64(f.size) {
 		// The file shrank after the buffer was created, or the writer accepted
 		// fewer bytes than the buffer holds; a short copy is not success.
-		return totalWritten, fmt.Errorf("wrote %d of %d bytes: %w", totalWritten, f.size, io.ErrUnexpectedEOF)
+		return totalWritten, fmt.Errorf("write file %s: wrote %d of %d bytes: %w",
+			f.filePath, totalWritten, f.size, io.ErrUnexpectedEOF)
 	}
 
 	return totalWritten, nil

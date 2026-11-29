@@ -37,6 +37,11 @@ type Syntax struct {
 	endian                 endian.Endian
 	swapPixelData          bool
 	published              atomic.Bool
+
+	// isFallback marks the generic syntax synthesized for a UID that is not in
+	// the registry. Its explicit-VR and encapsulation flags are guesses, so
+	// callers must not use them to validate pixel data.
+	isFallback bool
 }
 
 // Registry holds a collection of transfer syntaxes keyed by UID string.
@@ -270,8 +275,23 @@ func lookupSyntax(u *uid.UID, query func(*uid.UID) *Syntax) (*Syntax, error) {
 	ts.isExplicitVR = true
 	ts.isEncapsulated = true
 	ts.endian = endian.Little
+	ts.isFallback = true
 
 	return ts, nil
+}
+
+// IsKnown reports whether this syntax was resolved from the registry or built
+// explicitly, rather than synthesized from the generic fallback used for an
+// unregistered UID. An unknown syntax still reports encapsulated so its pixel
+// data is read defensively, but validation that depends on syntax properties
+// (such as whether Pixel Data must be encapsulated) must skip it: the flags of
+// the fallback are guesses, and enforcing them rejects files the library can
+// otherwise read.
+func (ts *Syntax) IsKnown() bool {
+	if ts == nil {
+		return false
+	}
+	return !ts.isFallback
 }
 
 // Parse implements parseable.Parseable interface.
@@ -298,6 +318,7 @@ func (ts *Syntax) Parse(s string) error {
 	ts.isDeflate = parsed.isDeflate
 	ts.endian = parsed.endian
 	ts.swapPixelData = parsed.swapPixelData
+	ts.isFallback = parsed.isFallback
 	return nil
 }
 
@@ -439,6 +460,7 @@ func (ts *Syntax) mutableClone() *Syntax {
 		isDeflate:              ts.isDeflate,
 		endian:                 ts.endian,
 		swapPixelData:          ts.swapPixelData,
+		isFallback:             ts.isFallback,
 	}
 }
 

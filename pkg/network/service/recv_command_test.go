@@ -74,7 +74,7 @@ func TestHandlePDataTFReturnsErrorForMalformedCommandFragments(t *testing.T) {
 	assoc := createTestAssociation()
 	service := NewService(nil, assoc)
 	t.Cleanup(func() { _ = service.Close() })
-	err = service.handlePDataTF(rawPDU, make(map[byte]*dimseMessageFragments))
+	err = service.handlePDataTF(rawPDU, newDIMSEReassembly())
 	if err == nil {
 		t.Fatal("expected malformed command fragments to return an error")
 	}
@@ -94,12 +94,13 @@ func TestHandlePDataTFKeepsFragmentsPerPresentationContext(t *testing.T) {
 
 	service := NewService(nil, createTestAssociation())
 	t.Cleanup(func() { _ = service.Close() })
-	fragments := make(map[byte]*dimseMessageFragments)
-	if err := service.handlePDataTF(rawPDU, fragments); err != nil {
+	reassembly := newDIMSEReassembly()
+	if err := service.handlePDataTF(rawPDU, reassembly); err != nil {
 		t.Fatalf("handlePDataTF() error = %v", err)
 	}
-	if len(fragments) != 2 || len(fragments[1].command) != 2 || len(fragments[3].command) != 2 {
-		t.Fatalf("fragments = %#v, want independent state for contexts 1 and 3", fragments)
+	if len(reassembly.fragments) != 2 ||
+		len(reassembly.fragments[1].command) != 2 || len(reassembly.fragments[3].command) != 2 {
+		t.Fatalf("fragments = %#v, want independent state for contexts 1 and 3", reassembly.fragments)
 	}
 }
 
@@ -116,7 +117,7 @@ func TestHandlePDataTFRejectsUnknownPresentationContext(t *testing.T) {
 
 	service := NewService(nil, createTestAssociation())
 	t.Cleanup(func() { _ = service.Close() })
-	if err := service.handlePDataTF(rawPDU, make(map[byte]*dimseMessageFragments)); err == nil {
+	if err := service.handlePDataTF(rawPDU, newDIMSEReassembly()); err == nil {
 		t.Fatal("handlePDataTF() error = nil, want unknown presentation context error")
 	}
 }

@@ -35,8 +35,8 @@ func TestNewService(t *testing.T) {
 		t.Errorf("Expected maxPDULength 16384, got %d", service.config.maxPDULength)
 	}
 
-	if service.config.readTimeout != 0 {
-		t.Errorf("Expected readTimeout 0, got %v", service.config.readTimeout)
+	if service.config.readTimeout != DefaultReadTimeout {
+		t.Errorf("Expected readTimeout %v, got %v", DefaultReadTimeout, service.config.readTimeout)
 	}
 
 	// Verify initial state
@@ -273,8 +273,8 @@ func TestDefaultConfig(t *testing.T) {
 		t.Errorf("Expected maxPDULength 16384, got %d", config.maxPDULength)
 	}
 
-	if config.readTimeout != 0 {
-		t.Errorf("Expected readTimeout 0, got %v", config.readTimeout)
+	if config.readTimeout != DefaultReadTimeout {
+		t.Errorf("Expected readTimeout %v, got %v", DefaultReadTimeout, config.readTimeout)
 	}
 
 	if config.writeTimeout != 30*time.Second {

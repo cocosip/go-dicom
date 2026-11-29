@@ -213,10 +213,64 @@ func TestDefaultCharsetRejectsNonASCIIBytes(t *testing.T) {
 	}
 }
 
-func TestDefaultCharsetRejectsNonASCIIBytesInISO2022ASCIISegment(t *testing.T) {
+func TestDecodeStringLenientInISO2022ASCIISegment(t *testing.T) {
 	data := []byte{'A', 0x1b, '(', 'B', 0x80}
-	if _, err := charset.DecodeString(data, []encoding.Encoding{charset.Default}); err == nil {
-		t.Fatal("DecodeString(Default) accepted non-ASCII byte in ISO-2022 ASCII segment")
+	got, err := charset.DecodeString(data, []encoding.Encoding{charset.Default})
+	if err != nil {
+		t.Fatalf("DecodeString() error = %v, want lenient ISO-8859-1 fallback", err)
+	}
+	if want := "A\u0080"; got != want {
+		t.Fatalf("DecodeString() = %q, want %q", got, want)
+	}
+	if _, err := charset.DecodeStringStrict(data, []encoding.Encoding{charset.Default}); err == nil {
+		t.Fatal("DecodeStringStrict() accepted non-ASCII byte in ISO-2022 ASCII segment")
+	}
+}
+
+func TestDecodeStringIR13LenientInISO2022Segment(t *testing.T) {
+	// E0H 40H is a Shift_JIS pair, not JIS X 0201; the trailing escape makes
+	// the decoder take the ISO 2022 path.
+	data := []byte{0xe0, 0x40, 0x1b, '(', 'B'}
+	encodings := charset.GetEncodings([]string{"ISO_IR 13"})
+	got, err := charset.DecodeString(data, encodings)
+	if err != nil {
+		t.Fatalf("DecodeString() error = %v, want lenient Shift_JIS decoding", err)
+	}
+	if got == "" {
+		t.Fatal("DecodeString() = empty, want the lenient Shift_JIS text")
+	}
+	if _, err := charset.DecodeStringStrict(data, encodings); err == nil {
+		t.Fatal("DecodeStringStrict() accepted Shift_JIS bytes in an ISO_IR 13 segment")
+	}
+}
+
+func TestDecodeStringForVRResetsAtPersonNameDelimiters(t *testing.T) {
+	encodings := charset.GetEncodings([]string{testCharsetISO2022IR87})
+	const personName = "Yamada^Tarou=山田^太郎"
+	encoded, err := charset.EncodeValueSet(personName, "PN", encodings)
+	if err != nil {
+		t.Fatalf("EncodeValueSet() error = %v", err)
+	}
+	// Drop the redundant ESC ( B before the ideographic component delimiter.
+	// PS3.5 6.1.2.5.3 makes the default repertoire active at 5EH anyway, so a
+	// decoder must not depend on the encoder's reset.
+	withoutReset := bytes.Replace(encoded, []byte{0x1b, '(', 'B', '^'}, []byte{'^'}, 1)
+	if bytes.Equal(withoutReset, encoded) {
+		t.Fatalf("test fixture has no reset before ^: %x", encoded)
+	}
+
+	decoded, err := charset.DecodeStringForVR(withoutReset, encodings, "PN")
+	if err != nil {
+		t.Fatalf("DecodeStringForVR(PN) error = %v", err)
+	}
+	if decoded != personName {
+		t.Fatalf("DecodeStringForVR(PN) = %q, want %q", decoded, personName)
+	}
+
+	// A non-PN caller keeps the old behaviour: without the reset, ^ is just a
+	// byte of the active multibyte character set.
+	if merged, err := charset.DecodeString(withoutReset, encodings); err == nil && merged == personName {
+		t.Fatal("DecodeString() unexpectedly applied PN delimiter rules")
 	}
 }
 

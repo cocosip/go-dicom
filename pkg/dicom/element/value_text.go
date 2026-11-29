@@ -282,8 +282,9 @@ func replaceOwnedCanonicalStrings(
 		result = NewDoubleWithEndian(targetTag, parsed, byteOrder)
 	case vr.CodeAT:
 		var parsed []*tag.Tag
-		parsed, err = parseAttributeTags(values)
-		result = NewAttributeTagWithEndian(targetTag, parsed, byteOrder)
+		if parsed, err = parseAttributeTags(values); err == nil {
+			result, err = NewAttributeTagWithEndian(targetTag, parsed, byteOrder)
+		}
 	default:
 		return nil, &UnsupportedValueError{Tag: targetTag, VR: targetVR, Type: "replacement"}
 	}
@@ -334,7 +335,7 @@ func prototypeEncodings(prototype Element) []encoding.Encoding {
 	if str == nil {
 		return []encoding.Encoding{charset.Default}
 	}
-	return append([]encoding.Encoding(nil), str.encodings...)
+	return append([]encoding.Encoding(nil), str.encodingList()...)
 }
 
 func prototypeEndian(prototype Element) endian.Endian {

@@ -15,6 +15,13 @@ import (
 	"github.com/cocosip/go-dicom/pkg/network/observability"
 )
 
+// DefaultReadTimeout is the idle bound applied to each PDU read on an
+// established association. A peer that stays connected but stops sending (or
+// dribbles out a fragmented message) cannot pin the receive goroutine forever.
+// The deadline is armed per PDU read and refreshed by every received PDU, so an
+// association stays open while both sides keep exchanging PDUs within it.
+const DefaultReadTimeout = 5 * time.Minute
+
 // Option configures a Service.
 type Option func(*serviceConfig)
 
@@ -62,9 +69,9 @@ type serviceConfig struct {
 	// asynchronousOperations is the local AE's negotiated operation window.
 	asynchronousOperations *association.AsynchronousOperationsWindow
 
-	// readTimeout is the timeout for reading PDUs from the connection.
-	// Default: disabled
-	// Set to 0 to disable timeout.
+	// readTimeout is the idle timeout for reading one PDU from the connection.
+	// Default: DefaultReadTimeout (5 minutes)
+	// Set to 0 (or a negative value) to disable the timeout.
 	readTimeout time.Duration
 
 	// writeTimeout is the timeout for writing PDUs to the connection.
@@ -160,7 +167,7 @@ func defaultServiceConfig() *serviceConfig {
 		implementationVersionName: association.DefaultImplementationVersionName,
 		asynchronousOperations:    association.NewAsynchronousOperationsWindow(1, 1),
 		transferSyntaxRegistry:    transfer.NewRegistry(),
-		readTimeout:               0,
+		readTimeout:               DefaultReadTimeout,
 		writeTimeout:              30 * time.Second,
 		handlerShutdownTimeout:    60 * time.Second,
 		sendQueueSize:             100,
@@ -211,8 +218,11 @@ func WithMaxMessageSize(size uint32) Option {
 	}
 }
 
-// WithReadTimeout sets the read timeout for PDU operations.
-// Default: disabled (no socket deadline). Set to 0 to disable the timeout.
+// WithReadTimeout sets the idle timeout for reading one PDU from the connection.
+// The deadline is armed per PDU read and refreshed by every received PDU, so it
+// bounds an idle association without limiting how long an active one lives.
+// Default: DefaultReadTimeout (5 minutes). Set to 0 (or a negative value) to
+// disable the timeout.
 func WithReadTimeout(timeout time.Duration) Option {
 	return func(c *serviceConfig) {
 		c.readTimeout = timeout

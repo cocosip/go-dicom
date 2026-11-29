@@ -63,28 +63,19 @@ func (s *SwapByteBuffer) Size() uint32 {
 }
 
 // Data returns all data with bytes swapped.
-// If the underlying buffer is memory-backed, this makes a copy before swapping.
-// Otherwise, it gets the data from the internal buffer and swaps it in place.
+// The data is always copied before swapping: some buffers hand out their own
+// storage (memory-backed and already-loaded lazy buffers), and swapping it in
+// place would corrupt the wrapped buffer.
 func (s *SwapByteBuffer) Data() []byte {
-	var data []byte
-
-	// If memory-backed, make a copy to avoid modifying the original
-	if s.internal.IsMemory() {
-		originalData := s.internal.Data()
-		if originalData == nil {
-			return nil
-		}
-		data = make([]byte, len(originalData))
-		copy(data, originalData)
-	} else {
-		// For non-memory buffers (file, stream, etc.), get a fresh copy
-		data = s.internal.Data()
-		if data == nil {
-			return nil
-		}
+	originalData := s.internal.Data()
+	if originalData == nil {
+		return nil
 	}
 
-	// Swap bytes in place
+	data := make([]byte, len(originalData))
+	copy(data, originalData)
+
+	// Swap bytes in place in the copy
 	endian.SwapBytes(s.unitSize, data)
 
 	return data

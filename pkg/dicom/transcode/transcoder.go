@@ -26,6 +26,41 @@ import (
 
 const transcodeLogComponent = "imaging.codec"
 
+// pixelDataTags lists the Pixel Data family tags in tag order. A dataset carries
+// at most one of them: Pixel Data for integer samples, Float Pixel Data for
+// 32-bit float samples and Double Float Pixel Data for 64-bit float samples
+// (PS3.3 C.7.6.3.1.3). Only Pixel Data may be encapsulated (PS3.5 8.2).
+var pixelDataTags = [...]*tag.Tag{tag.PixelData, tag.FloatPixelData, tag.DoubleFloatPixelData}
+
+// pixelDataElement returns the dataset's pixel data element and its tag.
+func pixelDataElement(ds *dataset.Dataset) (element.Element, *tag.Tag, bool) {
+	for _, pixelTag := range pixelDataTags {
+		if elem, ok := ds.Get(pixelTag); ok {
+			return elem, pixelTag, true
+		}
+	}
+	return nil, nil, false
+}
+
+// floatPixelDataSampleSize returns the bytes per sample of Float Pixel Data or
+// Double Float Pixel Data, or 0 for the integer Pixel Data VRs.
+func floatPixelDataSampleSize(pixelTag *tag.Tag) int {
+	switch {
+	case pixelTag == nil:
+		return 0
+	case tag.FloatPixelData.Equals(pixelTag):
+		return 4
+	case tag.DoubleFloatPixelData.Equals(pixelTag):
+		return 8
+	default:
+		return 0
+	}
+}
+
+func isFloatPixelDataTag(pixelTag *tag.Tag) bool {
+	return floatPixelDataSampleSize(pixelTag) != 0
+}
+
 // Transcoder handles transcoding of DICOM datasets between different transfer syntaxes.
 // It can compress, decompress, and convert pixel data formats.
 type Transcoder struct {
@@ -104,13 +139,21 @@ func (t *Transcoder) validatePixelDataReadVR(
 	if ds == nil || syntax == nil {
 		return fmt.Errorf("dataset and transfer syntax must not be nil")
 	}
-	elem, ok := ds.Get(tag.PixelData)
+	pixelData, pixelTag, ok := pixelDataElement(ds)
 	if !ok {
+		return nil
+	}
+	if isFloatPixelDataTag(pixelTag) {
+		// Native float samples cannot be carried by an encapsulated syntax
+		// (PS3.5 8.2), and no VR rule applies to OF/OD Pixel Data.
+		if syntax.IsEncapsulated() {
+			return fmt.Errorf("%s cannot be encapsulated in %s (PS3.5 8.2)", pixelTag, syntax.UID().UID())
+		}
 		return nil
 	}
 
 	if syntax.IsEncapsulated() {
-		if _, nonstandard := elem.(*element.OtherWordFragment); !nonstandard {
+		if _, nonstandard := pixelData.(*element.OtherWordFragment); !nonstandard {
 			return nil
 		}
 		if t.pixelDataReadMode == pixeldata.PixelDataStandard {
@@ -128,7 +171,7 @@ func (t *Transcoder) validatePixelDataReadVR(
 		return nil
 	}
 
-	if _, nonstandard := elem.(*element.OtherByte); !nonstandard {
+	if _, nonstandard := pixelData.(*element.OtherByte); !nonstandard {
 		return nil
 	}
 	bitsAllocated := ds.TryGetUInt16(tag.BitsAllocated, 0)
@@ -190,7 +233,7 @@ func (t *Transcoder) Transcode(ctx context.Context, ds *dataset.Dataset) (result
 				return
 			}
 			frameCount := 0
-			if ds != nil && ds.Contains(tag.PixelData) {
+			if _, _, hasPixelData := pixelDataElement(ds); hasPixelData {
 				frameCount = pixeldata.FrameCountFromDataset(ds)
 			}
 			attrs := []slog.Attr{
@@ -211,12 +254,25 @@ func (t *Transcoder) Transcode(ctx context.Context, ds *dataset.Dataset) (result
 		}()
 	}
 
-	// Check if dataset contains pixel data
-	if !ds.Contains(tag.PixelData) {
+	// Check if dataset contains pixel data. Float and Double Float Pixel Data are
+	// pixel data as well (PS3.5 8.2), so they must not take the "no pixel data"
+	// path; they are handled natively because no codec can encode them.
+	_, pixelTag, hasPixelData := pixelDataElement(ds)
+	if !hasPixelData {
 		// No pixel data - just clone and update transfer syntax
 		newDS := ds.Clone()
 		newDS.SetInternalTransferSyntax(t.outputSyntax)
 		return newDS, nil
+	}
+	if isFloatPixelDataTag(pixelTag) {
+		if t.outputSyntax.IsEncapsulated() {
+			return nil, fmt.Errorf("%s cannot be converted to encapsulated transfer syntax %s: no codec encodes float pixel data (PS3.5 8.2)",
+				pixelTag, t.outputSyntax.UID().UID())
+		}
+		if t.inputSyntax.IsEncapsulated() {
+			return nil, fmt.Errorf("dataset holds %s but the input transfer syntax %s is encapsulated (PS3.5 8.2)",
+				pixelTag, t.inputSyntax.UID().UID())
+		}
 	}
 
 	// Get current transfer syntax from dataset (simplified - would come from file meta info)
@@ -321,8 +377,7 @@ func (t *Transcoder) DecodeFrame(ctx context.Context, ds *dataset.Dataset, frame
 	}
 
 	// Check if pixel data exists
-	_, exists := ds.Get(tag.PixelData)
-	if !exists {
+	if _, _, hasPixelData := pixelDataElement(ds); !hasPixelData {
 		return nil, fmt.Errorf("dataset does not contain pixel data")
 	}
 	if err := t.validatePixelDataReadVR(ctx, ds, t.inputSyntax); err != nil {
@@ -390,7 +445,7 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 		return nil, err
 	}
 
-	pixelDataElem, exists := ds.Get(tag.PixelData)
+	pixelDataElem, pixelTag, exists := pixelDataElement(ds)
 	if !exists {
 		newDS := ds.Clone()
 		newDS.SetInternalTransferSyntax(t.outputSyntax)
@@ -398,6 +453,7 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 	}
 
 	bitsAllocated := ds.TryGetUInt16(tag.BitsAllocated, 0)
+	floatSampleSize := floatPixelDataSampleSize(pixelTag)
 	var (
 		pixelData      []byte
 		inputUsesWords bool
@@ -409,21 +465,31 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 	case *element.OtherWord:
 		pixelData = elem.GetData()
 		inputUsesWords = true
+	case *element.OtherFloat:
+		pixelData = elem.GetData()
+		inputUsesWords = true
+	case *element.OtherDouble:
+		pixelData = elem.GetData()
+		inputUsesWords = true
 	default:
-		return nil, fmt.Errorf("unexpected pixel data element type for uncompressed data")
+		return nil, fmt.Errorf("unexpected pixel data element type %T for uncompressed data", pixelDataElem)
 	}
 
 	outputUsesWords := inputUsesWords || !t.outputSyntax.IsExplicitVR() || bitsAllocated > 8
+	sampleSize := 2
+	switch {
+	case floatSampleSize != 0:
+		// Float samples are numeric values ordered by the transfer syntax and
+		// keep their OF/OD VR instead of becoming OW.
+		sampleSize = floatSampleSize
+		outputUsesWords = true
+	case bitsAllocated == 32:
+		sampleSize = 4
+	}
 	inputWordsAreBigEndian := inputUsesWords && nativeWordsAreBigEndian(t.inputSyntax)
 	outputWordsAreBigEndian := outputUsesWords && nativeWordsAreBigEndian(t.outputSyntax)
-	if inputWordsAreBigEndian != outputWordsAreBigEndian {
-		alignment := 2
-		if bitsAllocated == 32 {
-			alignment = 4
-		}
-		if len(pixelData)%alignment != 0 {
-			return nil, fmt.Errorf("pixel data length is not aligned to %d-byte samples", alignment)
-		}
+	if inputWordsAreBigEndian != outputWordsAreBigEndian && len(pixelData)%sampleSize != 0 {
+		return nil, fmt.Errorf("pixel data length is not aligned to %d-byte samples", sampleSize)
 	}
 
 	// Only copy when the byte order actually changes; the output dataset shares
@@ -432,17 +498,9 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 	convertedData := pixelData
 	if inputWordsAreBigEndian != outputWordsAreBigEndian {
 		convertedData = append([]byte(nil), pixelData...)
-		if bitsAllocated == 32 {
-			// A 32-bit sample spans two OW words; reverse the whole sample so its
-			// numeric value is preserved (PS3.5 byte-order semantics).
-			for i := 0; i < len(pixelData); i += 4 {
-				convertedData[i], convertedData[i+3] = pixelData[i+3], pixelData[i]
-				convertedData[i+1], convertedData[i+2] = pixelData[i+2], pixelData[i+1]
-			}
-		} else {
-			for i := 0; i < len(pixelData); i += 2 {
-				convertedData[i] = pixelData[i+1]
-				convertedData[i+1] = pixelData[i]
+		for offset := 0; offset+sampleSize <= len(convertedData); offset += sampleSize {
+			for i, j := offset, offset+sampleSize-1; i < j; i, j = i+1, j-1 {
+				convertedData[i], convertedData[j] = convertedData[j], convertedData[i]
 			}
 		}
 	}
@@ -451,17 +509,26 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 	if err := copyDatasetElements(newDS, ds); err != nil {
 		return nil, err
 	}
+	// copyDatasetElements skips only the integer Pixel Data family, so a float
+	// pixel data element has to make way for the converted value.
+	newDS.Remove(pixelTag)
 
+	var convertedPixelData element.Element
+	switch {
+	case floatSampleSize == 4:
+		convertedPixelData = element.NewOtherFloat(pixelTag, convertedData)
+	case floatSampleSize == 8:
+		convertedPixelData = element.NewOtherDouble(pixelTag, convertedData)
+	case outputUsesWords:
+		convertedPixelData = element.NewOtherWord(pixelTag, convertedData)
+	default:
+		convertedPixelData = element.NewOtherByte(pixelTag, convertedData)
+	}
 	if outputUsesWords {
-		convertedPixelData := element.NewOtherWord(tag.PixelData, convertedData)
 		element.SetByteOrder(convertedPixelData, t.outputSyntax.PixelDataByteOrder())
-		if err := newDS.Add(convertedPixelData); err != nil {
-			return nil, fmt.Errorf("add converted pixel data: %w", err)
-		}
-	} else {
-		if err := newDS.Add(element.NewOtherByte(tag.PixelData, convertedData)); err != nil {
-			return nil, fmt.Errorf("add converted pixel data: %w", err)
-		}
+	}
+	if err := newDS.Add(convertedPixelData); err != nil {
+		return nil, fmt.Errorf("add converted pixel data: %w", err)
 	}
 
 	return newDS, nil
@@ -526,10 +593,29 @@ func (t *Transcoder) decode(ctx context.Context, ds *dataset.Dataset, outputSynt
 	if err := t.inputCodec.Decode(ctx, oldPixelData, newPixelData, parameters); err != nil {
 		return nil, fmt.Errorf("failed to decode pixel data: %w", err)
 	}
+	if err := validateFrameInfoCompatibility(frameInfo, newPixelData.FrameInfo()); err != nil {
+		return nil, err
+	}
 
-	// Reconstruct uncompressed pixel data from decoded frames
-	var uncompressedData []byte
-	for i := 0; i < newPixelData.FrameCount(); i++ {
+	// Reconstruct uncompressed pixel data from decoded frames. Every compressed
+	// fragment and decoded frame is still live here, so size the destination once
+	// from the codec output instead of growing it frame by frame.
+	outputInfo := newPixelData.FrameInfo()
+	decodedFrameCount := newPixelData.FrameCount()
+	frameSize := (&pixeldata.Info{
+		Width:                     outputInfo.Width,
+		Height:                    outputInfo.Height,
+		BitsAllocated:             outputInfo.BitDepth.BitsAllocated,
+		SamplesPerPixel:           outputInfo.SamplesPerPixel,
+		PhotometricInterpretation: &outputInfo.PhotometricInterpretation,
+	}).UncompressedFrameSize()
+	capacity := decodedFrameCount * frameSize
+	if capacity < 0 {
+		// Overflow on 32-bit platforms: fall back to append growth.
+		capacity = 0
+	}
+	uncompressedData := make([]byte, 0, capacity)
+	for i := 0; i < decodedFrameCount; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -621,7 +707,7 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 	}
 
 	// Extract uncompressed pixel data
-	pixelDataElem, _ := sourceDS.Get(tag.PixelData)
+	pixelDataElem, _, _ := pixelDataElement(sourceDS)
 	var pixelData []byte
 	switch elem := pixelDataElem.(type) {
 	case *element.OtherByte:
@@ -673,6 +759,9 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 	}
 	if newPixelData.FrameCount() != frameCount {
 		return nil, fmt.Errorf("encoded pixel data frame count = %d, want %d", newPixelData.FrameCount(), frameCount)
+	}
+	if err := validateFrameInfoCompatibility(frameInfo, newPixelData.FrameInfo()); err != nil {
+		return nil, err
 	}
 
 	// Collect encoded frames and build fragment sequence
@@ -748,6 +837,41 @@ func validateOutputFrameInfo(output codec.FrameInfo, outputTS *transfer.Syntax) 
 	}
 	if err := validateBitDepthForSyntax(output.BitDepth, outputTS); err != nil {
 		return err
+	}
+	return nil
+}
+
+// photometricClass returns the PS3.3 C.7.6.3.1.2 class of a photometric
+// interpretation: monochrome, palette, or colour.
+func photometricClass(interpretation pixel.PhotometricInterpretation) string {
+	switch {
+	case interpretation.IsPalette:
+		return "palette"
+	case interpretation.IsColor:
+		return "colour"
+	default:
+		return "monochrome"
+	}
+}
+
+// validateFrameInfoCompatibility rejects codec output that changes the pixel
+// format class of its input. A codec may convert between colour spaces of the
+// same class (RGB for a JPEG encoder, YBR_RCT to RGB for a decoder) and may
+// change the bit depth (lossy JPEG), but it must not drop or invent samples,
+// change the planarity, or turn colour into grayscale and back.
+func validateFrameInfoCompatibility(source, output codec.FrameInfo) error {
+	sourceClass := photometricClass(source.PhotometricInterpretation)
+	if outputClass := photometricClass(output.PhotometricInterpretation); sourceClass != outputClass {
+		return fmt.Errorf("codec changed the photometric interpretation class from %s (%s) to %s (%s)",
+			sourceClass, source.PhotometricInterpretation.Value, outputClass, output.PhotometricInterpretation.Value)
+	}
+	if source.SamplesPerPixel != output.SamplesPerPixel {
+		return fmt.Errorf("codec changed SamplesPerPixel from %d to %d",
+			source.SamplesPerPixel, output.SamplesPerPixel)
+	}
+	if source.SamplesPerPixel > 1 && source.PlanarConfiguration != output.PlanarConfiguration {
+		return fmt.Errorf("codec changed PlanarConfiguration from %d to %d",
+			source.PlanarConfiguration, output.PlanarConfiguration)
 	}
 	return nil
 }
@@ -970,7 +1094,7 @@ func buildFragmentSequence(frames [][]byte, bitsAllocated uint16, mode pixeldata
 // buildFrameInfoFromDataset extracts frame metadata from a dataset.
 func (t *Transcoder) buildFrameInfoFromDataset(ds *dataset.Dataset) (codec.FrameInfo, error) {
 	// Extract pixel data element to verify it exists
-	_, exists := ds.Get(tag.PixelData)
+	_, pixelTag, exists := pixelDataElement(ds)
 	if !exists {
 		return codec.FrameInfo{}, fmt.Errorf("dataset does not contain pixel data")
 	}
@@ -980,6 +1104,11 @@ func (t *Transcoder) buildFrameInfoFromDataset(ds *dataset.Dataset) (codec.Frame
 	height := ds.TryGetUInt16(tag.Rows, 0)
 
 	bitsAlloc := ds.TryGetUInt16(tag.BitsAllocated, 0)
+	// Float Pixel Data and Double Float Pixel Data have a fixed sample width
+	// even when Bits Allocated is absent (PS3.3 C.7.6.3.1.3).
+	if floatSampleSize := floatPixelDataSampleSize(pixelTag); floatSampleSize != 0 && bitsAlloc < uint16(floatSampleSize)*8 {
+		bitsAlloc = uint16(floatSampleSize) * 8
+	}
 	bitsStored := ds.TryGetUInt16(tag.BitsStored, 0)
 	if bitsStored == 0 {
 		bitsStored = bitsAlloc
@@ -1035,7 +1164,7 @@ func (t *Transcoder) extractUncompressedFrame(ds *dataset.Dataset, frameIndex in
 	}
 
 	// Extract pixel data
-	pixelDataElem, _ := ds.Get(tag.PixelData)
+	pixelDataElem, _, _ := pixelDataElement(ds)
 	var pixelData []byte
 	var sourceOrder binary.ByteOrder
 	sourceOrderKnown := false
@@ -1045,8 +1174,14 @@ func (t *Transcoder) extractUncompressedFrame(ds *dataset.Dataset, frameIndex in
 	case *element.OtherWord:
 		pixelData = elem.GetData()
 		sourceOrder, sourceOrderKnown = element.NumericByteOrder(elem)
+	case *element.OtherFloat:
+		pixelData = elem.GetData()
+		sourceOrder, sourceOrderKnown = element.NumericByteOrder(elem)
+	case *element.OtherDouble:
+		pixelData = elem.GetData()
+		sourceOrder, sourceOrderKnown = element.NumericByteOrder(elem)
 	default:
-		return nil, fmt.Errorf("unexpected pixel data element type")
+		return nil, fmt.Errorf("unexpected pixel data element type %T", pixelDataElem)
 	}
 
 	// Calculate frame size
@@ -1084,17 +1219,15 @@ func isLittleEndian(order binary.ByteOrder) bool {
 }
 
 // swapNativeSamples reverses the byte order of each sample in place. A 32-bit
-// sample spans two OW words and is reversed as a whole to preserve its value.
+// sample spans two OW words and a 64-bit sample four, so the whole sample is
+// reversed to preserve its numeric value.
 func swapNativeSamples(data []byte, bytesPerSample int) {
-	switch bytesPerSample {
-	case 4:
-		for offset := 0; offset+3 < len(data); offset += 4 {
-			data[offset], data[offset+3] = data[offset+3], data[offset]
-			data[offset+1], data[offset+2] = data[offset+2], data[offset+1]
-		}
-	default:
-		for offset := 0; offset+1 < len(data); offset += 2 {
-			data[offset], data[offset+1] = data[offset+1], data[offset]
+	if bytesPerSample <= 1 {
+		return
+	}
+	for offset := 0; offset+bytesPerSample <= len(data); offset += bytesPerSample {
+		for i, j := offset, offset+bytesPerSample-1; i < j; i, j = i+1, j-1 {
+			data[i], data[j] = data[j], data[i]
 		}
 	}
 }

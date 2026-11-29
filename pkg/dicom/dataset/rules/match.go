@@ -123,28 +123,28 @@ func Empty(t *tag.Tag) (MatchRule, error) {
 
 // Equal matches the complete canonical value case-sensitively.
 func Equal(t *tag.Tag, value string) (MatchRule, error) {
-	return contentRule(t, func(actual string) bool { return actual == value })
+	return contentRule(t, func(actual string, _ *vr.VR) bool { return actual == value })
 }
 
 // StartsWith matches a case-sensitive complete-value prefix.
 func StartsWith(t *tag.Tag, value string) (MatchRule, error) {
-	return contentRule(t, func(actual string) bool { return strings.HasPrefix(actual, value) })
+	return contentRule(t, func(actual string, _ *vr.VR) bool { return strings.HasPrefix(actual, value) })
 }
 
 // EndsWith matches a case-sensitive complete-value suffix.
 func EndsWith(t *tag.Tag, value string) (MatchRule, error) {
-	return contentRule(t, func(actual string) bool { return strings.HasSuffix(actual, value) })
+	return contentRule(t, func(actual string, _ *vr.VR) bool { return strings.HasSuffix(actual, value) })
 }
 
 // Contains matches a case-sensitive complete-value substring.
 func Contains(t *tag.Tag, value string) (MatchRule, error) {
-	return contentRule(t, func(actual string) bool { return strings.Contains(actual, value) })
+	return contentRule(t, func(actual string, _ *vr.VR) bool { return strings.Contains(actual, value) })
 }
 
 // OneOf matches one of the supplied complete canonical values.
 func OneOf(t *tag.Tag, values ...string) (MatchRule, error) {
 	copied := append([]string(nil), values...)
-	return contentRule(t, func(actual string) bool {
+	return contentRule(t, func(actual string, _ *vr.VR) bool {
 		for _, value := range copied {
 			if actual == value {
 				return true
@@ -154,17 +154,29 @@ func OneOf(t *tag.Tag, values ...string) (MatchRule, error) {
 	})
 }
 
-// Wildcard matches an entire complete value using case-insensitive * and ?
-// wildcard syntax.
+// Wildcard matches an entire complete value using * and ? wildcard syntax.
+//
+// Matching is case-sensitive (PS3.4 C.2.2.2.2) except for PN, the one VR the
+// standard defines as case-insensitive, so the same rule stays correct for both
+// kinds of attribute.
 func Wildcard(t *tag.Tag, pattern string) (MatchRule, error) {
 	quoted := regexp.QuoteMeta(pattern)
 	quoted = strings.ReplaceAll(quoted, `\*`, `.*`)
 	quoted = strings.ReplaceAll(quoted, `\?`, `.`)
-	compiled, err := regexp.Compile(`(?i)^(?:` + quoted + `)$`)
+	compiled, err := regexp.Compile(`^(?:` + quoted + `)$`)
 	if err != nil {
 		return nil, fmt.Errorf("compile wildcard pattern %q: %w", pattern, err)
 	}
-	return contentRule(t, compiled.MatchString)
+	insensitive, err := regexp.Compile(`(?i)^(?:` + quoted + `)$`)
+	if err != nil {
+		return nil, fmt.Errorf("compile case-insensitive wildcard pattern %q: %w", pattern, err)
+	}
+	return contentRule(t, func(actual string, valueRepresentation *vr.VR) bool {
+		if valueRepresentation != nil && valueRepresentation.Code() == vr.CodePN {
+			return insensitive.MatchString(actual)
+		}
+		return compiled.MatchString(actual)
+	})
 }
 
 // Regex matches a complete canonical value using a compiled Go RE2 regular
@@ -177,10 +189,10 @@ func Regex(t *tag.Tag, pattern string) (MatchRule, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compile regular expression %q: %w", pattern, err)
 	}
-	return contentRule(t, compiled.MatchString)
+	return contentRule(t, func(actual string, _ *vr.VR) bool { return compiled.MatchString(actual) })
 }
 
-func contentRule(t *tag.Tag, predicate func(string) bool) (MatchRule, error) {
+func contentRule(t *tag.Tag, predicate func(value string, valueRepresentation *vr.VR) bool) (MatchRule, error) {
 	if t == nil {
 		return nil, fmt.Errorf("match tag is nil")
 	}
@@ -196,7 +208,7 @@ func contentRule(t *tag.Tag, predicate func(string) bool) (MatchRule, error) {
 		if err != nil {
 			return false, err
 		}
-		return predicate(strings.Join(values, "\\")), nil
+		return predicate(strings.Join(values, "\\"), elem.ValueRepresentation()), nil
 	}), nil
 }
 

@@ -264,17 +264,19 @@ func (is *IntegerString) GetValues() []string {
 }
 
 // GetInt parses and returns the int value at the specified index.
+// IS values are 32-bit signed integers (PS3.5 Table 6.2-1), so a wider value is
+// a range error like in GetInt32.
 func (is *IntegerString) GetInt(index int) (int, error) {
 	strVal := is.GetValue(index)
 	if strVal == "" {
 		return 0, fmt.Errorf("integer string at index %d is empty", index)
 	}
 
-	i, err := strconv.Atoi(strVal)
+	i, err := strconv.ParseInt(strVal, 10, 32)
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse integer string %q: %w", strVal, err)
 	}
-	return i, nil
+	return int(i), nil
 }
 
 // GetInts parses and returns all int values.
@@ -289,11 +291,11 @@ func (is *IntegerString) GetInts() ([]int, error) {
 		if strVal == "" {
 			return nil, fmt.Errorf("failed to parse int at index %d: integer string at index %d is empty", i, i)
 		}
-		val, err := strconv.Atoi(strVal)
+		val, err := strconv.ParseInt(strVal, 10, 32)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse int at index %d: failed to parse integer string %q: %w", i, strVal, err)
 		}
-		ints[i] = val
+		ints[i] = int(val)
 	}
 	return ints, nil
 }
@@ -334,20 +336,23 @@ func (is *IntegerString) GetInt32s() ([]int32, error) {
 }
 
 // GetInt64 parses and returns the int64 value at the specified index.
+// IS values are 32-bit signed integers (PS3.5 Table 6.2-1), so a wider value is
+// a range error.
 func (is *IntegerString) GetInt64(index int) (int64, error) {
 	strVal := is.GetValue(index)
 	if strVal == "" {
 		return 0, fmt.Errorf("integer string at index %d is empty", index)
 	}
 
-	i, err := strconv.ParseInt(strVal, 10, 64)
+	i, err := strconv.ParseInt(strVal, 10, 32)
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse integer string %q: %w", strVal, err)
 	}
 	return i, nil
 }
 
-// GetInt64s parses and returns all int64 values.
+// GetInt64s parses and returns all int64 values. As with GetInt64, each IS value
+// must fit a 32-bit signed integer (PS3.5 Table 6.2-1).
 func (is *IntegerString) GetInt64s() ([]int64, error) {
 	values := is.GetValues()
 	if len(values) == 0 {
@@ -359,7 +364,7 @@ func (is *IntegerString) GetInt64s() ([]int64, error) {
 		if strVal == "" {
 			return nil, fmt.Errorf("failed to parse int64 at index %d: integer string at index %d is empty", i, i)
 		}
-		val, err := strconv.ParseInt(strVal, 10, 64)
+		val, err := strconv.ParseInt(strVal, 10, 32)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse int64 at index %d: failed to parse integer string %q: %w", i, strVal, err)
 		}

@@ -511,9 +511,9 @@ func (s *Service) groupPDVsIntoPDUs(pdvs []*PDV) [][]*PDV {
 	maxPDULength := int(s.outgoingMaxPDULength())
 
 	for _, pdv := range pdvs {
-		// Calculate size of this PDV when encoded
-		// PDV encoding: 4 bytes length + 1 byte context ID + 1 byte header + data
-		pdvSize := 4 + 1 + 1 + len(pdv.Data)
+		// Calculate size of this PDV when encoded, including the PS3.8 E.1 pad
+		// byte the encoder adds for an odd-length payload.
+		pdvSize := pdv.encodedSize()
 
 		// Check if adding this PDV would exceed max PDU length
 		if currentSize+pdvSize > maxPDULength && len(currentGroup) > 0 {

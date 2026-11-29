@@ -210,15 +210,8 @@ func NewFromBytes(info *Info, data []byte) (*Data, error) {
 	}
 
 	frameSize := ownedInfo.UncompressedFrameSize()
-	expectedSize := frameSize * ownedInfo.NumberOfFrames
-	if ownedInfo.BitsAllocated == 1 {
-		totalSamples := int(ownedInfo.Width) * int(ownedInfo.Height) * int(ownedInfo.SamplesPerPixel) * ownedInfo.NumberOfFrames
-		expectedSize = (totalSamples + 7) / 8
-	}
-
-	if len(data) < expectedSize {
-		return nil, fmt.Errorf("insufficient data: got %d bytes, expected at least %d bytes",
-			len(data), expectedSize)
+	if err := validateNativeDataLength(&ownedInfo, len(data)); err != nil {
+		return nil, err
 	}
 
 	// Split data into frames. Native 1-bit frames share one continuous bit stream
@@ -242,6 +235,31 @@ func NewFromBytes(info *Info, data []byte) (*Data, error) {
 	}
 
 	return pd, nil
+}
+
+// nativeDataExpectedSize returns the byte length of native Pixel Data for
+// info's frame count.
+func nativeDataExpectedSize(info *Info) int {
+	if info.BitsAllocated == 1 {
+		totalSamples := int(info.Width) * int(info.Height) * int(info.SamplesPerPixel) * info.NumberOfFrames
+		return (totalSamples + 7) / 8
+	}
+	return info.UncompressedFrameSize() * info.NumberOfFrames
+}
+
+// validateNativeDataLength accepts the exact native Pixel Data size and the one
+// even-length padding byte allowed by PS3.5 7.1.1. A longer buffer is rejected
+// because its tail would otherwise be silently discarded.
+func validateNativeDataLength(info *Info, length int) error {
+	expected := nativeDataExpectedSize(info)
+	if length < expected {
+		return fmt.Errorf("insufficient data: got %d bytes, expected at least %d bytes", length, expected)
+	}
+	if length > expected+1 {
+		return fmt.Errorf("pixel data has %d bytes, expected %d or %d (one even-length padding byte)",
+			length, expected, expected+1)
+	}
+	return nil
 }
 
 // Frame returns an independently owned copy of the specified frame (0-indexed).
@@ -621,20 +639,83 @@ func (pd *Data) ConvertMonochrome1ToMonochrome2() error {
 			convertedFrames[fi] = converted
 		}
 		pd.frames = convertedFrames
-		pd.Info.PhotometricInterpretation = pixel.Monochrome2
-		return nil
-	}
-	for fi, frame := range pd.frames {
-		converted, err := colorconv.ConvertMono1ToMono2(frame, pd.Info.BitsStored, pd.Info.HighBit, bytesPerSample, pd.Info.PixelRepresentation == pixel.SignedPixels)
-		if err != nil {
-			return fmt.Errorf("frame %d mono1->mono2 failed: %w", fi, err)
+	} else {
+		for fi, frame := range pd.frames {
+			converted, err := colorconv.ConvertMono1ToMono2(frame, pd.Info.BitsStored, pd.Info.HighBit, bytesPerSample, pd.Info.PixelRepresentation == pixel.SignedPixels)
+			if err != nil {
+				return fmt.Errorf("frame %d mono1->mono2 failed: %w", fi, err)
+			}
+			convertedFrames[fi] = converted
 		}
-		convertedFrames[fi] = converted
+		pd.frames = convertedFrames
 	}
-	pd.frames = convertedFrames
 
 	pd.Info.PhotometricInterpretation = pixel.Monochrome2
+	invertMonochrome1Padding(pd.Info)
 	return nil
+}
+
+// invertMonochrome1Padding rewrites Pixel Padding Value and Pixel Padding Range
+// Limit into the inverted stored-value domain, so IsPaddingSample still matches
+// after MONOCHROME1 inversion: unsigned stored values map to maxStored-v and
+// signed ones to -1-v. Padding fields already hold decoded stored values, so a
+// High Bit shift below Bits Allocated cancels out on both sides. Padding outside
+// the invertible domain is cleared rather than left pointing at a value that no
+// longer exists.
+func invertMonochrome1Padding(info *Info) {
+	if info == nil || info.PixelPaddingValue == nil {
+		return
+	}
+	bitsStored := info.BitsStored
+	if bitsStored == 0 || bitsStored > info.BitsAllocated {
+		bitsStored = info.BitsAllocated
+	}
+	if bitsStored == 0 || bitsStored > 32 {
+		info.PixelPaddingValue = nil
+		info.PixelPaddingRangeLimit = nil
+		return
+	}
+	signed := info.PixelRepresentation == pixel.SignedPixels
+	maxStored := int64(1)<<bitsStored - 1
+	minStored := int64(0)
+	if signed {
+		minStored = -(int64(1) << (bitsStored - 1))
+		maxStored = int64(1)<<(bitsStored-1) - 1
+	}
+	invert := func(value int32) (int32, bool) {
+		sample := int64(value)
+		if sample < minStored || sample > maxStored {
+			return 0, false
+		}
+		var inverted int64
+		if signed {
+			inverted = -1 - sample
+		} else {
+			inverted = maxStored - sample
+		}
+		if inverted < math.MinInt32 || inverted > math.MaxInt32 {
+			return 0, false
+		}
+		return int32(inverted), true
+	}
+
+	value, ok := invert(*info.PixelPaddingValue)
+	if !ok {
+		info.PixelPaddingValue = nil
+		info.PixelPaddingRangeLimit = nil
+		return
+	}
+	info.PixelPaddingValue = &value
+	if info.PixelPaddingRangeLimit == nil {
+		return
+	}
+	limit, ok := invert(*info.PixelPaddingRangeLimit)
+	if !ok {
+		info.PixelPaddingValue = nil
+		info.PixelPaddingRangeLimit = nil
+		return
+	}
+	info.PixelPaddingRangeLimit = &limit
 }
 
 // ConvertYBRToRGB converts uncompressed YBR data to interleaved RGB (Photometric=RGB).
@@ -803,14 +884,22 @@ func (pd *Data) WindowOrLUTTo8bit(ds *dataset.Dataset, center, width float64, ig
 			if sharedErr != nil {
 				return nil, fmt.Errorf("frame %d: %w", frameIndex, sharedErr)
 			}
-			result[frameIndex] = mapSamplesTo8bit(frameData, sharedTransform, ignorePadding)[0]
+			mapped, err := mapSamplesTo8bit(frameData, sharedTransform, ignorePadding)
+			if err != nil {
+				return nil, fmt.Errorf("frame %d: %w", frameIndex, err)
+			}
+			result[frameIndex] = mapped[0]
 			continue
 		}
 		transform, err := pd.windowOrLUTTransform(ds, functional, center, width)
 		if err != nil {
 			return nil, fmt.Errorf("frame %d: %w", frameIndex, err)
 		}
-		result[frameIndex] = mapSamplesTo8bit(frameData, transform, ignorePadding)[0]
+		mapped, err := mapSamplesTo8bit(frameData, transform, ignorePadding)
+		if err != nil {
+			return nil, fmt.Errorf("frame %d: %w", frameIndex, err)
+		}
+		result[frameIndex] = mapped[0]
 	}
 	return result, nil
 }
@@ -1203,12 +1292,20 @@ func FromDataset(ds *dataset.Dataset) (*Data, error) {
 	return FromDatasetWithOptions(ds)
 }
 
+// FrameFromDataset creates Data holding only the requested zero-based frame of
+// ds. Native frame bytes come from the Pixel Data buffer without touching the
+// other frames; encapsulated data keeps just that frame's compressed fragments
+// and must still be decoded by the caller's codec.
+func FrameFromDataset(ds *dataset.Dataset, frame int) (*Data, error) {
+	return FromDatasetWithOptions(ds, WithFrame(frame))
+}
+
 // FromDatasetWithOptions creates pixel data from a DICOM dataset using the
 // requested VR compatibility policy.
 //
 //nolint:gocyclo // Complex function handling many DICOM variations
 func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, error) {
-	config := readConfig{vrMode: PixelDataCompatible}
+	config := readConfig{vrMode: PixelDataCompatible, frame: allFrames}
 	for _, option := range options {
 		if option != nil {
 			option(&config)
@@ -1264,7 +1361,13 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 
 	pixelRepr := ds.TryGetUInt16(tag.PixelRepresentation, 0)
 
-	numberOfFrames := FrameCountFromDataset(ds)
+	numberOfFrames, err := frameCountFromDataset(ds)
+	if err != nil {
+		return nil, err
+	}
+	if config.frame != allFrames && (config.frame < 0 || config.frame >= numberOfFrames) {
+		return nil, fmt.Errorf("frame index %d out of range [0, %d)", config.frame, numberOfFrames)
+	}
 
 	planarConfig := ds.TryGetUInt16(tag.PlanarConfiguration, 0)
 
@@ -1380,7 +1483,7 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 		if len(data) == 0 {
 			return nil, fmt.Errorf("pixel data is empty")
 		}
-		pd, err = NewFromBytes(info, data)
+		pd, err = newNativePixelData(info, data, config.frame)
 		if err != nil {
 			return nil, err
 		}
@@ -1391,7 +1494,7 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 		if len(data) == 0 {
 			return nil, fmt.Errorf("pixel data is empty")
 		}
-		pd, err = NewFromBytes(info, data)
+		pd, err = newNativePixelData(info, data, config.frame)
 		if err != nil {
 			return nil, err
 		}
@@ -1402,18 +1505,10 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 		if ferr != nil {
 			return nil, ferr
 		}
-		frames, ferr := encapsulatedData.Frames(numberOfFrames)
-		if ferr != nil {
-			return nil, ferr
-		}
-		stripFramePadding(frames)
-		pd, err = New(info)
+		pd, err = newEncapsulatedPixelData(info, encapsulatedData, numberOfFrames, config.frame, elem.OffsetTable())
 		if err != nil {
 			return nil, err
 		}
-		pd.frames = append(pd.frames, frames...)
-		pd.basicOffsetTable = append(pd.basicOffsetTable, elem.OffsetTable()...)
-		pd.Info.NumberOfFrames = len(pd.frames)
 	case *element.OtherWordFragment:
 		if config.vrMode == PixelDataStandard {
 			return nil, fmt.Errorf("encapsulated Pixel Data uses OW; DICOM PS3.5 Section 8.2 requires OB")
@@ -1430,18 +1525,10 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 		if ferr != nil {
 			return nil, ferr
 		}
-		frames, ferr := encapsulatedData.Frames(numberOfFrames)
-		if ferr != nil {
-			return nil, ferr
-		}
-		stripFramePadding(frames)
-		pd, err = New(info)
+		pd, err = newEncapsulatedPixelData(info, encapsulatedData, numberOfFrames, config.frame, elem.OffsetTable())
 		if err != nil {
 			return nil, err
 		}
-		pd.frames = append(pd.frames, frames...)
-		pd.basicOffsetTable = append(pd.basicOffsetTable, elem.OffsetTable()...)
-		pd.Info.NumberOfFrames = len(pd.frames)
 	default:
 		return nil, fmt.Errorf("unsupported pixel data element type: %T", pixelDataElem)
 	}
@@ -1453,6 +1540,68 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 		}
 	}
 
+	return pd, nil
+}
+
+// newNativePixelData builds Data for all native frames, or for just one frame
+// when frame selects a single frame.
+func newNativePixelData(info *Info, data []byte, frame int) (*Data, error) {
+	if frame == allFrames {
+		return NewFromBytes(info, data)
+	}
+	if err := validateNativeDataLength(info, len(data)); err != nil {
+		return nil, err
+	}
+	single := *info
+	single.NumberOfFrames = 1
+	frameSize := info.UncompressedFrameSize()
+	if info.BitsAllocated == 1 {
+		// Frames share one continuous bit stream (PS3.5 8.1.1 / A.2), so the
+		// requested frame's samples must be unpacked out of the shared bytes.
+		frameData := make([]byte, frameSize)
+		samplesPerFrame := int(info.Width) * int(info.Height) * int(info.SamplesPerPixel)
+		for sample := 0; sample < samplesPerFrame; sample++ {
+			bit := frame*samplesPerFrame + sample
+			if data[bit/8]&(1<<uint(bit%8)) != 0 {
+				frameData[sample/8] |= 1 << uint(sample%8)
+			}
+		}
+		return NewFromBytes(&single, frameData)
+	}
+	start := frame * frameSize
+	return NewFromBytes(&single, data[start:start+frameSize])
+}
+
+// newEncapsulatedPixelData builds Data for every encoded frame or, when frame
+// selects one, for only that frame's fragments.
+func newEncapsulatedPixelData(
+	info *Info,
+	encapsulatedData *encapsulated.PixelData,
+	numberOfFrames, frame int,
+	offsets []uint32,
+) (*Data, error) {
+	var frames [][]byte
+	if frame == allFrames {
+		var err error
+		frames, err = encapsulatedData.Frames(numberOfFrames)
+		if err != nil {
+			return nil, err
+		}
+		stripFramePadding(frames)
+	} else {
+		frameData, err := encapsulatedData.Frame(numberOfFrames, frame)
+		if err != nil {
+			return nil, err
+		}
+		frames = [][]byte{codec.StripTrailingPadding(frameData)}
+	}
+	pd, err := New(info)
+	if err != nil {
+		return nil, err
+	}
+	pd.frames = append(pd.frames, frames...)
+	pd.basicOffsetTable = append(pd.basicOffsetTable, offsets...)
+	pd.Info.NumberOfFrames = len(pd.frames)
 	return pd, nil
 }
 
@@ -1530,11 +1679,13 @@ func ConvertPaletteToRGBWithVRMode(ds *dataset.Dataset, pd *Data, mode LUTVRMode
 		pd.frames[fi] = out
 	}
 
-	// Update metadata to RGB. Alpha, when present, has been composited above,
+	// Update metadata to RGB. Encoded RGB samples are unsigned by definition
+	// (PS3.3 C.7.6.3.1.2), and alpha, when present, has been composited above,
 	// so the output is always 3 samples per pixel.
 	pd.Info.PhotometricInterpretation = pixel.RGBPhotometric
 	pd.Info.SamplesPerPixel = 3
 	pd.Info.PlanarConfiguration = pixel.InterleavedPlanar
+	pd.Info.PixelRepresentation = pixel.UnsignedPixels
 	pd.Info.BitsAllocated = 8
 	pd.Info.BitsStored = 8
 	pd.Info.HighBit = 7
@@ -1941,13 +2092,30 @@ func buildFragmentSequence(frames [][]byte) (element.Element, error) {
 }
 
 // FrameCountFromDataset returns the Number of Frames declared by ds, or 1 when
-// the attribute is absent or invalid. Number of Frames has VR IS, so it is read
-// through the integer-string accessor.
+// the attribute is absent or invalid. Callers that need to reject a malformed
+// value use the reader paths, which report it as an error.
 func FrameCountFromDataset(ds *dataset.Dataset) int {
-	if nfStr, ok := ds.GetString(tag.NumberOfFrames); ok {
-		if parsed, err := strconv.Atoi(strings.TrimSpace(nfStr)); err == nil && parsed > 0 {
-			return parsed
-		}
+	count, err := frameCountFromDataset(ds)
+	if err != nil {
+		return 1
 	}
-	return 1
+	return count
+}
+
+// frameCountFromDataset parses Number of Frames (VR IS). An absent or empty
+// attribute means one frame; a present but unparseable or non-positive value is
+// an error instead of being silently treated as a single frame.
+func frameCountFromDataset(ds *dataset.Dataset) (int, error) {
+	if ds == nil {
+		return 1, nil
+	}
+	nfStr, ok := ds.GetString(tag.NumberOfFrames)
+	if !ok || strings.TrimSpace(nfStr) == "" {
+		return 1, nil
+	}
+	parsed, err := strconv.Atoi(strings.TrimSpace(nfStr))
+	if err != nil || parsed < 1 {
+		return 0, fmt.Errorf("invalid Number of Frames %q", nfStr)
+	}
+	return parsed, nil
 }

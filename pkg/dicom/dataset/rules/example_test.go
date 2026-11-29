@@ -16,7 +16,7 @@ func ExampleAll() {
 	ds := dataset.New()
 	_ = ds.Add(element.NewString(tag.PatientID, vr.LO, []string{testRulePatientID}))
 	exists, _ := Exists(tag.PatientID)
-	pattern, _ := Wildcard(tag.PatientID, "case-*")
+	pattern, _ := Wildcard(tag.PatientID, "CASE-*")
 	rule, _ := All(exists, pattern)
 
 	matched, _ := rule.Match(ds)

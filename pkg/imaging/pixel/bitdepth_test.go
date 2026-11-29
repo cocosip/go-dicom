@@ -123,6 +123,11 @@ func TestBitDepth_IsValid(t *testing.T) {
 			expected: true,
 		},
 		{
+			name:     "valid 24-bit",
+			bd:       NewBitDepth(24, 24, 23, false),
+			expected: true,
+		},
+		{
 			name:     "invalid: BitsStored > BitsAllocated",
 			bd:       NewBitDepth(8, 12, 11, false),
 			expected: false,

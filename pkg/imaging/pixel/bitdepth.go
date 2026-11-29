@@ -70,8 +70,11 @@ func (b *BitDepth) IsValid() bool {
 		return false
 	}
 
-	// Common bit allocations: 1, 8, 16, 32
-	if b.BitsAllocated != 1 && b.BitsAllocated != 8 && b.BitsAllocated != 16 && b.BitsAllocated != 32 {
+	// PS3.5 8.1.1 allows 1 or any multiple of 8; this library decodes sample
+	// widths of 1, 8, 16, 24, and 32 bits.
+	switch b.BitsAllocated {
+	case 1, 8, 16, 24, 32:
+	default:
 		return false
 	}
 

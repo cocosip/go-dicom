@@ -41,6 +41,18 @@ func TestDataSampleDecodesStoredBits(t *testing.T) {
 			want: -2,
 		},
 		{
+			name: "unsigned 24 bit",
+			info: grayscaleSampleInfo(24, 24, 23, pixel.UnsignedPixels),
+			data: []byte{0x56, 0x34, 0x12},
+			want: 0x123456,
+		},
+		{
+			name: "signed 24 bit",
+			info: grayscaleSampleInfo(24, 24, 23, pixel.SignedPixels),
+			data: []byte{0xFE, 0xFF, 0xFF},
+			want: -2,
+		},
+		{
 			name: "signed 32 bit",
 			info: grayscaleSampleInfo(32, 32, 31, pixel.SignedPixels),
 			data: littleEndian32(0xfffffffe),
@@ -79,6 +91,35 @@ func TestDataSampleNormalizesBigEndianInput(t *testing.T) {
 	}
 	if got != 0x1234 {
 		t.Fatalf("Sample() = %#x, want 0x1234", got)
+	}
+}
+
+func TestDataSampleNormalizesTwentyFourBitBigEndianInput(t *testing.T) {
+	info := grayscaleSampleInfo(24, 24, 23, pixel.UnsignedPixels)
+	info.TransferSyntaxUID = transfer.ExplicitVRBigEndian.UID().UID()
+	pixels, err := NewFromBytes(&info, []byte{0x12, 0x34, 0x56})
+	if err != nil {
+		t.Fatalf("NewFromBytes() error = %v", err)
+	}
+
+	got, err := pixels.Sample(0, 0, 0, 0)
+	if err != nil {
+		t.Fatalf("Sample() error = %v", err)
+	}
+	if got != 0x123456 {
+		t.Fatalf("Sample() = %#x, want 0x123456", got)
+	}
+
+	elem, err := pixels.ToElement()
+	if err != nil {
+		t.Fatalf("ToElement() error = %v", err)
+	}
+	word, ok := elem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("ToElement() = %T, want *element.OtherWord", elem)
+	}
+	if data := word.GetData(); !bytes.Equal(data, []byte{0x12, 0x34, 0x56}) {
+		t.Fatalf("ToElement() bytes = %x, want 123456", data)
 	}
 }
 

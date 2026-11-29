@@ -202,6 +202,22 @@ func validateSequence(sequence *Sequence, path Path) error {
 	return validateElement(sequence, path)
 }
 
+// ValidateElementVM reports a dictionary value-multiplicity violation for elem.
+//
+// The parser disables automatic dataset validation while reading, so callers
+// that want VM enforcement at parse time use this through
+// parser.WithVMValidation instead of walking the whole dataset again.
+func ValidateElementVM(elem element.Element) error {
+	if elem == nil {
+		return fmt.Errorf("cannot validate a nil element")
+	}
+	valueRepresentation := elem.ValueRepresentation()
+	if valueRepresentation == nil {
+		return nil
+	}
+	return validateElementVM(elem, valueRepresentation)
+}
+
 func validateElementVM(elem element.Element, valueRepresentation *vr.VR) error {
 	if elem.Count() == 0 || elem.Tag().IsPrivate() || isVMExempt(valueRepresentation) {
 		return nil

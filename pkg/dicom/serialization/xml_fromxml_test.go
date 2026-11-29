@@ -382,7 +382,7 @@ func TestXMLRoundTripPreservesTypedValueElements(t *testing.T) {
 		{name: xmlDoubleName, tag: privateTag(0x1015), elem: element.NewDouble(privateTag(0x1015), []float64{-2.25})},
 		{name: xmlSignedVeryLongName, tag: privateTag(0x1016), elem: element.NewSignedVeryLong(privateTag(0x1016), []int64{-9223372036854775807})},
 		{name: xmlUnsignedVeryLongName, tag: privateTag(0x1017), elem: element.NewUnsignedVeryLong(privateTag(0x1017), []uint64{18446744073709551614})},
-		{name: xmlAttributeTagName, tag: privateTag(0x1018), elem: element.NewAttributeTag(privateTag(0x1018), []*tag.Tag{tag.Rows})},
+		{name: xmlAttributeTagName, tag: privateTag(0x1018), elem: newAttributeTag(t, privateTag(0x1018), tag.Rows)},
 	}
 
 	original := dataset.New()
@@ -425,6 +425,16 @@ func TestXMLRoundTripPreservesTypedValueElements(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newAttributeTag builds an AT element for a round-trip table entry.
+func newAttributeTag(t *testing.T, at *tag.Tag, values ...*tag.Tag) element.Element {
+	t.Helper()
+	elem, err := element.NewAttributeTag(at, values)
+	if err != nil {
+		t.Fatalf("NewAttributeTag(%s) error = %v", at, err)
+	}
+	return elem
 }
 
 func TestFromXML_EmptyDataset(t *testing.T) {

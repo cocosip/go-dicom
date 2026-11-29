@@ -51,8 +51,36 @@ func TestLazyByteBuffer_IsMemory(t *testing.T) {
 		t.Fatalf("NewLazy() unexpected error: %v", err)
 	}
 
+	// The payload is not buffered until something forces the load, so the
+	// buffer must not claim to be memory-backed yet.
+	if lb.IsMemory() {
+		t.Error("IsMemory() = true before the payload is loaded, want false")
+	}
+
+	_ = lb.Data()
+
 	if !lb.IsMemory() {
-		t.Error("IsMemory() = false, want true")
+		t.Error("IsMemory() = false after the payload is loaded, want true")
+	}
+}
+
+func TestLazyByteBuffer_IsMemoryWithKnownSize(t *testing.T) {
+	lb, err := buffer.NewLazySized(4, func() []byte {
+		return []byte{1, 2, 3, 4}
+	})
+	if err != nil {
+		t.Fatalf("NewLazySized() unexpected error: %v", err)
+	}
+
+	if lb.Size() != 4 {
+		t.Fatalf("Size() = %d, want 4", lb.Size())
+	}
+	if lb.IsMemory() {
+		t.Error("IsMemory() = true for a sized but unloaded buffer, want false")
+	}
+	_ = lb.Data()
+	if !lb.IsMemory() {
+		t.Error("IsMemory() = false after load, want true")
 	}
 }
 

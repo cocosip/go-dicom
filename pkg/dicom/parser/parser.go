@@ -83,10 +83,18 @@ const (
 	// FormatDICOM3NoFileMetaInfo is a DICOM file without preamble or file meta info.
 	FormatDICOM3NoFileMetaInfo
 
-	// FormatACRNEMA1 is an ACR-NEMA 1.0 file.
+	// FormatACRNEMA1 is reserved for an ACR-NEMA 1.0 file.
+	//
+	// Note: this parser does not detect ACR-NEMA. Such a file has no "DICM"
+	// prefix and no File Meta Information, so it is reported as
+	// FormatDICOM3NoFileMetaInfo and read as Implicit VR Little Endian, which
+	// covers the parts of the retired format that share the DICOM encoding. The
+	// value is retained so callers that switch on every format keep compiling.
 	FormatACRNEMA1
 
-	// FormatACRNEMA2 is an ACR-NEMA 2.0 file.
+	// FormatACRNEMA2 is reserved for an ACR-NEMA 2.0 file.
+	//
+	// Note: see FormatACRNEMA1; it is never produced by this parser.
 	FormatACRNEMA2
 )
 
@@ -205,10 +213,34 @@ type parseContext struct {
 	// underlying reader directly and re-syncs this buffer. It is nil for
 	// non-seekable streams, which already read through a bufio.Reader.
 	bufferedReader *bufio.Reader
+
+	// streamSize/streamSizeKnown cache the total length of the seekable stream.
+	// A lazy value whose declared length runs past the end of the stream must be
+	// rejected while parsing: skipping over it leaves a buffer that can never be
+	// filled, which would otherwise surface only as silently missing data.
+	streamSize      int64
+	streamSizeKnown bool
+	// streamSizeUnavailable caches that the source cannot report its length, so
+	// the probe is attempted once rather than once per value.
+	streamSizeUnavailable bool
+
+	// strictDuplicates makes a repeated tag in one dataset abort parsing.
+	// Off by default: a later occurrence replaces the earlier one, which keeps
+	// one non-conformant element from making an otherwise readable file
+	// unreadable.
+	strictDuplicates bool
+
+	// validateVM checks each parsed element against the dictionary value
+	// multiplicity. Off by default because real-world files routinely violate
+	// Type rules that the dictionary describes.
+	validateVM bool
 }
 
 // parseReadBufferSize is the read buffer used for the sequential parse path.
 const parseReadBufferSize = 64 * 1024
+
+// logComponent labels every record this package emits.
+const logComponent = "dicom.parser"
 
 // parseReaderPool reuses the 64 KiB parse buffer across Parse calls. The
 // buffer is dropped with Reset(nil) before reuse so it never pins a source.
@@ -350,6 +382,25 @@ func WithStrictVR(strict bool) Option {
 	}
 }
 
+// WithStrictDuplicates controls how a tag that appears more than once in one
+// dataset is handled. When strict is false (the default) the last occurrence
+// wins and a warning is logged, matching common DICOM reader behaviour. When
+// strict is true, parsing fails on the duplicate.
+func WithStrictDuplicates(strict bool) Option {
+	return func(ctx *parseContext) {
+		ctx.strictDuplicates = strict
+	}
+}
+
+// WithVMValidation checks every parsed element against the dictionary value
+// multiplicity and fails parsing on the first violation. It is off by default
+// because real-world files routinely carry values that violate Type rules.
+func WithVMValidation(validate bool) Option {
+	return func(ctx *parseContext) {
+		ctx.validateVM = validate
+	}
+}
+
 // newParseContext creates a new parse context with the given options.
 func newParseContext(opts ...Option) *parseContext {
 	ctx := &parseContext{
@@ -447,7 +498,7 @@ func Parse(r io.Reader, opts ...Option) (result *ParseResult, err error) {
 	if err != nil {
 		if logError && logging.Enabled(pctx.ctx, slog.LevelError) {
 			logging.Emit(pctx.ctx, logging.Record{
-				Level: slog.LevelError, Component: "dicom.parser", Event: "parse_failed", Message: "DICOM parse failed",
+				Level: slog.LevelError, Component: logComponent, Event: "parse_failed", Message: "DICOM parse failed",
 				Attrs: []slog.Attr{
 					slog.String("failure_stage", "parse"),
 					slog.String("error_type", fmt.Sprintf("%T", err)),
@@ -460,7 +511,7 @@ func Parse(r io.Reader, opts ...Option) (result *ParseResult, err error) {
 
 	if logDebug && logging.Enabled(pctx.ctx, slog.LevelDebug) {
 		logging.Emit(pctx.ctx, logging.Record{
-			Level: slog.LevelDebug, Component: "dicom.parser", Event: "parse_completed", Message: "DICOM parse completed",
+			Level: slog.LevelDebug, Component: logComponent, Event: "parse_completed", Message: "DICOM parse completed",
 			Attrs: []slog.Attr{
 				slog.String("format", result.Format.String()),
 				slog.String("transfer_syntax", result.TransferSyntax.UID().UID()),
@@ -690,7 +741,12 @@ func (p *parseContext) logicalPosition() (int64, error) {
 // reader stay in sync (a raw Seek on the underlying stream would leave prefetched
 // bytes to be read twice).
 func (p *parseContext) skipRead(length uint32) error {
-	if p.bufferedReader != nil {
+	// The buffered branch manipulates the underlying seekable reader, so it only
+	// applies while that reader exists. A deflated dataset replaces the reader
+	// with a decompressor and clears the seekable reader; the buffered field is
+	// cleared with it, and this guard keeps a stale one from seeking a nil
+	// reader or discarding inside the decompression stream.
+	if p.bufferedReader != nil && p.seekableReader != nil {
 		n := int64(length)
 		buffered := int64(p.bufferedReader.Buffered())
 		if n <= buffered {
@@ -1053,8 +1109,12 @@ func (p *parseContext) applyTransferSyntax(ts *transfer.Syntax) error {
 		fr := flate.NewReader(p.reader)
 		p.reader = p.contextAwareReader(fr)
 		p.datasetCloser = fr
+		// From here the stream is no longer seekable, and the buffered reader is
+		// now inside the decompression boundary: seeking it would move the
+		// compressed stream, not the parsed data.
 		p.seekableReader = nil
 		p.file = nil
+		p.bufferedReader = nil
 	}
 
 	return nil
@@ -1116,8 +1176,8 @@ func (p *parseContext) readDataset() (*dataset.Dataset, error) {
 			return nil, err
 		}
 
-		if err := ds.Add(elem); err != nil {
-			return nil, fmt.Errorf("failed to add element to dataset: %w", err)
+		if err := p.addElement(ds, t, elem); err != nil {
+			return nil, err
 		}
 		p.updatePrivateCreator(elem, privateCreators)
 		p.updateTextEncoding(elem)
@@ -1127,6 +1187,40 @@ func (p *parseContext) readDataset() (*dataset.Dataset, error) {
 	}
 
 	return ds, nil
+}
+
+// addElement inserts a parsed element, applying the duplicate and value-multiplicity
+// policies configured on the parse context.
+func (p *parseContext) addElement(ds *dataset.Dataset, t *tag.Tag, elem element.Element) error {
+	if p.validateVM {
+		if err := dataset.ValidateElementVM(elem); err != nil {
+			return fmt.Errorf("invalid element %s: %w", t, err)
+		}
+	}
+
+	if !ds.Contains(t) {
+		if err := ds.Add(elem); err != nil {
+			return fmt.Errorf("failed to add element to dataset: %w", err)
+		}
+		return nil
+	}
+	if p.strictDuplicates {
+		return fmt.Errorf("duplicate element %s in dataset", t)
+	}
+	// Last occurrence wins: one repeated tag must not make the file unreadable.
+	if err := ds.AddOrUpdate(elem); err != nil {
+		return fmt.Errorf("failed to replace repeated element %s: %w", t, err)
+	}
+	if logging.Enabled(p.ctx, slog.LevelWarn) {
+		logging.Emit(p.ctx, logging.Record{
+			Level:     slog.LevelWarn,
+			Component: logComponent,
+			Event:     "duplicate_element",
+			Message:   "duplicate tag replaced by its last occurrence",
+			Attrs:     []slog.Attr{slog.String("tag", t.String())},
+		})
+	}
+	return nil
 }
 
 func (p *parseContext) isRawImplicitCommandDataset() bool {
@@ -1163,14 +1257,16 @@ func isEncapsulatedPixelDataTag(t *tag.Tag) bool {
 	return t.Group() == 0x7FE0 && (t.Element() == 0x0010 || t.Element() == 0x0008 || t.Element() == 0x0009)
 }
 
-// readValueData reads exactly length bytes without pre-allocating the declared
-// length up front, so a malformed (or merely over-stated) length cannot force a
-// huge allocation before the data — or an EOF — is actually read.
+// readValueData reads exactly length bytes.
 //
-// Values up to parseReadBufferSize are allocated once at their exact size.
-// Larger values are read in 64 KiB chunks into a buffer that doubles as needed,
-// so the peak allocation stays near the payload size and there is no final
-// full-size copy like io.ReadAll's exact-size append.
+// On a seekable source the declared range is validated against the stream size
+// and the value is allocated once at its exact size, so a truncated stream is
+// reported instead of producing a half-filled buffer.
+//
+// Non-seekable sources cannot be checked up front, so they are read in 64 KiB
+// chunks into a buffer that only grows after a chunk arrived: a malformed (or
+// merely over-stated) length then holds about one chunk instead of forcing the
+// full allocation before any data — or an EOF — is actually read.
 func (p *parseContext) readValueData(length uint32) ([]byte, error) {
 	if length == 0 {
 		return []byte{}, nil
@@ -1184,6 +1280,25 @@ func (p *parseContext) readValueData(length uint32) ([]byte, error) {
 		return data, nil
 	}
 
+	// A seekable source can be checked before allocating, so the declared length
+	// is allocated once and read in a single pass instead of being grown by
+	// doubling (which copied the value repeatedly and doubled peak memory).
+	if p.seekableReader != nil {
+		if pos, err := p.logicalPosition(); err == nil {
+			if err := p.ensureStreamRange(pos, length); err != nil {
+				return nil, err
+			}
+		}
+		data := make([]byte, length)
+		if err := readValueFull(p.reader, data); err != nil {
+			return nil, err
+		}
+		return data, nil
+	}
+
+	// Non-seekable sources cannot be checked up front, so the value is read in
+	// chunks and only grown after a chunk arrived: an announced length that is
+	// never delivered then holds about one chunk instead of the full amount.
 	data := make([]byte, 0, chunkSize)
 	for remaining := length; remaining > 0; {
 		n := remaining
@@ -1241,8 +1356,19 @@ func (p *parseContext) readElementData(t *tag.Tag, _ *vr.VR, length uint32) (buf
 	if length > p.largeObjectSize {
 		switch p.readOption {
 		case SkipLargeTags:
-			// Skip the data entirely by discarding it.
-			if _, err := io.CopyN(io.Discard, p.reader, int64(length)); err != nil {
+			// Seek past the value instead of reading it only to discard it. On a
+			// seekable source this is a position change, so skipping a large
+			// element costs nothing rather than the whole payload in syscalls.
+			// The range is still validated so a truncated value is reported
+			// rather than silently ending the dataset.
+			if p.seekableReader != nil {
+				if pos, err := p.logicalPosition(); err == nil {
+					if err := p.ensureStreamRange(pos, length); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if err := p.skipRead(length); err != nil {
 				return nil, fmt.Errorf("failed to skip large tag %s: %w", t, err)
 			}
 			return buffer.NewMemory([]byte{}), nil
@@ -1832,6 +1958,8 @@ func (p *parseContext) withBoundedReader(length uint32, fn func(*io.LimitedReade
 	return nil
 }
 
+// ensureBoundedAvailable checks that every enclosing length-bounded reader can
+// still supply length bytes.
 func (p *parseContext) ensureBoundedAvailable(length uint32) error {
 	if len(p.boundedReaders) == 0 {
 		return nil
@@ -1845,6 +1973,72 @@ func (p *parseContext) ensureBoundedAvailable(length uint32) error {
 	}
 
 	return nil
+}
+
+// ensureStreamRange rejects a value whose declared length runs past the end of
+// the seekable stream. Without this check a truncated source is accepted and
+// the value can never be read: lazy buffers return no data and eager reads fail
+// only later, far from the byte that was wrong.
+//
+// Sources that cannot report their length are left to the read-time error. A
+// source whose position cannot be restored is a hard error: continuing would
+// parse from the wrong offset and silently corrupt every following element.
+func (p *parseContext) ensureStreamRange(offset int64, length uint32) error {
+	if p.seekableReader == nil || offset < 0 {
+		return nil
+	}
+	size, known, err := p.streamLength()
+	if err != nil {
+		return err
+	}
+	if !known {
+		return nil
+	}
+	if int64(length) > size-offset {
+		return fmt.Errorf("value length %d at offset %d exceeds stream size %d: %w", length, offset, size, io.ErrUnexpectedEOF)
+	}
+	return nil
+}
+
+// streamLength returns the total length of the seekable stream, caching both a
+// positive size and the fact that the source cannot report one, so a source
+// without SeekEnd support does not pay two seeks per value.
+//
+// The probe seeks the underlying reader and restores its exact position, so
+// bytes already prefetched into the buffered reader stay valid.
+func (p *parseContext) streamLength() (int64, bool, error) {
+	if p.streamSizeKnown {
+		return p.streamSize, true, nil
+	}
+	if p.streamSizeUnavailable {
+		return 0, false, nil
+	}
+
+	saved, err := p.seekableReader.Seek(0, io.SeekCurrent)
+	if err != nil {
+		// Nothing moved, so the check is simply skipped.
+		p.streamSizeUnavailable = true
+		return 0, false, nil
+	}
+
+	size, seekErr := p.seekableReader.Seek(0, io.SeekEnd)
+	if seekErr != nil {
+		// io.Seeker leaves the position unspecified on failure, so the position
+		// must be restored before parsing continues.
+		if _, restoreErr := p.seekableReader.Seek(saved, io.SeekStart); restoreErr != nil {
+			return 0, false, fmt.Errorf("failed to restore stream position after a size probe: %w", restoreErr)
+		}
+		p.streamSizeUnavailable = true
+		return 0, false, nil
+	}
+
+	if _, restoreErr := p.seekableReader.Seek(saved, io.SeekStart); restoreErr != nil {
+		return 0, false, fmt.Errorf("failed to restore stream position after a size probe: %w", restoreErr)
+	}
+
+	p.streamSize = size
+	p.streamSizeKnown = true
+	return size, true, nil
 }
 
 func (p *parseContext) consumeBounded(length uint32) {
@@ -1921,6 +2115,12 @@ func (p *parseContext) createLazyBuffer(length uint32) (buffer.ByteBuffer, error
 		currentPos, err := p.logicalPosition()
 		if err != nil {
 			return nil, fmt.Errorf("failed to get current position: %w", err)
+		}
+
+		// A truncated source would otherwise produce a buffer that is never
+		// filled, so the caller sees an element with no data and no error.
+		if err := p.ensureStreamRange(currentPos, length); err != nil {
+			return nil, err
 		}
 
 		// Create a loader function that will read the data when needed
@@ -2028,7 +2228,7 @@ func (p *parseContext) skipFragmentSequence() error {
 			return fmt.Errorf("fragment item length %d exceeds maximum %d", itemLength, p.maxElementSize)
 		}
 
-		if _, err := io.CopyN(io.Discard, p.reader, int64(itemLength)); err != nil {
+		if err := p.skipRead(itemLength); err != nil {
 			return fmt.Errorf("failed to skip fragment item data: %w", err)
 		}
 	}

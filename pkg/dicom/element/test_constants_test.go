@@ -5,6 +5,7 @@ package element_test
 
 const (
 	testInvalidValue       = "invalid"
+	testCharsetISOIR100    = "ISO_IR 100"
 	testImageTypeOriginal  = "ORIGINAL"
 	testImageTypePrimary   = "PRIMARY"
 	testImageTypeAXIAL     = "AXIAL"

@@ -80,6 +80,10 @@ func TestIsPrivate(t *testing.T) {
 		{"private odd", 0x0009, true},
 		{"private odd 2", 0x0029, true},
 		{"private odd 3", 0x4009, true},
+		{"command group", 0x0001, false},
+		{"meta group", 0x0003, false},
+		{"special group", 0x0005, false},
+		{"special group 2", 0x0007, false},
 	}
 
 	for _, tt := range tests {
@@ -230,7 +234,7 @@ func TestEqualsWithPrivateCreator(t *testing.T) {
 			"private tags with different upper bits",
 			tag.NewWithPrivateCreator(0x0029, 0x1001, pc1),
 			tag.NewWithPrivateCreator(0x0029, 0x1101, pc1),
-			true, // Only lower 8 bits matter for private tags
+			false, // The complete element number is part of the key
 		},
 	}
 
@@ -240,6 +244,33 @@ func TestEqualsWithPrivateCreator(t *testing.T) {
 				t.Errorf("Equals() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestEqualsCompareAndHashUseSameKey verifies that tags which compare equal
+// also sort as equal and hash alike, including the high byte of a private
+// element.
+func TestEqualsCompareAndHashUseSameKey(t *testing.T) {
+	creator := tag.NewPrivateCreator("PRIVATE1")
+	first := tag.NewWithPrivateCreator(0x0029, 0x1001, creator)
+	sameElement := tag.NewWithPrivateCreator(0x0029, 0x1001, tag.NewPrivateCreator("PRIVATE1"))
+	differentHighByte := tag.NewWithPrivateCreator(0x0029, 0x1101, creator)
+
+	if !first.Equals(sameElement) || first.Compare(sameElement) != 0 {
+		t.Fatal("equal tags must compare as equal")
+	}
+	if first.Hash() != sameElement.Hash() {
+		t.Fatal("equal tags must have equal hashes")
+	}
+
+	if first.Equals(differentHighByte) {
+		t.Fatal("Equals() ignored the high byte of the private element")
+	}
+	if first.Compare(differentHighByte) == 0 {
+		t.Fatal("Compare() ignored the high byte of the private element")
+	}
+	if first.Hash() == differentHighByte.Hash() {
+		t.Fatal("Hash() ignored the high byte of the private element")
 	}
 }
 

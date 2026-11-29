@@ -306,10 +306,12 @@ func TestFragmentData(t *testing.T) {
 			}
 
 			// Verify data integrity. Odd-length input is padded with a trailing
-			// zero so every fragment stays even (PS3.8 E.1).
+			// zero so every fragment stays even (PS3.8 E.1); the pad is carried
+			// by the encoder, so reconstruct the wire payload instead of Data.
 			var reconstructed []byte
 			for _, pdv := range pdvs {
-				reconstructed = append(reconstructed, pdv.Data...)
+				encoded := pdv.Encode()
+				reconstructed = append(reconstructed, encoded[6:]...)
 			}
 
 			want := tt.data
@@ -336,10 +338,11 @@ func TestFragmentDataPadsOddInput(t *testing.T) {
 
 			var reconstructed []byte
 			for i, pdv := range pdvs {
-				if len(pdv.Data)%2 != 0 {
-					t.Fatalf("fragment %d length = %d, want even", i, len(pdv.Data))
+				encoded := pdv.Encode()
+				if (len(encoded)-6)%2 != 0 {
+					t.Fatalf("fragment %d wire length = %d, want even", i, len(encoded)-6)
 				}
-				reconstructed = append(reconstructed, pdv.Data...)
+				reconstructed = append(reconstructed, encoded[6:]...)
 			}
 
 			if len(reconstructed) != size+1 {
@@ -349,6 +352,51 @@ func TestFragmentDataPadsOddInput(t *testing.T) {
 				t.Fatal("odd-length input was not padded with a trailing zero")
 			}
 		})
+	}
+}
+
+// TestFragmentDataEncodesOddPayloadWithoutCopy verifies the pad byte is added
+// by the encoder instead of duplicating the whole payload: Data still aliases
+// the caller's buffer, while the wire bytes stay identical to the old
+// append-a-zero output.
+func TestFragmentDataEncodesOddPayloadWithoutCopy(t *testing.T) {
+	data := []byte{0x01, 0x02, 0x03}
+	pdvs := FragmentData(data, 1, false, 16384)
+	if len(pdvs) != 1 {
+		t.Fatalf("FragmentData() returned %d PDVs, want 1", len(pdvs))
+	}
+	if len(pdvs[0].Data) != len(data) || &pdvs[0].Data[0] != &data[0] {
+		t.Fatal("FragmentData() duplicated the payload just to add the pad byte")
+	}
+
+	// The pre-fix encoder received the payload with the zero already appended.
+	old := append(append([]byte(nil), data...), 0)
+	oldPDV := &PDV{PresentationContextID: 1, IsCommand: false, IsLastFragment: true, Data: old}
+	got, want := pdvs[0].Encode(), oldPDV.Encode()
+	if !bytes.Equal(got, want) {
+		t.Fatalf("encoded PDV = %v, want the pre-fix bytes %v", got, want)
+	}
+	if (len(got)-6)%2 != 0 {
+		t.Fatalf("wire PDV data length = %d, want even", len(got)-6)
+	}
+}
+
+// TestFragmentDataOddPayloadFitsMaximumPDULength verifies the pad byte counts
+// against the negotiated maximum: a maximum-sized odd fragment plus its pad
+// stays within the limit instead of being packed into an oversized PDU.
+func TestFragmentDataOddPayloadFitsMaximumPDULength(t *testing.T) {
+	const (
+		maxPDULength  = 16 // 6-byte PDV header + 10 data bytes
+		pdvHeaderSize = 6
+	)
+	data := bytes.Repeat([]byte{0xCD}, maxPDULength-pdvHeaderSize-1)
+
+	pdvs := FragmentData(data, 1, true, maxPDULength)
+	if len(pdvs) != 1 {
+		t.Fatalf("FragmentData() returned %d PDVs, want 1", len(pdvs))
+	}
+	if got := len(pdvs[0].Encode()); got != maxPDULength {
+		t.Fatalf("encoded PDV length = %d, want %d", got, maxPDULength)
 	}
 }
 

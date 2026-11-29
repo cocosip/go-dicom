@@ -4,6 +4,8 @@
 package element_test
 
 import (
+	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
@@ -141,14 +143,14 @@ func TestIntegerString(t *testing.T) {
 	})
 
 	t.Run("GetInt64", func(t *testing.T) {
-		elem := element.NewIntegerString(tag.NumberOfFrames, []string{"9223372036854775807"})
+		elem := element.NewIntegerString(tag.NumberOfFrames, []string{"2147483647"})
 
 		i, err := elem.GetInt64(0)
 		if err != nil {
 			t.Fatalf("GetInt64() error = %v", err)
 		}
-		if i != 9223372036854775807 {
-			t.Errorf("GetInt64() = %d, want 9223372036854775807", i)
+		if i != 2147483647 {
+			t.Errorf("GetInt64() = %d, want 2147483647", i)
 		}
 	})
 
@@ -172,4 +174,30 @@ func TestIntegerString(t *testing.T) {
 			t.Errorf("GetInts() = %v, want nil", ints)
 		}
 	})
+}
+
+// TestIntegerStringRejectsOutOfInt32Range verifies that the IS accessors honor
+// the 32-bit range of the VR (PS3.5 Table 6.2-1) instead of accepting a value
+// that ValidateIS rejects.
+func TestIntegerStringRejectsOutOfInt32Range(t *testing.T) {
+	elem := element.NewIntegerString(tag.NumberOfFrames, []string{"3000000000"})
+
+	tests := []struct {
+		name string
+		call func() error
+	}{
+		{"GetInt", func() error { _, err := elem.GetInt(0); return err }},
+		{"GetInts", func() error { _, err := elem.GetInts(); return err }},
+		{"GetInt64", func() error { _, err := elem.GetInt64(0); return err }},
+		{"GetInt64s", func() error { _, err := elem.GetInt64s(); return err }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.call()
+			var numErr *strconv.NumError
+			if !errors.As(err, &numErr) || !errors.Is(numErr.Err, strconv.ErrRange) {
+				t.Fatalf("%s() error = %v, want a strconv range error", tt.name, err)
+			}
+		})
+	}
 }

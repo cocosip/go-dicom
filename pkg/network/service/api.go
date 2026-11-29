@@ -412,22 +412,30 @@ func sendSimpleRequest[Req dimse.Request, Resp dimse.Response](
 	}
 	s.setPendingSentContextID(msgID, pending, req.PresentationContextID())
 	s.armPendingRequestTimeout(ctx, msgID, pending)
-	select {
-	case respMsg := <-respCh:
-		resp, ok := respMsg.(Resp)
-		if !ok {
-			return zero, fmt.Errorf("unexpected response type: %T", respMsg)
+	for {
+		select {
+		case respMsg := <-respCh:
+			resp, ok := respMsg.(Resp)
+			if !ok {
+				return zero, fmt.Errorf("unexpected response type: %T", respMsg)
+			}
+			// PS3.7 9.1: a pending response is progress, not the answer. Keep
+			// waiting for the response whose status is non-pending, exactly as
+			// sendRequestWithProgress does for multi-response operations.
+			if progress, ok := any(resp).(pendingResponse); ok && progress.IsPending() {
+				continue
+			}
+			return resp, nil
+		case <-ctx.Done():
+			pending.lifecycle.finishContext(ctx, ctx.Err())
+			return zero, ctx.Err()
+		case err := <-pending.doneCh:
+			return zero, err
+		case <-s.closeCh:
+			err := s.CloseError()
+			pending.lifecycle.finishError(ctx, err)
+			return zero, err
 		}
-		return resp, nil
-	case <-ctx.Done():
-		pending.lifecycle.finishContext(ctx, ctx.Err())
-		return zero, ctx.Err()
-	case err := <-pending.doneCh:
-		return zero, err
-	case <-s.closeCh:
-		err := s.CloseError()
-		pending.lifecycle.finishError(ctx, err)
-		return zero, err
 	}
 }
 

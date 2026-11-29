@@ -18,18 +18,23 @@ func TestFormatValueSummarizesElementValues(t *testing.T) {
 	fragment := element.NewOtherByteFragment(tag.PixelData)
 	fragment.AddFragment(buffer.NewMemory([]byte{1, 2, 3}))
 
+	attributeTag, err := element.NewAttributeTag(tag.New(0x0072, 0x0050), []*tag.Tag{tag.PatientName})
+	if err != nil {
+		t.Fatalf("NewAttributeTag() error = %v", err)
+	}
+
 	tests := []struct {
 		name string
 		elem element.Element
 		want string
 	}{
-		{"text", element.NewString(tag.SpecificCharacterSet, vr.CS, []string{"ISO_IR 100"}), "[ISO_IR 100]"},
-		{"multi value", element.NewString(tag.ImageType, vr.CS, []string{"ORIGINAL", "PRIMARY"}), `[ORIGINAL\PRIMARY]`},
+		{"text", element.NewString(tag.SpecificCharacterSet, vr.CS, []string{testCharsetISOIR100}), "[ISO_IR 100]"},
+		{"multi value", element.NewString(tag.ImageType, vr.CS, []string{testImageTypeOriginal, testImageTypePrimary}), `[ORIGINAL\PRIMARY]`},
 		{"numeric", element.NewUnsignedShort(tag.Rows, []uint16{512}), "512"},
 		{"numeric multi", element.NewUnsignedShort(tag.Rows, []uint16{512, 256}), `512\256`},
 		{"date", element.NewDate(tag.ContentDate, []string{"20260101"}), "[20260101]"},
 		{"person name", element.NewPersonName(tag.PatientName, []string{"Doe^Jane"}), "[Doe^Jane]"},
-		{"attribute tag", element.NewAttributeTag(tag.New(0x0072, 0x0050), []*tag.Tag{tag.PatientName}), "(0010,0010)"},
+		{"attribute tag", attributeTag, "(0010,0010)"},
 		{"empty", element.NewOtherByte(tag.PixelData, nil), "(empty)"},
 		{"binary", element.NewOtherByte(tag.PixelData, []byte{1, 2, 3, 4}), "(4 bytes)"},
 		{"fragment", fragment, "(1 fragment, 0 offsets)"},
@@ -51,7 +56,7 @@ func TestFormatValueTruncatesLongText(t *testing.T) {
 }
 
 func TestSummaryReturnsTagVRAndValue(t *testing.T) {
-	text := element.NewString(tag.SpecificCharacterSet, vr.CS, []string{"ISO_IR 100"})
+	text := element.NewString(tag.SpecificCharacterSet, vr.CS, []string{testCharsetISOIR100})
 	if got := element.Summary(text); got != "(0008,0005) CS [ISO_IR 100]" {
 		t.Errorf("Summary() = %q", got)
 	}

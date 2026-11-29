@@ -971,10 +971,15 @@ func (a *Anonymizer) blankItem(ds *dataset.Dataset, elem element.Element, nonZer
 		}
 		return ds.AddOrUpdate(element.NewDouble(t, []float64{}))
 	case vr.CodeAT:
+		values := []*tag.Tag{}
 		if nonZeroLength {
-			return ds.AddOrUpdate(element.NewAttributeTag(t, []*tag.Tag{tag.Item}))
+			values = []*tag.Tag{tag.Item}
 		}
-		return ds.AddOrUpdate(element.NewAttributeTag(t, []*tag.Tag{}))
+		replacement, err := element.NewAttributeTag(t, values)
+		if err != nil {
+			return err
+		}
+		return ds.AddOrUpdate(replacement)
 	default:
 		// For other types, create empty buffer
 		return ds.AddOrUpdate(element.NewOtherByte(t, []byte{}))

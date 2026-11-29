@@ -96,13 +96,13 @@ func TestHandlePDataTFReusesReassemblyStatePerContext(t *testing.T) {
 	// A send loop keeps the default C-ECHO handler from blocking in Send.
 	go func() { _ = svc.sendLoop(svc.ctx) }()
 
-	fragments := make(map[byte]*dimseMessageFragments)
+	reassembly := newDIMSEReassembly()
 	first := echoRequestPDU(t, 1)
-	if err := svc.handlePDataTF(first, fragments); err != nil {
+	if err := svc.handlePDataTF(first, reassembly); err != nil {
 		t.Fatalf("first handlePDataTF() error = %v", err)
 	}
 
-	state := fragments[1]
+	state := reassembly.fragments[1]
 	if state == nil {
 		t.Fatal("reassembly state was dropped after the message completed")
 	}
@@ -120,7 +120,7 @@ func TestHandlePDataTFReusesReassemblyStatePerContext(t *testing.T) {
 		t.Fatal("command buffer was dropped instead of retained")
 	}
 
-	if err := svc.handlePDataTF(echoRequestPDU(t, 3), fragments); err != nil {
+	if err := svc.handlePDataTF(echoRequestPDU(t, 3), reassembly); err != nil {
 		t.Fatalf("second handlePDataTF() error = %v", err)
 	}
 	// Comparing element 0 of two len-0 slices with spare capacity proves the

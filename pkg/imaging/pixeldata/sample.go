@@ -26,7 +26,7 @@ func copyWithContext(ctx context.Context, destination, source []byte) error {
 }
 
 // decodePixelSampleLE decodes a single pixel sample from data at the given byte offset.
-// BitsAllocated values of 8, 16, and 32 are supported.
+// BitsAllocated values of 8, 16, 24, and 32 are supported.
 func decodePixelSampleLE(data []byte, offset int, info *Info) (int64, bool) {
 	if info == nil {
 		return 0, false
@@ -54,6 +54,8 @@ func decodePixelSampleLE(data []byte, offset int, info *Info) (int64, bool) {
 		raw = uint32(data[offset])
 	case 2:
 		raw = uint32(binary.LittleEndian.Uint16(data[offset:]))
+	case 3:
+		raw = uint32(data[offset]) | uint32(data[offset+1])<<8 | uint32(data[offset+2])<<16
 	case 4:
 		raw = binary.LittleEndian.Uint32(data[offset:])
 	default:
@@ -96,14 +98,14 @@ type preparedSamples struct {
 
 // prepareSamples returns the decoder for info's native sample format. It
 // reports false for the formats the typed loops do not cover (1-bit packed
-// samples and widths other than 8, 16, and 32 bits), which keep the generic
+// samples and widths other than 8, 16, 24, and 32 bits), which keep the generic
 // per-sample decode path.
 func prepareSamples(info *Info) (preparedSamples, bool) {
 	if info == nil || info.BitsAllocated == 1 {
 		return preparedSamples{}, false
 	}
 	bytesPerSample := info.BytesAllocated()
-	if bytesPerSample != 1 && bytesPerSample != 2 && bytesPerSample != 4 {
+	if bytesPerSample != 1 && bytesPerSample != 2 && bytesPerSample != 3 && bytesPerSample != 4 {
 		return preparedSamples{}, false
 	}
 	bitsStored := info.BitsStored
@@ -136,6 +138,9 @@ func (p preparedSamples) value(frame []byte, index int) int64 {
 		raw = uint32(frame[index])
 	case 2:
 		raw = uint32(binary.LittleEndian.Uint16(frame[index*2:]))
+	case 3:
+		offset := index * 3
+		raw = uint32(frame[offset]) | uint32(frame[offset+1])<<8 | uint32(frame[offset+2])<<16
 	default:
 		raw = binary.LittleEndian.Uint32(frame[index*4:])
 	}

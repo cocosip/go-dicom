@@ -23,6 +23,10 @@ const (
 )
 
 func TestCanonicalStringsPreservesValueBoundaries(t *testing.T) {
+	attributeTag, err := NewAttributeTag(tag.DimensionIndexPointer, []*tag.Tag{tag.Rows, tag.Columns})
+	if err != nil {
+		t.Fatalf("NewAttributeTag() error = %v", err)
+	}
 	tests := []struct {
 		name string
 		elem Element
@@ -70,7 +74,7 @@ func TestCanonicalStringsPreservesValueBoundaries(t *testing.T) {
 		},
 		{
 			name: "attribute tag",
-			elem: NewAttributeTag(tag.DimensionIndexPointer, []*tag.Tag{tag.Rows, tag.Columns}),
+			elem: attributeTag,
 			want: []string{"(0028,0010)", "(0028,0011)"},
 		},
 	}
@@ -162,7 +166,7 @@ func TestReplaceCanonicalStringsPreservesTextEncodingAndConcreteType(t *testing.
 	if !ok {
 		t.Fatalf("replacement type = %T, want *PersonName", got)
 	}
-	if personName.str.encodings[0] != japanese.ShiftJIS {
+	if personName.str.encoding != japanese.ShiftJIS {
 		t.Fatal("replacement did not preserve Shift-JIS encoding")
 	}
 	values, err := CanonicalStrings(personName)

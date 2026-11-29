@@ -6,7 +6,6 @@ package uid
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"sync/atomic"
 
@@ -87,18 +86,13 @@ type UID struct {
 	published atomic.Bool
 }
 
-var (
-	// RootUID is the base UID for generating new instance UIDs. It is derived
-	// from GoDicomImplementationClassUID instead of a third-party root, but it
-	// is a placeholder pending ISO/UID registration: production callers must
-	// generate instance UIDs under their own registered root. The ".2" arc
-	// keeps generated instance UIDs clear of the ".1.1" virtual transfer
-	// syntax UID in pkg/dicom/transfer.
-	RootUID = GoDicomImplementationClassUID + ".2"
-
-	// UID validation regex: digits and dots, starting and ending with digit
-	uidPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
-)
+// RootUID is the base UID for generating new instance UIDs. It is derived
+// from GoDicomImplementationClassUID instead of a third-party root, but it
+// is a placeholder pending ISO/UID registration: production callers must
+// generate instance UIDs under their own registered root. The ".2" arc
+// keeps generated instance UIDs clear of the ".1.1" virtual transfer
+// syntax UID in pkg/dicom/transfer.
+var RootUID = GoDicomImplementationClassUID + ".2"
 
 // New creates a new UID.
 func New(uid, name string, uidType Type, retired bool) *UID {
@@ -245,13 +239,15 @@ func (u *UID) markPublished() {
 	u.published.Store(true)
 }
 
-// IsValid validates a UID string according to DICOM rules.
+// IsValid validates a UID string according to DICOM rules (PS3.5 9.1).
 //
 // A valid UID:
 //   - Contains only digits (0-9) and dots (.)
 //   - Each component is a number (no leading zeros except for "0")
 //   - Maximum length is 64 characters
 //   - Does not start or end with a dot
+//
+// Trailing spaces and NUL padding are ignored.
 func IsValid(s string) bool {
 	// Trim trailing spaces and nulls
 	s = strings.TrimRight(s, " \x00")
@@ -261,24 +257,28 @@ func IsValid(s string) bool {
 		return false
 	}
 
-	// Check pattern
-	if !uidPattern.MatchString(s) {
+	componentStart := 0
+	for index := 0; index < len(s); index++ {
+		switch value := s[index]; {
+		case value == '.':
+			if index == componentStart {
+				return false
+			}
+			if index-componentStart > 1 && s[componentStart] == '0' {
+				return false
+			}
+			componentStart = index + 1
+		case value >= '0' && value <= '9':
+		default:
+			return false
+		}
+	}
+
+	if componentStart == len(s) {
 		return false
 	}
-
-	// Check each component
-	parts := strings.Split(s, ".")
-	for _, part := range parts {
-		if len(part) == 0 {
-			return false
-		}
-		// No leading zeros except for "0" itself
-		if len(part) > 1 && part[0] == '0' {
-			return false
-		}
-	}
-
-	return true
+	// No leading zeros except for "0" itself.
+	return len(s)-componentStart == 1 || s[componentStart] != '0'
 }
 
 // Append appends a sequence number to a base UID.

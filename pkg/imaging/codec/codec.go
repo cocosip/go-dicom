@@ -69,7 +69,7 @@ func (info FrameInfo) Validate() error {
 		return fmt.Errorf("PALETTE COLOR requires exactly 1 sample per pixel, got %d", info.SamplesPerPixel)
 	}
 	switch info.PhotometricInterpretation.Value {
-	case pixel.YbrFull422.Value, pixel.YbrIct.Value, pixel.YbrRct.Value, pixel.YbrPartial420.Value:
+	case pixel.YbrFull422.Value, pixel.YbrPartial422.Value, pixel.YbrIct.Value, pixel.YbrRct.Value, pixel.YbrPartial420.Value:
 		if info.PlanarConfiguration != pixel.InterleavedPlanar {
 			return fmt.Errorf("%s requires Planar Configuration 0 (interleaved)", info.PhotometricInterpretation.Value)
 		}

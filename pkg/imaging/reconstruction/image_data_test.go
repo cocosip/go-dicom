@@ -100,6 +100,42 @@ func TestNewImageDataReadsClassicGeometryAndModalityValues(t *testing.T) {
 	}
 }
 
+// TestNewImageDataMaterializesOnlyRequestedFrame verifies that reading one
+// source frame does not build the whole volume's frame buffers.
+func TestNewImageDataMaterializesOnlyRequestedFrame(t *testing.T) {
+	const frameCount = 10
+	pixels := make([]uint16, 0, frameCount*4)
+	for frame := 0; frame < frameCount; frame++ {
+		for sample := 0; sample < 4; sample++ {
+			pixels = append(pixels, uint16(100*frame+sample))
+		}
+	}
+	ds := testClassicImageDataset(t, uid.CTImageStorage.UID(), "1.2.3.60", 5, pixels)
+	mustAddElement(t, ds, element.NewIntegerStringFromInt(tag.NumberOfFrames, []int{frameCount}))
+
+	image, err := NewImageData(ds, 3)
+	if err != nil {
+		t.Fatalf("NewImageData() error = %v", err)
+	}
+	if got := image.pixelData.FrameCount(); got != 1 {
+		t.Fatalf("NewImageData() materialized %d frames, want 1", got)
+	}
+	frame, err := image.pixelData.FrameView(0)
+	if err != nil {
+		t.Fatalf("FrameView(0) error = %v", err)
+	}
+	if len(frame) != 8 {
+		t.Fatalf("frame size = %d bytes, want 8 (2x2 16-bit)", len(frame))
+	}
+	value, valid, err := image.ValueAt(1, 1)
+	if err != nil {
+		t.Fatalf("ValueAt() error = %v", err)
+	}
+	if !valid || value != 303 {
+		t.Fatalf("ValueAt(1,1) = %v/%v, want 303/true", value, valid)
+	}
+}
+
 func TestFrameRescalePrefersFunctionalGroupValues(t *testing.T) {
 	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
 	mustAddElement(t, ds,
@@ -391,7 +427,11 @@ func addDimensionIndexes(t testing.TB, ds *dataset.Dataset, pointers ...*tag.Tag
 	items := make([]*dataset.Dataset, len(pointers))
 	for index, pointer := range pointers {
 		items[index] = dataset.New()
-		mustAddElement(t, items[index], element.NewAttributeTag(tag.DimensionIndexPointer, []*tag.Tag{pointer}))
+		pointerElement, err := element.NewAttributeTag(tag.DimensionIndexPointer, []*tag.Tag{pointer})
+		if err != nil {
+			t.Fatalf("NewAttributeTag(DimensionIndexPointer) error = %v", err)
+		}
+		mustAddElement(t, items[index], pointerElement)
 	}
 	mustAddElement(t, ds, dataset.NewSequenceWithItems(tag.DimensionIndexSequence, items))
 }

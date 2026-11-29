@@ -90,9 +90,13 @@ func (t *Tag) SetPrivateCreator(pc *PrivateCreator) {
 	t.privateCreator = pc
 }
 
-// IsPrivate returns true if this is a private tag (odd group number).
+// IsPrivate returns true if this is a private tag.
+//
+// Private tags use odd group numbers from 0009 upward. The odd groups 0001,
+// 0003, 0005 and 0007 identify the command set and other special data, not
+// private data (PS3.5 7.8.1).
 func (t *Tag) IsPrivate() bool {
-	return (t.group & 1) == 1
+	return t.group > 0x0007 && t.group&1 == 1
 }
 
 // ToUint32 converts the tag to a 32-bit unsigned integer.
@@ -178,31 +182,22 @@ func (t *Tag) Compare(other *Tag) int {
 }
 
 // Equals checks if this tag equals another tag.
-// For private tags, only the lower 8 bits of the element are compared.
+// The complete element number is compared, including the high byte of a
+// private element, so Equals, Compare and Hash all use the same key.
 func (t *Tag) Equals(other *Tag) bool {
 	if other == nil {
 		return false
 	}
 
-	if t.group != other.group {
+	if t.group != other.group || t.element != other.element {
 		return false
 	}
 
-	// Handle private tags
-	if t.privateCreator != nil || other.privateCreator != nil {
-		if t.privateCreator == nil || other.privateCreator == nil {
-			return false
-		}
-
-		if t.privateCreator.Creator() != other.privateCreator.Creator() {
-			return false
-		}
-
-		// For private tags, only compare lower 8 bits of element
-		return (t.element & 0xFF) == (other.element & 0xFF)
+	if t.privateCreator == nil || other.privateCreator == nil {
+		return t.privateCreator == nil && other.privateCreator == nil
 	}
 
-	return t.element == other.element
+	return t.privateCreator.Creator() == other.privateCreator.Creator()
 }
 
 // Hash returns a hash code for the tag.
@@ -211,10 +206,8 @@ func (t *Tag) Hash() uint32 {
 		return t.ToUint32()
 	}
 
-	// For private tags, only use lower 8 bits of element
-	tagValue := (uint32(t.group) << 16) | uint32(t.element&0xFF)
-	// XOR with private creator hash
-	return tagValue ^ t.privateCreator.Hash()
+	// Include the complete element number, matching Equals and Compare.
+	return t.ToUint32() ^ t.privateCreator.Hash()
 }
 
 // Parse parses a tag from a string.

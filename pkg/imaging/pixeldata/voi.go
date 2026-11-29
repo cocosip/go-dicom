@@ -20,7 +20,7 @@ func applyWindowTo8bitWithModality(pd *Data, center, width float64, ignorePaddin
 	if err != nil {
 		return nil, err
 	}
-	return mapSamplesTo8bit(pd, transform, ignorePadding), nil
+	return mapSamplesTo8bit(pd, transform, ignorePadding)
 }
 
 // windowTransform validates the pixel data and builds the stored-value → 8-bit
@@ -97,8 +97,16 @@ func storedValueTableRange(info *Info) (minimum, maximum int, ok bool) {
 // mapSamplesTo8bit maps every sample of every frame to 8 bits through transform.
 // Windowing and LUT-sequence mapping share this loop; the caller has already
 // validated the pixel data and assembled the transform chain, including any
-// output scaling.
-func mapSamplesTo8bit(pd *Data, transform lut.LUT, ignorePadding bool) [][]byte {
+// output scaling. DICOM VOI transforms apply to grayscale only (PS3.3 C.11.1),
+// so multi-sample (color) data is rejected instead of being windowed per
+// channel and relabelled as grayscale.
+func mapSamplesTo8bit(pd *Data, transform lut.LUT, ignorePadding bool) ([][]byte, error) {
+	if pd == nil || pd.Info == nil {
+		return nil, fmt.Errorf("pixel data info is nil")
+	}
+	if pd.Info.SamplesPerPixel != 1 {
+		return nil, fmt.Errorf("VOI mapping requires exactly 1 sample per pixel, got %d", pd.Info.SamplesPerPixel)
+	}
 	hasPadding := ignorePadding && pd.Info.PixelPaddingValue != nil
 	padMin, padMax, _ := pixelPaddingRange(pd.Info)
 	precalculated, _ := transform.(*lut.PrecalculatedLUT)
@@ -143,7 +151,7 @@ func mapSamplesTo8bit(pd *Data, transform lut.LUT, ignorePadding bool) [][]byte 
 		result[fi] = out
 	}
 
-	return result
+	return result, nil
 }
 
 // mapSampleTo8bit maps one decoded sample, using the precalculated table lookup

@@ -42,7 +42,11 @@ func TestContentRulesUseCompleteMultiValueText(t *testing.T) {
 func TestContentRulesUseCanonicalNumericAndAttributeTagText(t *testing.T) {
 	ds := dataset.New()
 	requireRuleAdd(t, ds, element.NewUnsignedShort(tag.Rows, []uint16{512}))
-	requireRuleAdd(t, ds, element.NewAttributeTag(tag.DimensionIndexPointer, []*tag.Tag{tag.Rows}))
+	attrTag, err := element.NewAttributeTag(tag.DimensionIndexPointer, []*tag.Tag{tag.Rows})
+	if err != nil {
+		t.Fatalf("NewAttributeTag() error = %v", err)
+	}
+	requireRuleAdd(t, ds, attrTag)
 
 	assertRuleMatch(t, mustMatchRule(Equal(tag.Rows, "512")), ds, true)
 	assertRuleMatch(t, mustMatchRule(Equal(tag.DimensionIndexPointer, "(0028,0010)")), ds, true)
@@ -102,14 +106,24 @@ func TestExactContentRulesAreCaseSensitive(t *testing.T) {
 	}
 }
 
-func TestWildcardIsAnchoredAndCaseInsensitive(t *testing.T) {
+func TestWildcardIsAnchoredAndCaseSensitiveExceptForPN(t *testing.T) {
 	ds := dataset.New()
 	requireRuleAdd(t, ds, element.NewString(tag.PatientID, vr.LO, []string{"Patient-ABC"}))
 
-	assertRuleMatch(t, mustMatchRule(Wildcard(tag.PatientID, "p?tient-*")), ds, true)
+	// PS3.4 C.2.2.2.2: attribute matching is case-sensitive except for PN.
+	assertRuleMatch(t, mustMatchRule(Wildcard(tag.PatientID, "p?tient-*")), ds, false)
+	assertRuleMatch(t, mustMatchRule(Wildcard(tag.PatientID, "Patient-*")), ds, true)
 	assertRuleMatch(t, mustMatchRule(Wildcard(tag.PatientID, "patient")), ds, false)
 	assertRuleMatch(t, mustMatchRule(Wildcard(tag.PatientID, "*ABC")), ds, true)
 	assertRuleMatch(t, mustMatchRule(Wildcard(tag.PatientID, "Patient-???")), ds, true)
+}
+
+func TestWildcardMatchesPersonNameCaseInsensitively(t *testing.T) {
+	ds := dataset.New()
+	requireRuleAdd(t, ds, element.NewString(tag.PatientName, vr.PN, []string{"Doe^John"}))
+
+	assertRuleMatch(t, mustMatchRule(Wildcard(tag.PatientName, "doe^*")), ds, true)
+	assertRuleMatch(t, mustMatchRule(Wildcard(tag.PatientName, "DOE^JOHN")), ds, true)
 }
 
 func TestRegexUsesRE2AndInlineFlags(t *testing.T) {
@@ -142,7 +156,7 @@ func TestMatchConstructorsRejectNilInputs(t *testing.T) {
 func TestConcurrentMatchRuleReuseOnIndependentDatasets(t *testing.T) {
 	rule := mustMatchRule(All(
 		mustMatchRule(Exists(tag.PatientID)),
-		mustMatchRule(Wildcard(tag.PatientID, "case-*")),
+		mustMatchRule(Wildcard(tag.PatientID, "CASE-*")),
 	))
 
 	const workers = 16

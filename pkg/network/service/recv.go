@@ -47,8 +47,8 @@ import (
 // - The closeCh channel is closed
 // - An error occurs (including receiving A-ABORT or A-RELEASE-RP)
 func (s *Service) recvLoop(ctx context.Context) error {
-	// Message reassembly state
-	fragments := make(map[byte]*dimseMessageFragments)
+	// Message reassembly state, kept across PDUs for this association.
+	reassembly := newDIMSEReassembly()
 	// payloadBuffer is the PDU payload buffer handed to the next read. The
 	// receive loop is the only reader, and the decoded DIMSE message copies its
 	// element values out of the payload, so the buffer is dead once the PDU has
@@ -84,7 +84,7 @@ func (s *Service) recvLoop(ctx context.Context) error {
 			switch rawPDU.Type {
 			case pdu.TypePDataTF:
 				// Handle P-DATA-TF: Parse PDVs and process DIMSE messages
-				if err := s.handlePDataTF(rawPDU, fragments); err != nil {
+				if err := s.handlePDataTF(rawPDU, reassembly); err != nil {
 					if !s.GetState().IsTerminal() {
 						_ = s.Abort(ctx, pdu.AbortSourceServiceProvider, pdu.AbortReasonServiceProviderInvalidPDUParam)
 					}
@@ -179,11 +179,26 @@ type dimseMessageFragments struct {
 	transferSyntax *transfer.Syntax
 }
 
+// dimseReassembly is the per-association reassembly state for inbound
+// P-DATA-TF fragments. bufferBytes is the number of bytes buffered across every
+// presentation context, so a peer cannot keep one incomplete message per
+// context and grow memory by limit x contexts (up to 128 contexts).
+type dimseReassembly struct {
+	fragments   map[byte]*dimseMessageFragments
+	bufferBytes uint64
+}
+
+func newDIMSEReassembly() *dimseReassembly {
+	return &dimseReassembly{fragments: make(map[byte]*dimseMessageFragments)}
+}
+
 // reset clears the reassembled message while keeping the backing buffers, so a
 // long-lived association does not allocate and grow them again per message. The
 // caller must not use the buffers after reset: the parser copies every element
-// value out of them, which is what makes the reuse safe.
-func (f *dimseMessageFragments) reset() {
+// value out of them, which is what makes the reuse safe. The buffered-byte
+// total is decremented by whatever the two buffers held.
+func (f *dimseMessageFragments) reset(buffered *uint64) {
+	*buffered -= uint64(len(f.command) + len(f.dataset))
 	f.command = retainReassemblyBuffer(f.command)
 	f.dataset = retainReassemblyBuffer(f.dataset)
 	f.commandComplete = false
@@ -308,7 +323,8 @@ func (s *Service) processReceivedMessage(commandData, datasetData []byte, transf
 
 // handlePDataTF processes a P-DATA-TF PDU.
 // It parses PDVs, accumulates fragments, and decodes complete DIMSE messages.
-func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, fragments map[byte]*dimseMessageFragments) error {
+func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, reassembly *dimseReassembly) error {
+	fragments := reassembly.fragments
 	// Parse PDVs from P-DATA-TF PDU
 	pdvs, err := ParsePDataTFPDU(rawPDU)
 	if err != nil {
@@ -326,6 +342,11 @@ func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, fragments map[byte]*dimseMes
 		}
 		state := fragments[pdv.PresentationContextID]
 		if state == nil || state.association != assoc {
+			if state != nil {
+				// Discarding a partial message on a stale association must not
+				// leave its bytes counted against the association budget.
+				reassembly.bufferBytes -= uint64(len(state.command) + len(state.dataset))
+			}
 			state = &dimseMessageFragments{association: assoc}
 			fragments[pdv.PresentationContextID] = state
 		}
@@ -333,12 +354,14 @@ func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, fragments map[byte]*dimseMes
 		if err != nil {
 			return err
 		}
-		// Bound the total reassembled message size when configured, so a peer
-		// cannot exhaust memory by streaming unlimited fragments for one message.
-		// Unlimited by default: a single instance may legitimately be very large.
+		// Bound the total bytes buffered for incomplete messages when configured,
+		// so a peer cannot exhaust memory by streaming unlimited fragments, and
+		// cannot multiply the limit by leaving a partial message on each of the
+		// (up to 128) presentation contexts. Unlimited by default: a single
+		// instance may legitimately be very large.
 		if limit := s.messageSizeLimit(); limit > 0 &&
-			uint64(len(state.command))+uint64(len(state.dataset))+uint64(len(pdv.Data)) > uint64(limit) {
-			return fmt.Errorf("reassembled DIMSE message exceeds maximum size %d bytes on presentation context %d", limit, pdv.PresentationContextID)
+			reassembly.bufferBytes+uint64(len(pdv.Data)) > uint64(limit) {
+			return fmt.Errorf("reassembled DIMSE messages exceed maximum size %d bytes on presentation context %d", limit, pdv.PresentationContextID)
 		}
 		if pdv.IsCommand {
 			if state.commandComplete {
@@ -351,6 +374,7 @@ func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, fragments map[byte]*dimseMes
 			}
 			state.dataset = append(state.dataset, pdv.Data...)
 		}
+		reassembly.bufferBytes += uint64(len(pdv.Data))
 		if pdv.IsLastFragment {
 			if pdv.IsCommand {
 				hasData, err := s.inspectCommandHasDataset(state.command)
@@ -361,7 +385,7 @@ func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, fragments map[byte]*dimseMes
 					if err := s.processReceivedMessage(state.command, state.dataset, transferSyntax, pdv.PresentationContextID); err != nil {
 						return fmt.Errorf("failed to process received message: %w", err)
 					}
-					state.reset()
+					state.reset(&reassembly.bufferBytes)
 				} else {
 					state.commandComplete = true
 					state.expectsDataset = true
@@ -370,7 +394,7 @@ func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, fragments map[byte]*dimseMes
 				if err := s.processReceivedMessage(state.command, state.dataset, transferSyntax, pdv.PresentationContextID); err != nil {
 					return fmt.Errorf("failed to process received message: %w", err)
 				}
-				state.reset()
+				state.reset(&reassembly.bufferBytes)
 			}
 		}
 	}

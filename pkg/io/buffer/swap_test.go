@@ -99,6 +99,29 @@ func TestSwapByteBuffer_Data_UnitSize2(t *testing.T) {
 	}
 }
 
+func TestSwapByteBuffer_DataDoesNotCorruptLazyPayload(t *testing.T) {
+	// An unloaded lazy buffer reports IsMemory() == false, but after the swap
+	// buffer loads it, Data returns the loader's cached slice. Swapping must
+	// happen on a copy so the cached payload stays intact.
+	lazy, err := buffer.NewLazySized(4, func() []byte {
+		return []byte{0x01, 0x02, 0x03, 0x04}
+	})
+	if err != nil {
+		t.Fatalf("NewLazySized() unexpected error: %v", err)
+	}
+	sb, err := buffer.NewSwap(lazy, 2)
+	if err != nil {
+		t.Fatalf("NewSwap() unexpected error: %v", err)
+	}
+
+	if got, want := sb.Data(), []byte{0x02, 0x01, 0x04, 0x03}; !bytes.Equal(got, want) {
+		t.Errorf("Data() = %v, want %v", got, want)
+	}
+	if got, want := lazy.Data(), []byte{0x01, 0x02, 0x03, 0x04}; !bytes.Equal(got, want) {
+		t.Errorf("lazy payload = %v, want %v (swap corrupted the cached data)", got, want)
+	}
+}
+
 func TestSwapByteBuffer_Data_UnitSize4(t *testing.T) {
 	// Test swapping in groups of 4 bytes
 	base := buffer.NewMemory([]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08})

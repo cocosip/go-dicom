@@ -41,9 +41,12 @@ func NewNGetRequest(
 	_ = command.Add(element.NewString(tag.RequestedSOPClassUID, vr.UI, []string{requestedSOPClassUID}))
 	_ = command.Add(element.NewString(tag.RequestedSOPInstanceUID, vr.UI, []string{requestedSOPInstanceUID}))
 
-	// Set attribute identifier list if provided
+	// Set attribute identifier list if provided. A nil tag in the caller's list is
+	// rejected by the element constructor rather than encoded as (0000,0000).
 	if len(attributeIdentifierList) > 0 {
-		_ = command.Add(element.NewAttributeTag(tag.AttributeIdentifierList, attributeIdentifierList))
+		if elem, err := element.NewAttributeTag(tag.AttributeIdentifierList, attributeIdentifierList); err == nil {
+			_ = command.Add(elem)
+		}
 	}
 
 	// CommandDataSetType - no dataset in request

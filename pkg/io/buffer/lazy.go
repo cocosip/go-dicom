@@ -90,9 +90,14 @@ func (l *LazyByteBuffer) load() ([]byte, error) {
 	return l.data, l.err
 }
 
-// IsMemory returns true since lazy buffers ultimately load data into memory.
+// IsMemory reports whether the payload has already been loaded into memory.
+//
+// Before the first load the data is not buffered and accessing it performs
+// deferred work, so this returns false to honor the ByteBuffer contract. A
+// non-memory value lets a writer stream the value via WriteTo instead of
+// materializing it through Data.
 func (l *LazyByteBuffer) IsMemory() bool {
-	return true
+	return l.IsLoaded()
 }
 
 // Size returns the size of the buffer.

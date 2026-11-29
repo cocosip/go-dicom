@@ -140,6 +140,15 @@ type walkTask struct {
 }
 
 // Walk traverses ds depth-first in ascending Dataset tag order.
+//
+// Every event carries a Path that is an independent snapshot: element tags are
+// cloned, so mutating a received Path never touches the Dataset. That snapshot
+// is the cost of the API — a flat traversal allocates one Path slice plus one
+// Tag per element, and there is no way to omit it while keeping the guarantee.
+// Callers that only need the elements still pay it; there is deliberately no
+// path-free variant, because every in-repo caller needs the path (length
+// bookkeeping in the writer, indentation in the formatter, error locations in
+// validation).
 func Walk(ds *Dataset, visit VisitFunc) error {
 	if ds == nil {
 		return newWalkError(WalkInvalid, nil, fmt.Errorf("walk Dataset is nil"))
@@ -198,7 +207,7 @@ func Walk(ds *Dataset, visit VisitFunc) error {
 				if sequence.Tag() == nil {
 					return newWalkError(WalkSequenceBegin, containerPath, fmt.Errorf("sequence tag is nil"))
 				}
-				items := append([]*Dataset(nil), sequence.GetItems()...)
+				items := sequence.GetItems()
 				stack = append(stack,
 					walkTask{kind: walkTaskEvent, event: WalkEvent{Kind: WalkSequenceEnd, Path: ClonePath(containerPath), Element: sequence, Dataset: task.dataset}},
 					walkTask{kind: walkTaskSequenceItems, path: ClonePath(containerPath), sequence: sequence, items: items},

@@ -6,6 +6,7 @@ package serialization
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -562,7 +563,7 @@ func (r *jsonReader) readAttributeTag(t *tag.Tag, _ *vr.VR, data json.RawMessage
 		values = append(values, parsed)
 	}
 
-	return element.NewAttributeTag(t, values), nil
+	return element.NewAttributeTag(t, values)
 }
 
 // isJSONNull reports whether a raw JSON value is the null literal.
@@ -673,24 +674,33 @@ func (r *jsonReader) readInlineBinary(t *tag.Tag, vrObj *vr.VR, data json.RawMes
 
 	// Create element based on VR
 	vrCode := vrObj.Code()
+	var elem element.Element
 	switch vrCode {
 	case vr.CodeOB:
-		return element.NewOtherByteFromBuffer(t, buf), nil
+		elem = element.NewOtherByteFromBuffer(t, buf)
 	case vr.CodeOW:
-		return element.NewOtherWordFromBuffer(t, buf), nil
+		elem = element.NewOtherWordFromBuffer(t, buf)
 	case vr.CodeOD:
-		return element.NewOtherDoubleFromBuffer(t, buf), nil
+		elem = element.NewOtherDoubleFromBuffer(t, buf)
 	case vr.CodeOF:
-		return element.NewOtherFloatFromBuffer(t, buf), nil
+		elem = element.NewOtherFloatFromBuffer(t, buf)
 	case vr.CodeOL:
-		return element.NewOtherLongFromBuffer(t, buf), nil
+		elem = element.NewOtherLongFromBuffer(t, buf)
 	case vr.CodeOV:
-		return element.NewOtherVeryLongFromBuffer(t, buf), nil
+		elem = element.NewOtherVeryLongFromBuffer(t, buf)
 	case vr.CodeUN:
-		return element.NewUnknownFromBuffer(t, buf), nil
+		elem = element.NewUnknownFromBuffer(t, buf)
 	default:
 		return nil, fmt.Errorf("InlineBinary not supported for VR %s", vrCode)
 	}
+	// InlineBinary is little endian (PS3.18 F.2.7). Recording the order lets a
+	// later Explicit VR Big Endian write swap these values; a raw-buffer
+	// constructor leaves it unset and the writer would emit little-endian bytes.
+	switch vrCode {
+	case vr.CodeOD, vr.CodeOF, vr.CodeOL, vr.CodeOV, vr.CodeOW:
+		element.SetByteOrder(elem, binary.LittleEndian)
+	}
+	return elem, nil
 }
 
 // bulkDataURIVRs lists the VRs for which PS3.18 F.2.2 permits BulkDataURI.

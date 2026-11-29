@@ -40,8 +40,8 @@ func TestNew(t *testing.T) {
 	if config.RequestTimeout != 30*time.Second {
 		t.Errorf("Expected RequestTimeout 30s, got %v", config.RequestTimeout)
 	}
-	if config.TransportReadTimeout != 0 {
-		t.Errorf("Expected TransportReadTimeout 0, got %v", config.TransportReadTimeout)
+	if config.TransportReadTimeout != service.DefaultReadTimeout {
+		t.Errorf("Expected TransportReadTimeout %v, got %v", service.DefaultReadTimeout, config.TransportReadTimeout)
 	}
 	if config.TransportWriteTimeout != 30*time.Second {
 		t.Errorf("Expected TransportWriteTimeout 30s, got %v", config.TransportWriteTimeout)

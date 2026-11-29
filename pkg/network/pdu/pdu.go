@@ -190,9 +190,12 @@ func (p *RawPDU) ReadMaxInto(r io.Reader, maxLength uint32, buffer []byte) error
 // ReadPDUData reads exactly length payload bytes from r.
 //
 // Payloads up to 1 MiB are read into a single allocation. Larger payloads are
-// read in 1 MiB chunks and only appended once a chunk has been received, so an
-// announced length that is never delivered holds at most about one chunk of
-// memory instead of the full announced size.
+// read directly into the destination as it grows one chunk per successful read,
+// so the payload is never staged in a scratch chunk and copied again. Capacity
+// is at most doubled per growth, which keeps total allocation near 2x the
+// payload instead of the ~5x that repeated append growth costs, and an
+// announced length that is never delivered still holds at most about one chunk
+// of memory instead of the full announced size.
 func ReadPDUData(r io.Reader, length uint32) ([]byte, error) {
 	return ReadPDUDataInto(r, length, nil)
 }
@@ -213,26 +216,44 @@ func ReadPDUDataInto(r io.Reader, length uint32, buffer []byte) ([]byte, error) 
 		}
 		return data, nil
 	}
-	if length <= pduDataChunkSize {
-		data := make([]byte, length)
+	// The negotiated/safety limit keeps length far below MaxInt.
+	total := int(length) // #nosec G115 -- bounded by MaxPDUDataLength
+	if total <= pduDataChunkSize {
+		data := make([]byte, total)
 		if _, err := io.ReadFull(r, data); err != nil {
 			return nil, err
 		}
 		return data, nil
 	}
 
-	chunk := make([]byte, pduDataChunkSize)
+	// Commit only one chunk before the first read, and grow the destination by
+	// at most one chunk past the bytes already received. The payload is read
+	// straight into its final slice, so no per-chunk scratch buffer is copied
+	// in; each growth reallocates at most twice the current capacity.
 	data := make([]byte, 0, pduDataChunkSize)
-	for remaining := length; remaining > 0; {
-		size := remaining
+	for len(data) < total {
+		start := len(data)
+		size := total - start
 		if size > pduDataChunkSize {
 			size = pduDataChunkSize
 		}
-		if _, err := io.ReadFull(r, chunk[:size]); err != nil {
+		target := start + size
+		if cap(data) < target {
+			newCap := 2 * cap(data)
+			if newCap < target {
+				newCap = target
+			}
+			if newCap > total {
+				newCap = total
+			}
+			grown := make([]byte, start, newCap)
+			copy(grown, data)
+			data = grown
+		}
+		data = data[:target]
+		if _, err := io.ReadFull(r, data[start:target]); err != nil {
 			return nil, err
 		}
-		data = append(data, chunk[:size]...)
-		remaining -= size
 	}
 	return data, nil
 }

@@ -81,9 +81,9 @@ func formatFileFormat(format parser.FileFormat) string {
 	case parser.FormatDICOM3NoFileMetaInfo:
 		return "DICOM Part 10 (no file meta info)"
 	case parser.FormatACRNEMA1:
-		return "ACR-NEMA 1.0"
+		return "ACR-NEMA 1.0 (reserved, not detected)"
 	case parser.FormatACRNEMA2:
-		return "ACR-NEMA 2.0"
+		return "ACR-NEMA 2.0 (reserved, not detected)"
 	default:
 		return "Unknown"
 	}

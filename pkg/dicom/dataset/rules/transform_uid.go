@@ -53,9 +53,10 @@ func (rule generateUIDsRule) apply(ds *dataset.Dataset, path dataset.Path, chang
 		if value == "" {
 			continue
 		}
-		if !uid.IsValid(value) {
-			return transformValueError(path, rule.tag, fmt.Errorf("UID value[%d] %q is invalid", index, value))
-		}
+		// A non-conformant source UID is not a reason to abort: replacing it is
+		// exactly what this rule does, and real-world files carry UIDs that
+		// violate PS3.5 9.1. Only the generated value must be valid, because
+		// this code controls it.
 		destination := rule.generator.Generate(uid.Parse(value, "Unknown", uid.TypeUnknown))
 		if destination == nil || !uid.IsValid(destination.UID()) {
 			return transformValueError(path, rule.tag, fmt.Errorf("UID generator returned an invalid value for value[%d]", index))

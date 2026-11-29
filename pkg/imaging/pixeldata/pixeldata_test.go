@@ -1874,7 +1874,11 @@ func applyVOILUTForTest(t *testing.T, pd *Data, ds *dataset.Dataset) [][]byte {
 	if err != nil {
 		t.Fatalf("voiLUTTransform() error = %v", err)
 	}
-	return mapSamplesTo8bit(pd, transform, false)
+	frames, err := mapSamplesTo8bit(pd, transform, false)
+	if err != nil {
+		t.Fatalf("mapSamplesTo8bit() error = %v", err)
+	}
+	return frames
 }
 
 func TestApplyVOILUTRejectsShortData(t *testing.T) {

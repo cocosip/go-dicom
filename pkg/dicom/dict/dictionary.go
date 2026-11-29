@@ -5,9 +5,23 @@ package dict
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 )
+
+// dictionaryView is an immutable publication of a dictionary's lookup maps.
+//
+// Readers load the current view atomically, so element lookups need no lock.
+// Writers clone a published view's maps before mutating them and invalidate
+// the view, so a reader that already loaded the old view keeps observing
+// immutable data.
+type dictionaryView struct {
+	entries             map[uint32]*Entry
+	keywords            map[string]*tag.Tag
+	masked              []*Entry
+	privateDictionaries map[string]*Dictionary
+}
 
 // Dictionary manages DICOM dictionary entries.
 //
@@ -32,7 +46,12 @@ type Dictionary struct {
 	// privateDictionaries keeps entries isolated by private creator.
 	privateDictionaries map[string]*Dictionary
 
-	mu sync.RWMutex
+	// mu serializes mutations and snapshot publication.
+	mu sync.Mutex
+
+	// view publishes the lookup maps for lock-free reads. It is nil while the
+	// working maps are only mutated (construction and pending writes).
+	view atomic.Pointer[dictionaryView]
 }
 
 // New creates a new empty DICOM dictionary.
@@ -58,6 +77,57 @@ func NewPrivate(creator *tag.PrivateCreator) *Dictionary {
 	}
 }
 
+// snapshot returns the current immutable view, publishing the working maps on
+// first use. Once published, lookups read the view without taking d.mu.
+func (d *Dictionary) snapshot() *dictionaryView {
+	if view := d.view.Load(); view != nil {
+		return view
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if view := d.view.Load(); view != nil {
+		return view
+	}
+	view := &dictionaryView{
+		entries:             d.entries,
+		keywords:            d.keywords,
+		masked:              d.masked,
+		privateDictionaries: d.privateDictionaries,
+	}
+	d.view.Store(view)
+	return view
+}
+
+// prepareWriteLocked detaches the working maps from a published view so
+// lock-free readers keep observing immutable snapshots. The caller holds d.mu.
+func (d *Dictionary) prepareWriteLocked() {
+	view := d.view.Load()
+	if view == nil {
+		return
+	}
+
+	entries := make(map[uint32]*Entry, len(view.entries)+1)
+	for key, entry := range view.entries {
+		entries[key] = entry
+	}
+	keywords := make(map[string]*tag.Tag, len(view.keywords)+1)
+	for keyword, mapped := range view.keywords {
+		keywords[keyword] = mapped
+	}
+	masked := append([]*Entry(nil), view.masked...)
+	privateDictionaries := make(map[string]*Dictionary, len(view.privateDictionaries)+1)
+	for creator, privateDictionary := range view.privateDictionaries {
+		privateDictionaries[creator] = privateDictionary
+	}
+
+	d.entries = entries
+	d.keywords = keywords
+	d.masked = masked
+	d.privateDictionaries = privateDictionaries
+	d.view.Store(nil)
+}
+
 // Add adds a dictionary entry.
 func (d *Dictionary) Add(entry *Entry) {
 	if d.privateCreator == nil {
@@ -69,6 +139,7 @@ func (d *Dictionary) Add(entry *Entry) {
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.prepareWriteLocked()
 
 	if d.privateCreator != nil {
 		entry = cloneEntryWithPrivateCreator(entry, d.privateCreator)
@@ -151,15 +222,14 @@ func (d *Dictionary) Lookup(t *tag.Tag) *Entry {
 	if t.IsPrivate() && t.Element() < 0x1000 {
 		return nil
 	}
+	view := d.snapshot()
 	if creator := t.PrivateCreator(); creator != nil {
 		if d.privateCreator != nil {
 			if creator.Creator() != d.privateCreator.Creator() {
 				return nil
 			}
 		} else {
-			d.mu.RLock()
-			privateDictionary := d.privateDictionaries[creator.Creator()]
-			d.mu.RUnlock()
+			privateDictionary := view.privateDictionaries[creator.Creator()]
 			if privateDictionary == nil {
 				return nil
 			}
@@ -167,16 +237,13 @@ func (d *Dictionary) Lookup(t *tag.Tag) *Entry {
 		}
 	}
 
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-
 	// Try exact match first
-	if entry, ok := d.entries[d.entryKey(t)]; ok {
+	if entry, ok := view.entries[d.entryKey(t)]; ok {
 		return entry
 	}
 
 	// Try masked entries
-	for _, entry := range d.masked {
+	for _, entry := range view.masked {
 		if entry.Matches(t) {
 			return entry
 		}
@@ -189,18 +256,16 @@ func (d *Dictionary) Lookup(t *tag.Tag) *Entry {
 //
 // Returns nil if the keyword is not found.
 func (d *Dictionary) LookupKeyword(keyword string) *tag.Tag {
-	d.mu.RLock()
-	if t, ok := d.keywords[keyword]; ok {
-		d.mu.RUnlock()
+	view := d.snapshot()
+	if t, ok := view.keywords[keyword]; ok {
 		return t
 	}
-	// Search the private dictionaries while holding the read lock: child
-	// dictionaries never lock their parent, so the lock order stays parent to
-	// child. Ambiguous keywords resolve to the lexicographically smallest
-	// private creator, which is the order the previous sorted copy produced.
+	// Search the private dictionaries through the published view. Ambiguous
+	// keywords resolve to the lexicographically smallest private creator, which
+	// is the order the previous sorted copy produced.
 	var found *tag.Tag
 	var foundCreator string
-	for creator, privateDictionary := range d.privateDictionaries {
+	for creator, privateDictionary := range view.privateDictionaries {
 		t := privateDictionary.LookupKeyword(keyword)
 		if t == nil {
 			continue
@@ -209,7 +274,6 @@ func (d *Dictionary) LookupKeyword(keyword string) *tag.Tag {
 			found, foundCreator = t, creator
 		}
 	}
-	d.mu.RUnlock()
 	return found
 }
 
@@ -220,14 +284,13 @@ func (d *Dictionary) PrivateCreator() *tag.PrivateCreator {
 
 // Entries returns all entries in the dictionary.
 func (d *Dictionary) Entries() []*Entry {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
+	view := d.snapshot()
 
-	result := make([]*Entry, 0, len(d.entries)+len(d.masked))
-	for _, entry := range d.entries {
+	result := make([]*Entry, 0, len(view.entries)+len(view.masked))
+	for _, entry := range view.entries {
 		result = append(result, entry)
 	}
-	result = append(result, d.masked...)
+	result = append(result, view.masked...)
 	return result
 }
 
@@ -239,19 +302,10 @@ func (d *Dictionary) Entries() []*Entry {
 //
 // The method is thread-safe and handles concurrent access.
 func (d *Dictionary) GetPrivateCreator(creator string) *tag.PrivateCreator {
-	// Try to read from cache first (read lock)
-	d.mu.RLock()
-	if pc, ok := d.creators[creator]; ok {
-		d.mu.RUnlock()
-		return pc
-	}
-	d.mu.RUnlock()
-
-	// Not found, acquire write lock to add
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// Double-check after acquiring write lock (another goroutine might have added it)
+	// The cache is created under the same lock, so this is the only check.
 	if pc, ok := d.creators[creator]; ok {
 		return pc
 	}
@@ -265,17 +319,17 @@ func (d *Dictionary) GetPrivateCreator(creator string) *tag.PrivateCreator {
 // GetPrivateDictionary returns or creates the dictionary for a private creator.
 // Repeated calls with the same creator return the same dictionary.
 func (d *Dictionary) GetPrivateDictionary(creator string) *Dictionary {
-	privateCreator := d.GetPrivateCreator(creator)
-
-	d.mu.RLock()
-	if privateDictionary, ok := d.privateDictionaries[creator]; ok {
-		d.mu.RUnlock()
-		return privateDictionary
+	if view := d.view.Load(); view != nil {
+		if privateDictionary, ok := view.privateDictionaries[creator]; ok {
+			return privateDictionary
+		}
 	}
-	d.mu.RUnlock()
+
+	privateCreator := d.GetPrivateCreator(creator)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.prepareWriteLocked()
 	if privateDictionary, ok := d.privateDictionaries[creator]; ok {
 		return privateDictionary
 	}

@@ -168,9 +168,10 @@ type Config struct {
 	// Default: 30 seconds
 	RequestTimeout time.Duration
 
-	// TransportReadTimeout limits a single PDU read. A zero value permits an
-	// established association to remain idle until it is released or closed.
-	// Default: 0 (disabled)
+	// TransportReadTimeout limits a single PDU read. It is refreshed by every
+	// received PDU, so an association stays open while it is active but an idle
+	// or fragment-dribbling peer cannot hold it forever.
+	// Default: service.DefaultReadTimeout (5 minutes). Zero disables it.
 	TransportReadTimeout time.Duration
 
 	// TransportWriteTimeout limits a single PDU write.
@@ -287,6 +288,8 @@ func WithRequestTimeout(timeout time.Duration) Option {
 
 // WithTransportReadTimeout sets the timeout for each transport PDU read.
 // It does not affect association negotiation or an individual DIMSE request.
+// Set it to zero to let an established association remain idle until it is
+// released or closed.
 func WithTransportReadTimeout(timeout time.Duration) Option {
 	return func(o *Config) {
 		o.TransportReadTimeout = timeout
@@ -343,7 +346,7 @@ func defaultServerConfig() *Config {
 		AcceptTimeout:             0, // No timeout
 		AssociationTimeout:        10 * time.Second,
 		RequestTimeout:            30 * time.Second,
-		TransportReadTimeout:      0,
+		TransportReadTimeout:      service.DefaultReadTimeout,
 		TransportWriteTimeout:     30 * time.Second,
 		ImplementationClassUID:    association.DefaultImplementationClassUID,
 		ImplementationVersionName: association.DefaultImplementationVersionName,

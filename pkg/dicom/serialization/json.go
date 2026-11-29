@@ -695,24 +695,35 @@ func littleEndianBinary(elem element.Element, data []byte) []byte {
 
 // writeOther writes binary data (OB, OW, etc.) as InlineBinary (Base64) or BulkDataURI
 func (w *jsonWriter) writeOther(elem element.Element) error {
-	buf := elem.Buffer()
+	// Encapsulated Pixel Data has no single value buffer: its Value Field is the
+	// PS3.5 A.4 Item stream (Basic Offset Table item followed by fragment
+	// items), which PS3.18 F.2.7 defines as the InlineBinary value.
+	if sequence, ok := fragmentSequenceOf(elem); ok {
+		data, err := encapsulatedInlineBinary(sequence)
+		if err != nil {
+			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
+		}
+		return w.writeInlineBinary(data)
+	}
 
 	// BulkDataURI buffers are intercepted by writeValueByVR before this point,
 	// so anything reaching here is written as InlineBinary (Base64).
-	data, err := readBufferData(buf)
+	data, err := readBufferData(elem.Buffer())
 	if err != nil {
 		return fmt.Errorf("write %s value: %w", elem.Tag(), err)
 	}
 	data = littleEndianBinary(elem, data)
+	return w.writeInlineBinary(data)
+}
+
+// writeInlineBinary writes base64-encoded bytes as the InlineBinary member.
+func (w *jsonWriter) writeInlineBinary(data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-
 	w.buf.WriteString(`,"InlineBinary":"`)
-	encoded := base64.StdEncoding.EncodeToString(data)
-	w.buf.WriteString(encoded)
+	w.buf.WriteString(base64.StdEncoding.EncodeToString(data))
 	w.buf.WriteString(`"`)
-
 	return nil
 }
 

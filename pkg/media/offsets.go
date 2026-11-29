@@ -162,7 +162,47 @@ func repairRecordTreeByPhysicalHierarchy(
 	return validatedRoots, repairDiagnostics(references, repaired), nil
 }
 
+// recordLevel returns the depth of a directory record type in the hierarchy.
+func recordLevel(recordType RecordType) (int, bool) {
+	switch recordType {
+	case RecordPatient:
+		return 0, true
+	case RecordStudy:
+		return 1, true
+	case RecordSeries:
+		return 2, true
+	case RecordImage, RecordSRDocument, RecordPresentation, RecordKeyObjectDoc:
+		return 3, true
+	default:
+		return 0, false
+	}
+}
+
+// validatePhysicalRecordOrder rejects a physical sequence that is not grouped
+// into contiguous hierarchy levels. Physical order is free in a legal DICOMDIR,
+// so guessing links from record types is only safe when every level forms one
+// contiguous block: parents before children and siblings adjacent. A level that
+// drops back after a deeper record means "which parent/sibling" became a guess.
+func validatePhysicalRecordOrder(records []*Record) error {
+	previousLevel := 0
+	for index, record := range records {
+		level, known := recordLevel(record.recordType)
+		if !known {
+			return fmt.Errorf("record type %q has no unique supported hierarchy", record.recordType)
+		}
+		if index > 0 && level < previousLevel {
+			return fmt.Errorf("%s record at offset %d is not physically contiguous with its parents and siblings",
+				record.recordType, record.offset)
+		}
+		previousLevel = level
+	}
+	return nil
+}
+
 func inferPhysicalHierarchy(records []*Record) ([]*Record, error) {
+	if err := validatePhysicalRecordOrder(records); err != nil {
+		return nil, err
+	}
 	for _, record := range records {
 		record.children = nil
 	}
@@ -372,6 +412,13 @@ func requiredOffset(ds *dataset.Dataset, offsetTag *tag.Tag) (uint32, error) {
 
 // recoverOffsetDelta returns stored-actual when exactly one fixed delta maps
 // every non-zero stored reference to a physical item offset.
+//
+// The first stored reference fixes one candidate delta per physical offset, so
+// there are at most len(actualOffsets) candidates. Directories with many
+// same-sized records have near-uniform offsets, so a wrong delta keeps the
+// lower references inside the offset set and only overflows at the largest
+// (or underflows at the smallest) one: probing the extreme references first
+// rejects such candidates in constant time instead of a near-full scan.
 func recoverOffsetDelta(references, actualOffsets []uint32) (int64, error) {
 	filtered := make([]uint32, 0, len(references))
 	for _, reference := range references {
@@ -386,18 +433,23 @@ func recoverOffsetDelta(references, actualOffsets []uint32) (int64, error) {
 	for _, offset := range actualOffsets {
 		actual[int64(offset)] = struct{}{}
 	}
+	maxReference, minReference := filtered[0], filtered[0]
+	for _, reference := range filtered[1:] {
+		if reference > maxReference {
+			maxReference = reference
+		}
+		if reference < minReference {
+			minReference = reference
+		}
+	}
 
 	candidates := make(map[int64]struct{})
 	for _, offset := range actualOffsets {
 		delta := int64(filtered[0]) - int64(offset)
-		matches := true
-		for _, reference := range filtered[1:] {
-			if _, ok := actual[int64(reference)-delta]; !ok {
-				matches = false
-				break
-			}
+		if !shiftedReferenceExists(maxReference, delta, actual) || !shiftedReferenceExists(minReference, delta, actual) {
+			continue
 		}
-		if matches {
+		if shiftedReferencesExist(filtered[1:], delta, actual) {
 			candidates[delta] = struct{}{}
 		}
 	}
@@ -413,4 +465,22 @@ func recoverOffsetDelta(references, actualOffsets []uint32) (int64, error) {
 		return candidate, nil
 	}
 	panic("unreachable")
+}
+
+// shiftedReferenceExists reports whether reference shifted back by delta
+// identifies a physical item offset.
+func shiftedReferenceExists(reference uint32, delta int64, actual map[int64]struct{}) bool {
+	_, ok := actual[int64(reference)-delta]
+	return ok
+}
+
+// shiftedReferencesExist reports whether every reference shifted back by delta
+// identifies a physical item offset. It stops at the first missing offset.
+func shiftedReferencesExist(references []uint32, delta int64, actual map[int64]struct{}) bool {
+	for _, reference := range references {
+		if !shiftedReferenceExists(reference, delta, actual) {
+			return false
+		}
+	}
+	return true
 }

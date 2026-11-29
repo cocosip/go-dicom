@@ -26,17 +26,32 @@ type PDV struct {
 	IsCommand             bool   // true if this is a command PDV, false if dataset
 	IsLastFragment        bool   // true if this is the last fragment
 	Data                  []byte // PDV data
+
+	// padOdd marks Data as an odd-length payload that must be followed by one
+	// zero byte to keep the PDV an even number of bytes on the wire (PS3.8
+	// E.1). The encoder writes that byte into the output buffer instead of
+	// copying the caller's payload just to append it.
+	padOdd bool
+}
+
+// payloadSize returns the number of PDV data bytes on the wire, including the
+// optional trailing pad byte.
+func (p *PDV) payloadSize() int {
+	if p.padOdd {
+		return len(p.Data) + 1
+	}
+	return len(p.Data)
 }
 
 // encodedSize returns the number of bytes the PDV occupies on the wire.
-func (p *PDV) encodedSize() int { return 6 + len(p.Data) }
+func (p *PDV) encodedSize() int { return 6 + p.payloadSize() }
 
 // encodeInto writes the PDV into dst and returns the number of bytes written.
 // dst must be at least encodedSize() bytes long.
 func (p *PDV) encodeInto(dst []byte) int {
 	// PDV length covers context ID + control header + data. The fragment size is
 	// bounded by the negotiated maximum PDU length, so it always fits in uint32.
-	total := 1 + 1 + len(p.Data)
+	total := 1 + 1 + p.payloadSize()
 	binary.BigEndian.PutUint32(dst[0:4], uint32(total)) // #nosec G115 -- bounded by the negotiated PDU length
 
 	dst[4] = p.PresentationContextID
@@ -51,6 +66,9 @@ func (p *PDV) encodeInto(dst []byte) int {
 	dst[5] = header
 
 	copy(dst[6:], p.Data)
+	if p.padOdd {
+		dst[6+len(p.Data)] = 0
+	}
 	return 4 + total
 }
 
@@ -178,12 +196,14 @@ func FragmentData(data []byte, contextID byte, isCommand bool, maxPDULength uint
 		return nil
 	}
 
-	// PS3.8 E.1: every fragment shall consist of an even number of bytes. Pad an
-	// odd-length value with a trailing zero (the DICOM padding convention) so the
-	// final fragment is valid too. Copy first: appending to a caller slice with
-	// spare capacity would mutate its backing array.
-	if len(data)%2 != 0 {
-		data = append(append([]byte(nil), data...), 0)
+	// PS3.8 E.1: every fragment shall consist of an even number of bytes. The
+	// final fragment of an odd-length payload carries one trailing zero. The
+	// payload is not copied to add it: the PDV records the requirement and the
+	// encoder writes the pad byte into the output buffer.
+	total := len(data)
+	padOdd := total%2 != 0
+	if padOdd {
+		total++
 	}
 
 	// Calculate max PDV data size
@@ -206,6 +226,7 @@ func FragmentData(data []byte, contextID byte, isCommand bool, maxPDULength uint
 					IsCommand:             isCommand,
 					IsLastFragment:        true,
 					Data:                  data,
+					padOdd:                padOdd,
 				},
 			}
 		}
@@ -214,25 +235,29 @@ func FragmentData(data []byte, contextID byte, isCommand bool, maxPDULength uint
 	}
 
 	var pdvs []*PDV
-	offset := 0
-
-	for offset < len(data) {
-		// Calculate chunk size
-		chunkSize := maxPDVDataSize
-		if offset+chunkSize > len(data) {
-			chunkSize = len(data) - offset
+	for offset := 0; offset < total; {
+		end := offset + maxPDVDataSize
+		if end > total {
+			end = total
 		}
+		// The pad byte is not part of Data but counts toward the fragment size.
+		dataEnd := end
+		if dataEnd > len(data) {
+			dataEnd = len(data)
+		}
+		isLast := end == total
 
 		// Create PDV
 		pdv := &PDV{
 			PresentationContextID: contextID,
 			IsCommand:             isCommand,
-			IsLastFragment:        offset+chunkSize >= len(data),
-			Data:                  data[offset : offset+chunkSize],
+			IsLastFragment:        isLast,
+			Data:                  data[offset:dataEnd],
+			padOdd:                isLast && padOdd,
 		}
 
 		pdvs = append(pdvs, pdv)
-		offset += chunkSize
+		offset = end
 	}
 
 	return pdvs

@@ -5,6 +5,7 @@ package uid_test
 
 import (
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -48,7 +49,16 @@ func TestIsValid(t *testing.T) {
 		{"invalid characters", "1.2.ABC.3", false},
 		{"invalid leading zero", "1.02.3", false},
 		{"valid zero only", "1.0.3", true},
+		{"valid zero components", "0.0", true},
+		{"invalid zero component with leading zero", "1.00.3", false},
 		{"invalid spaces", "1.2. 3", false},
+		{"invalid negative", "-1.2", false},
+		{"invalid plus", "+1.2", false},
+		{"invalid unicode digit", "1.٢", false},
+		{"valid 64 characters", "12" + strings.Repeat(".1", 31), true},
+		{"invalid 65 characters", "123" + strings.Repeat(".1", 31), false},
+		{"valid trailing padding", "1.2.3 \x00", true},
+		{"invalid padding only", "   ", false},
 	}
 
 	for _, tt := range tests {

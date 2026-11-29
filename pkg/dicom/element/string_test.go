@@ -4,7 +4,9 @@
 package element_test
 
 import (
+	"bytes"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/charset"
@@ -452,5 +454,119 @@ func TestValidateValueIgnoresGlobalSwitchForStringWrappers(t *testing.T) {
 				t.Fatal("ValidateValue() should reject the invalid value regardless of the global switch")
 			}
 		})
+	}
+}
+
+// TestStringGetStringFallsBackToLosslessLatin1 verifies that a decode failure
+// does not turn the value into an empty string, while GetStringWithError keeps
+// reporting the failure.
+func TestStringGetStringFallsBackToLosslessLatin1(t *testing.T) {
+	// ISO 2022 IR 159 is recognized but has no codec, so the decoder fails.
+	enc := charset.GetEncoding("ISO 2022 IR 159")
+	elem := element.NewStringFromBuffer(tag.StudyDescription, vr.LO, buffer.NewMemory([]byte{'C', 'a', 'f', 0xe9}), enc)
+
+	if _, err := elem.GetStringWithError(); err == nil {
+		t.Fatal("GetStringWithError() error = nil, want a decode failure")
+	}
+	if got, want := elem.GetString(), "Café"; got != want {
+		t.Fatalf("GetString() = %q, want the lossless ISO-8859-1 fallback %q", got, want)
+	}
+}
+
+// TestStringGetValueUsesCachedDecode verifies that repeated accessors do not
+// decode the value again.
+func TestStringGetValueUsesCachedDecode(t *testing.T) {
+	elem := element.NewString(tag.ImageType, vr.CS, []string{testImageTypeOriginal, testImageTypePrimary, testImageTypeAXIAL})
+	if got := elem.GetValue(1); got != testImageTypePrimary {
+		t.Fatalf("GetValue(1) = %q, want %s", got, testImageTypePrimary)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() { _ = elem.GetValue(1) })
+	t.Logf("GetValue(1) allocations per call: %.2f", allocs)
+	if allocs > 0 {
+		t.Fatalf("GetValue(1) allocates %.2f per call after warm-up, want 0", allocs)
+	}
+}
+
+func TestStringConcurrentAccessorsAreRaceFree(_ *testing.T) {
+	elem := element.NewString(tag.PatientName, vr.PN, []string{"Doe^John", "Smith^Jane"})
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				_ = elem.GetString()
+				_ = elem.GetValue(1)
+				_ = elem.GetValues()
+				_ = elem.Count()
+				_, _ = elem.GetStringWithError()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// TestStringDecodesPersonNameDelimiterWithoutReset verifies PS3.5 6.1.2.5.3:
+// the default repertoire is active at a person name delimiter even when the
+// encoder omitted the redundant ESC ( B, so the components must not merge.
+func TestStringDecodesPersonNameDelimiterWithoutReset(t *testing.T) {
+	encodings := charset.GetEncodings([]string{"ISO 2022 IR 87"})
+	const personName = "Yamada^Tarou=山田^太郎"
+	encoded, err := charset.EncodeValueSet(personName, "PN", encodings)
+	if err != nil {
+		t.Fatalf("EncodeValueSet() error = %v", err)
+	}
+	withoutReset := bytes.Replace(encoded, []byte{0x1b, '(', 'B', '^'}, []byte{'^'}, 1)
+	if bytes.Equal(withoutReset, encoded) {
+		t.Fatalf("test fixture has no reset before ^: %x", encoded)
+	}
+
+	elem := element.NewStringFromBufferWithEncodings(tag.PatientName, vr.PN, buffer.NewMemory(withoutReset), encodings)
+	if got := elem.GetString(); got != personName {
+		t.Fatalf("GetString() = %q, want %q", got, personName)
+	}
+	values := elem.GetValues()
+	if len(values) != 1 || values[0] != personName {
+		t.Fatalf("GetValues() = %q, want one value %q", values, personName)
+	}
+}
+
+// stringElementSink keeps constructed elements alive so the allocation test
+// measures heap allocations instead of stack-allocated, dead values.
+var stringElementSink *element.String
+
+// TestNewStringFromBufferAllocations verifies that the encodings slice is not
+// copied for every text element.
+func TestNewStringFromBufferAllocations(t *testing.T) {
+	buf := buffer.NewMemory([]byte(testPatientName))
+	enc := charset.Default
+
+	allocs := testing.AllocsPerRun(100, func() {
+		stringElementSink = element.NewStringFromBuffer(tag.PatientName, vr.PN, buf, enc)
+	})
+	t.Logf("NewStringFromBuffer allocations per element: %.0f", allocs)
+	if stringElementSink == nil {
+		t.Fatal("NewStringFromBuffer() returned nil")
+	}
+	if allocs > 2 {
+		t.Fatalf("NewStringFromBuffer() allocates %.0f per element, want 2 (element + buffer)", allocs)
+	}
+}
+
+// TestStringEncodingsReturnsCopy verifies that callers cannot mutate the
+// stored encodings slice, which may be shared with the constructor caller.
+func TestStringEncodingsReturnsCopy(t *testing.T) {
+	encodings := charset.GetEncodings([]string{testCharsetISOIR100})
+	elem := element.NewStringFromBufferWithEncodings(tag.PatientName, vr.PN, buffer.NewMemory([]byte(testPatientName)), encodings)
+
+	got := elem.Encodings()
+	if len(got) != 1 || got[0] != encodings[0] {
+		t.Fatalf("Encodings() = %v, want %v", got, encodings)
+	}
+	got[0] = nil
+	if elem.Encodings()[0] != encodings[0] {
+		t.Fatal("Encodings() exposed the stored encoding slice")
 	}
 }

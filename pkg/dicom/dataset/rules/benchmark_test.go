@@ -16,7 +16,7 @@ func BenchmarkMatchRuleSet(b *testing.B) {
 	ds := dataset.New()
 	_ = ds.Add(element.NewString(tag.PatientID, vr.LO, []string{testRulePatientID}))
 	exists, _ := Exists(tag.PatientID)
-	wildcard, _ := Wildcard(tag.PatientID, "case-*")
+	wildcard, _ := Wildcard(tag.PatientID, "CASE-*")
 	contains, _ := Contains(tag.PatientID, "-12")
 	rule, _ := All(exists, wildcard, contains)
 	b.ResetTimer()

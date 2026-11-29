@@ -40,10 +40,16 @@ func NewSequence(t *tag.Tag) *Sequence {
 }
 
 // NewSequenceWithItems creates a sequence initialized with the given items.
+// The items are copied, so the caller keeps ownership of its slice.
 func NewSequenceWithItems(t *tag.Tag, items []*Dataset) *Sequence {
+	if len(items) == 0 {
+		return NewSequence(t)
+	}
+	copied := make([]*Dataset, len(items))
+	copy(copied, items)
 	return &Sequence{
 		tag:   t,
-		items: items,
+		items: copied,
 	}
 }
 
@@ -106,9 +112,17 @@ func (s *Sequence) GetItem(index int) *Dataset {
 	return s.items[index]
 }
 
-// GetItems returns all items in the sequence.
+// GetItems returns a snapshot of the sequence items in order.
+//
+// The returned slice is a copy: mutating it does not change the Sequence. Use
+// AddItem/RemoveItem/Clear to modify the items.
 func (s *Sequence) GetItems() []*Dataset {
-	return s.items
+	if len(s.items) == 0 {
+		return nil
+	}
+	items := make([]*Dataset, len(s.items))
+	copy(items, s.items)
+	return items
 }
 
 // RemoveItem removes the item at the specified index.

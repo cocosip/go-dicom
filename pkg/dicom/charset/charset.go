@@ -116,6 +116,8 @@ func validGB2312Bytes(data []byte) error {
 const iso2022ASCII = "ascii"
 const iso2022IR13 = "ir13"
 const iso2022Japanese = "japanese"
+const iso2022GB = "gb"
+const iso2022Korean = "korean"
 
 // knownCharsets maps DICOM Specific Character Set values to Go encodings.
 var knownCharsets = map[string]*Info{
@@ -233,17 +235,26 @@ func GetCharsetName(enc encoding.Encoding) (string, error) {
 // that contain bytes above 0x7F are decoded leniently as ISO-8859-1 with a
 // warning instead of failing. Use DecodeStringStrict to reject such bytes.
 func DecodeString(data []byte, encodings []encoding.Encoding) (string, error) {
-	return decodeString(data, encodings, false)
+	return decodeStringForVR(data, encodings, "", false)
 }
 
 // DecodeStringStrict is like DecodeString but enforces the 7-bit DICOM default
 // repertoire: bytes above 0x7F with no declared Specific Character Set are
 // reported as an error instead of being decoded as ISO-8859-1.
 func DecodeStringStrict(data []byte, encodings []encoding.Encoding) (string, error) {
-	return decodeString(data, encodings, true)
+	return decodeStringForVR(data, encodings, "", true)
 }
 
-func decodeString(data []byte, encodings []encoding.Encoding, strict bool) (string, error) {
+// DecodeStringForVR is like DecodeString but applies the VR-dependent delimiter
+// rules of PS3.5 6.1.2.5.3. For PN the Value 1 character set is active at the
+// value separator and at the name component and component group delimiters
+// (5CH, 5EH, 3DH), so the ISO 2022 state is reset there even when the encoder
+// omitted the redundant ESC ( B. Other VRs keep the DecodeString behaviour.
+func DecodeStringForVR(data []byte, encodings []encoding.Encoding, vrCode string) (string, error) {
+	return decodeStringForVR(data, encodings, vrCode, false)
+}
+
+func decodeStringForVR(data []byte, encodings []encoding.Encoding, vrCode string, strict bool) (string, error) {
 	if len(data) == 0 {
 		return "", nil
 	}
@@ -253,7 +264,7 @@ func decodeString(data []byte, encodings []encoding.Encoding, strict bool) (stri
 	}
 
 	if bytes.Contains(data, []byte{0x1b}) {
-		return decodeDICOMISO2022(data, encodings)
+		return decodeDICOMISO2022(data, encodings, vrCode == vrCodePersonName, strict)
 	}
 
 	enc := encodings[0]
@@ -265,18 +276,10 @@ func decodeString(data []byte, encodings []encoding.Encoding, strict bool) (stri
 			if strict {
 				return "", fmt.Errorf("DICOM default character set only permits 7-bit ASCII")
 			}
-			logging.Emit(context.Background(), logging.Record{
-				Level:     slog.LevelWarn,
-				Component: "dicom.charset",
-				Event:     "default_charset_extended_bytes",
-				Message:   "DICOM default character set contains bytes above 0x7F; decoding leniently as ISO-8859-1",
-				Attrs:     []slog.Attr{slog.Int("byte_count", len(data))},
-			})
-			decoded, err := charmap.ISO8859_1.NewDecoder().Bytes(data)
-			if err != nil {
-				return "", fmt.Errorf("failed to decode string as ISO-8859-1: %w", err)
-			}
-			return string(decoded), nil
+			warnLenientDecode("default_charset_extended_bytes",
+				"DICOM default character set contains bytes above 0x7F; decoding leniently as ISO-8859-1",
+				len(data))
+			return decodeISO8859_1(data), nil
 		}
 		return string(data), nil
 	}
@@ -284,19 +287,47 @@ func decodeString(data []byte, encodings []encoding.Encoding, strict bool) (stri
 		// PS3.3 C.12.1.1.1 defines ISO_IR 13 as the single-byte JIS X 0201 code
 		// table; the Shift_JIS multi-byte bytes accepted here are not part of
 		// it. Decode them leniently, but report the deviation.
-		logging.Emit(context.Background(), logging.Record{
-			Level:     slog.LevelWarn,
-			Component: "dicom.charset",
-			Event:     "ir13_multibyte_bytes",
-			Message:   "ISO_IR 13 value contains bytes outside JIS X 0201; decoding leniently as Shift_JIS",
-			Attrs:     []slog.Attr{slog.Int("byte_count", len(data))},
-		})
+		warnLenientDecode("ir13_multibyte_bytes",
+			"ISO_IR 13 value contains bytes outside JIS X 0201; decoding leniently as Shift_JIS",
+			len(data))
 	}
 	decoded, err := enc.NewDecoder().Bytes(data)
 	if err != nil {
 		return "", fmt.Errorf("failed to decode string: %w", err)
 	}
 	return string(decoded), nil
+}
+
+// warnLenientDecode reports a charset deviation that DecodeString accepts
+// instead of failing, so DecodeStringStrict stays the only rejecting entry
+// point. The level is checked before the record is built: this sits on the
+// per-value parse path, and building the record costs an allocation even when
+// logging is off, which is the default.
+func warnLenientDecode(event, message string, byteCount int) {
+	ctx := context.Background()
+	if !logging.Enabled(ctx, slog.LevelWarn) {
+		return
+	}
+	logging.Emit(ctx, logging.Record{
+		Level:     slog.LevelWarn,
+		Component: logComponent,
+		Event:     event,
+		Message:   message,
+		Attrs:     []slog.Attr{slog.Int("byte_count", byteCount)},
+	})
+}
+
+// logComponent labels every record this package emits.
+const logComponent = "dicom.charset"
+
+// decodeISO8859_1 views bytes as ISO-8859-1. The code table assigns a
+// character to every byte position, so this fallback never loses data.
+func decodeISO8859_1(data []byte) string {
+	decoded, err := charmap.ISO8859_1.NewDecoder().Bytes(data)
+	if err != nil {
+		return string(data)
+	}
+	return string(decoded)
 }
 
 // initialISO2022State returns the ISO 2022 state that is active at the start of
@@ -328,7 +359,7 @@ func initialISO2022State(encodings []encoding.Encoding) string {
 	return iso2022ASCII
 }
 
-func decodeDICOMISO2022(data []byte, encodings []encoding.Encoding) (string, error) {
+func decodeDICOMISO2022(data []byte, encodings []encoding.Encoding, personName, strict bool) (string, error) {
 	initial := initialISO2022State(encodings)
 	current := initial
 	var designation []byte
@@ -347,20 +378,36 @@ func decodeDICOMISO2022(data []byte, encodings []encoding.Encoding) (string, err
 		switch current {
 		case iso2022ASCII:
 			if !isASCII(segment) {
-				return fmt.Errorf("DICOM default character set only permits 7-bit ASCII")
+				if strict {
+					return fmt.Errorf("DICOM default character set only permits 7-bit ASCII")
+				}
+				warnLenientDecode("default_charset_extended_bytes",
+					"DICOM default character set contains bytes above 0x7F; decoding leniently as ISO-8859-1",
+					len(segment))
+				result.WriteString(decodeISO8859_1(segment))
+				segment = segment[:0]
+				return nil
 			}
 			enc = Default
 			input = segment
 		case "shiftjis", iso2022IR13:
 			enc = japanese.ShiftJIS
-			if current == "ir13" && !validIR13Bytes(segment) {
-				return fmt.Errorf("ISO_IR 13 contains bytes outside JIS X 0201")
+			if current == iso2022IR13 && !validIR13Bytes(segment) {
+				if strict {
+					return fmt.Errorf("ISO_IR 13 contains bytes outside JIS X 0201")
+				}
+				// PS3.3 C.12.1.1.1 defines ISO_IR 13 as a single-byte table;
+				// decode the Shift_JIS bytes leniently as the non-escape path
+				// does, and report the deviation.
+				warnLenientDecode("ir13_multibyte_bytes",
+					"ISO_IR 13 value contains bytes outside JIS X 0201; decoding leniently as Shift_JIS",
+					len(segment))
 			}
 			input = segment
-		case "gb":
+		case iso2022GB:
 			enc = simplifiedchinese.GB18030
 			input = segment
-		case "korean":
+		case iso2022Korean:
 			enc = korean.EUCKR
 			input = segment
 		case iso2022Japanese:
@@ -392,11 +439,13 @@ func decodeDICOMISO2022(data []byte, encodings []encoding.Encoding) (string, err
 	}
 
 	for index := 0; index < len(data); {
-		if data[index] == '\\' && current == iso2022ASCII {
+		value := data[index]
+		if isISO2022TextDelimiter(value, personName) &&
+			iso2022DelimiterEndsSegment(personName, current, len(segment)) {
 			if err := flush(); err != nil {
 				return "", err
 			}
-			result.WriteByte(data[index])
+			result.WriteByte(value)
 			// The next value starts with Value 1 of Specific Character Set
 			// active again (PS3.5 6.1.2.5.3).
 			reset()
@@ -437,6 +486,48 @@ func decodeDICOMISO2022(data []byte, encodings []encoding.Encoding) (string, err
 		return "", err
 	}
 	return result.String(), nil
+}
+
+// isISO2022TextDelimiter reports whether value separates segments that start in
+// the Value 1 character set: the value separator (5CH) always, and for PN also
+// the name component (5EH) and component group (3DH) delimiters.
+func isISO2022TextDelimiter(value byte, personName bool) bool {
+	switch value {
+	case '\\':
+		return true
+	case '^', '=':
+		return personName
+	default:
+		return false
+	}
+}
+
+// iso2022DelimiterEndsSegment decides whether a delimiter byte really ends the
+// segment. Outside a two-byte character set it always does. In a two-byte set
+// an odd segment length means the byte is the trail half of a character (e.g.
+// 05H is the trail byte of the JIS X 0208 encoding of "ソ"), so it is data even
+// in a person name: a conforming encoder closes the set with ESC ( B before a
+// delimiter.
+func iso2022DelimiterEndsSegment(personName bool, current string, segmentLen int) bool {
+	if current == iso2022ASCII {
+		return true
+	}
+	if !personName {
+		return false
+	}
+	if isTwoByteISO2022State(current) {
+		return segmentLen%2 == 0
+	}
+	return true
+}
+
+func isTwoByteISO2022State(state string) bool {
+	switch state {
+	case iso2022Japanese, iso2022GB, iso2022Korean:
+		return true
+	default:
+		return false
+	}
 }
 
 func iso2022EscapeDeclared(kind string, sequence []byte, encodings []encoding.Encoding) bool {
@@ -529,9 +620,9 @@ func parseISO2022Escape(data []byte) (kind string, sequence []byte, consumed int
 		if len(data) >= 4 && data[2] == ')' {
 			switch data[3] {
 			case 'A':
-				return "gb", append([]byte(nil), data[:4]...), 4, true
+				return iso2022GB, append([]byte(nil), data[:4]...), 4, true
 			case 'C':
-				return "korean", append([]byte(nil), data[:4]...), 4, true
+				return iso2022Korean, append([]byte(nil), data[:4]...), 4, true
 			}
 		}
 	}
