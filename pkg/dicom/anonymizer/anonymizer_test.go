@@ -92,6 +92,25 @@ func TestNewAnonymizerNilSharesCachedProfile(t *testing.T) {
 	}
 }
 
+// TestIsPrivateTagExcludesCommandGroups pins the shared definition of a private
+// element: groups 0001, 0003, 0005 and 0007 are odd but belong to the command
+// set, so treating them as private data elements would make the anonymizer drop
+// or hash them under a safe-private profile.
+func TestIsPrivateTagExcludesCommandGroups(t *testing.T) {
+	for _, privateTag := range []*tag.Tag{tag.New(0x0009, 0x0010), tag.New(0x000B, 0x0001), tag.New(0x7FE1, 0x0010)} {
+		if !isPrivateTag(privateTag) {
+			t.Fatalf("isPrivateTag(%s) = false, want true", privateTag)
+		}
+	}
+	for _, commandTag := range []*tag.Tag{
+		tag.New(0x0001, 0x0000), tag.New(0x0003, 0x0000), tag.New(0x0005, 0x0000), tag.New(0x0007, 0x0010),
+	} {
+		if isPrivateTag(commandTag) {
+			t.Fatalf("isPrivateTag(%s) = true, want false for a command set element", commandTag)
+		}
+	}
+}
+
 func TestNewSecurityProfile(t *testing.T) {
 	profile := NewSecurityProfile(BasicProfile)
 	if profile == nil {

@@ -748,9 +748,13 @@ func hasDateAttribute(ds *dataset.Dataset) bool {
 	return false
 }
 
-// isPrivateTag reports whether the tag belongs to an odd (private) group.
+// isPrivateTag reports whether the tag belongs to a private group.
+//
+// This delegates to tag.IsPrivate so the anonymizer agrees with the rest of the
+// library about the command groups (0001,0003,0005,0007), which are odd but not
+// private data elements.
 func isPrivateTag(t *tag.Tag) bool {
-	return t.Group()%2 == 1
+	return t.IsPrivate()
 }
 
 // isPrivateCreatorTag reports whether the tag is a Private Creator element
