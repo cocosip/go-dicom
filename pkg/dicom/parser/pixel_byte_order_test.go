@@ -185,6 +185,58 @@ func TestExplicitVRBigEndianPixelDataRoundTrip(t *testing.T) {
 	assertParsedSample(t, result)
 }
 
+// TestWriteExplicitVRBigEndian32BitPixelDataAsLittleEndian pins the byte-swap
+// unit for 32-bit native Pixel Data: a 32-bit sample occupies two OW words, so
+// converting its order per word would change the sample value. The transcoder
+// and the imaging reader swap whole samples, so the writer has to agree.
+func TestWriteExplicitVRBigEndian32BitPixelDataAsLittleEndian(t *testing.T) {
+	// Samples 0x00010203 and 0x11223344 in big-endian byte order.
+	pixelBytes := []byte{0x00, 0x01, 0x02, 0x03, 0x11, 0x22, 0x33, 0x44}
+
+	var raw bytes.Buffer
+	writeExplicitBigEndianElement(&raw, tag.Rows, "US", []byte{0, 2})
+	writeExplicitBigEndianElement(&raw, tag.Columns, "US", []byte{0, 1})
+	writeExplicitBigEndianElement(&raw, tag.BitsAllocated, "US", []byte{0, 32})
+	writeExplicitBigEndianElement(&raw, tag.BitsStored, "US", []byte{0, 32})
+	writeExplicitBigEndianElement(&raw, tag.HighBit, "US", []byte{0, 31})
+	writeExplicitBigEndianElement(&raw, tag.SamplesPerPixel, "US", []byte{0, 1})
+	writeExplicitBigEndianElement(&raw, tag.PixelRepresentation, "US", []byte{0, 0})
+	writeExplicitBigEndianElement(&raw, tag.PhotometricInterpretation, "CS", []byte(testPhotometricMonoChrome+" "))
+	writeExplicitBigEndianElement(&raw, tag.PixelData, "OW", pixelBytes)
+
+	result, err := Parse(bytes.NewReader(raw.Bytes()), WithAssumedTransferSyntax(transfer.ExplicitVRBigEndian))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if err := result.Dataset.Add(element.NewString(tag.SOPClassUID, vr.UI, []string{testCTImageStorageUID})); err != nil {
+		t.Fatal(err)
+	}
+	if err := result.Dataset.Add(element.NewString(tag.SOPInstanceUID, vr.UI, []string{testCycleSOPInstanceUID})); err != nil {
+		t.Fatal(err)
+	}
+
+	var encoded bytes.Buffer
+	if err := writer.Write(&encoded, result.Dataset, writer.WithTransferSyntax(transfer.ExplicitVRLittleEndian)); err != nil {
+		t.Fatalf("writer.Write() error = %v", err)
+	}
+	written, err := Parse(bytes.NewReader(encoded.Bytes()))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	want := []byte{0x03, 0x02, 0x01, 0x00, 0x44, 0x33, 0x22, 0x11}
+	if got := pixelDataBytes(written); !bytes.Equal(got, want) {
+		t.Fatalf("written PixelData = %x, want little-endian samples %x", got, want)
+	}
+}
+
+func pixelDataBytes(result *ParseResult) []byte {
+	elem, ok := result.Dataset.Get(tag.PixelData)
+	if !ok || elem.Buffer() == nil {
+		return nil
+	}
+	return elem.Buffer().Data()
+}
+
 func writeExplicitBigEndianElement(buf *bytes.Buffer, t *tag.Tag, vrCode string, value []byte) {
 	_ = binary.Write(buf, binary.BigEndian, t.Group())
 	_ = binary.Write(buf, binary.BigEndian, t.Element())

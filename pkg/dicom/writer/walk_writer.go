@@ -57,9 +57,10 @@ func (w *Writer) calculateWalkLengths(ds *dataset.Dataset) (*walkLengths, error)
 }
 
 func (c *walkLengthCalculator) visit(event dataset.WalkEvent) (dataset.WalkAction, error) {
-	path := dataset.FormatPath(event.Path)
-	switch event.Kind {
-	case dataset.WalkElement:
+	// The path is only needed to key sequence, item and fragment lengths.
+	// Formatting it for every element made WalkElement pay for a tag string join
+	// it never uses.
+	if event.Kind == dataset.WalkElement {
 		if c.writer.skipRootElement(c.root, event) {
 			return dataset.WalkContinue, nil
 		}
@@ -68,7 +69,10 @@ func (c *walkLengthCalculator) visit(event dataset.WalkEvent) (dataset.WalkActio
 			return dataset.WalkContinue, err
 		}
 		return dataset.WalkContinue, c.add(length)
+	}
 
+	path := dataset.FormatPath(event.Path)
+	switch event.Kind {
 	case dataset.WalkSequenceBegin:
 		if c.writer.skipRootElement(c.root, event) {
 			c.skipped[path] = event.Kind
@@ -275,7 +279,7 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 		if e.writer.skipRootElement(e.root, event) {
 			return dataset.WalkContinue, nil
 		}
-		return dataset.WalkContinue, e.writer.writeElement(event.Element)
+		return dataset.WalkContinue, e.writer.writeElementIn(event.Element, event.Dataset)
 
 	case dataset.WalkSequenceBegin:
 		if e.writer.skipRootElement(e.root, event) {

@@ -966,8 +966,18 @@ func (w *Writer) writeDataset(ds *dataset.Dataset) error {
 	return w.writeDatasetWithWalk(ds, lengths)
 }
 
-// writeElement writes a single DICOM element.
+// writeElement writes a single DICOM element that has no containing dataset.
 func (w *Writer) writeElement(elem element.Element) error {
+	return w.writeElementIn(elem, nil)
+}
+
+// writeElementIn writes a single DICOM element that belongs to container.
+//
+// The container is needed for native Pixel Data: a 32-bit sample spans two OW
+// words, so converting its byte order per word would corrupt the sample value.
+// Bits Allocated gives the real sample width, which is the unit the transcoder
+// and the imaging reader use as well.
+func (w *Writer) writeElementIn(elem element.Element, container *dataset.Dataset) error {
 	if elem == nil {
 		return fmt.Errorf("cannot write nil element")
 	}
@@ -985,7 +995,7 @@ func (w *Writer) writeElement(elem element.Element) error {
 	}
 	valueLength := buf.Size()
 	elemVR := elem.ValueRepresentation()
-	swapUnit := byteSwapUnit(elemVR)
+	swapUnit := w.byteSwapUnit(elem, container)
 	sourceByteOrder, sourceByteOrderKnown := element.NumericByteOrder(elem)
 	needsByteSwap := sourceByteOrderKnown && swapUnit > 1 && !sameByteOrder(sourceByteOrder, w.elementByteOrder(elem))
 	if swapUnit > 1 && valueLength%uint32(swapUnit) != 0 { //nolint:gosec // swap units are positive and at most 8
@@ -1059,11 +1069,22 @@ func (w *Writer) writeElement(elem element.Element) error {
 	return nil
 }
 
-func byteSwapUnit(v *vr.VR) int {
-	if v == nil || v.ByteSwap() <= 1 {
+// byteSwapUnit returns the byte-swap unit for elem, or 0 when a value has no
+// multi-byte structure to convert.
+func (w *Writer) byteSwapUnit(elem element.Element, container *dataset.Dataset) int {
+	valueRepresentation := elem.ValueRepresentation()
+	if valueRepresentation == nil || valueRepresentation.ByteSwap() <= 1 {
 		return 0
 	}
-	return v.ByteSwap()
+	// Native Pixel Data: PS3.3 C.7.6.3.1.1 allows 32 Bits Allocated, and such a
+	// sample occupies two OW words. Encapsulated Pixel Data never reaches this
+	// function (fragments are written through their own walk events).
+	if container != nil && tag.PixelData.Equals(elem.Tag()) {
+		if bitsAllocated := container.TryGetUInt16(tag.BitsAllocated, 0); bitsAllocated > 8 && bitsAllocated%8 == 0 {
+			return int(bitsAllocated / 8)
+		}
+	}
+	return valueRepresentation.ByteSwap()
 }
 
 // elementByteOrder returns the byte order to materialize for elem. Native Pixel
