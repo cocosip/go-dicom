@@ -35,12 +35,15 @@ func (g *DirectoryIconGenerator) GenerateDirectoryIcon(ds *dataset.Dataset, fram
 	if ds == nil {
 		return 0, 0, nil, fmt.Errorf("DICOM Dataset cannot be nil")
 	}
-	pixelData, err := pixeldata.FromDataset(ds)
+	numberOfFrames := pixeldata.FrameCountFromDataset(ds)
+	if frame < 0 || frame >= numberOfFrames {
+		return 0, 0, nil, fmt.Errorf("frame index out of range: %d (total: %d)", frame, numberOfFrames)
+	}
+	// An icon shows one frame, so only that frame is materialized; loading the
+	// whole instance would unpack every frame of a multi-frame series for it.
+	pixelData, err := pixeldata.FrameFromDataset(ds, frame)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("create DICOM pixel data: %w", err)
-	}
-	if frame < 0 || frame >= pixelData.FrameCount() {
-		return 0, 0, nil, fmt.Errorf("frame index out of range: %d (total: %d)", frame, pixelData.FrameCount())
 	}
 
 	dicomImage := NewDicomImage(pixelData)
@@ -65,7 +68,7 @@ func (g *DirectoryIconGenerator) GenerateDirectoryIcon(ds *dataset.Dataset, fram
 		}
 	}
 
-	rendered, err := dicomImage.RenderFrameImage(frame)
+	rendered, err := dicomImage.RenderFrameImage(0)
 	if err != nil {
 		return 0, 0, nil, err
 	}

@@ -152,9 +152,12 @@ func (info *Info) Validate() error {
 			return fmt.Errorf("%s is not permitted for native Pixel Data", value)
 		case pixel.YbrFull422.Value, pixel.YbrPartial422.Value:
 			// PS3.3 Table C.7-11c: native 4:2:2 packs pixel pairs, so Columns
-			// must be an even number.
+			// must be an even number and the samples are 8 bits wide.
 			if info.Width%2 != 0 {
 				return fmt.Errorf("native %s requires an even number of columns, got %d", value, info.Width)
+			}
+			if info.BitsAllocated != 8 {
+				return fmt.Errorf("native %s requires Bits Allocated 8, got %d", value, info.BitsAllocated)
 			}
 		}
 	}
@@ -174,6 +177,13 @@ var (
 	_ codec.FrameSink   = (*Data)(nil)
 )
 
+// maxFramePreallocation caps the slice header reservation made for the declared
+// frame count. Number of Frames is read straight from the data set and PS3.3
+// C.7.6.6.1.1 places no upper bound on it, so reserving the declared count
+// verbatim lets a few header bytes ask for tens of gigabytes before any pixel
+// byte is validated.
+const maxFramePreallocation = 1024
+
 // New creates a new Data instance.
 func New(info *Info) (*Data, error) {
 	if info == nil {
@@ -183,9 +193,14 @@ func New(info *Info) (*Data, error) {
 		return nil, fmt.Errorf("invalid pixel data info: %w", err)
 	}
 
+	capacity := info.NumberOfFrames
+	if capacity > maxFramePreallocation {
+		capacity = maxFramePreallocation
+	}
+
 	return &Data{
 		Info:             info,
-		frames:           make([][]byte, 0, info.NumberOfFrames),
+		frames:           make([][]byte, 0, capacity),
 		basicOffsetTable: nil,
 	}, nil
 }

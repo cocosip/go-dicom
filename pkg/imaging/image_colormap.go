@@ -51,9 +51,19 @@ func (img *DicomImage) applyGrayscaleColorMap(source image.Image, frame int) ima
 	}
 	destination := image.NewRGBA(gray.Bounds())
 	for y := gray.Bounds().Min.Y; y < gray.Bounds().Max.Y; y++ {
-		for x := gray.Bounds().Min.X; x < gray.Bounds().Max.X; x++ {
-			mapped := colorMap[gray.GrayAt(x, y).Y]
-			destination.Set(x, y, color.NRGBA{R: mapped.R, G: mapped.G, B: mapped.B, A: mapped.A})
+		sourceRow := gray.PixOffset(gray.Bounds().Min.X, y)
+		destinationRow := destination.PixOffset(destination.Bounds().Min.X, y)
+		for column := 0; column < gray.Bounds().Dx(); column++ {
+			mapped := colorMap[gray.Pix[sourceRow+column]]
+			// image.RGBA stores premultiplied samples; converting through
+			// color.NRGBA keeps the result identical to a per-pixel Set while
+			// skipping the interface call and its bounds checks.
+			r, g, b, a := color.NRGBA{R: mapped.R, G: mapped.G, B: mapped.B, A: mapped.A}.RGBA()
+			offset := destinationRow + column*4
+			destination.Pix[offset] = uint8(r >> 8)
+			destination.Pix[offset+1] = uint8(g >> 8)
+			destination.Pix[offset+2] = uint8(b >> 8)
+			destination.Pix[offset+3] = uint8(a >> 8)
 		}
 	}
 	return destination

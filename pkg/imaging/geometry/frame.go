@@ -95,15 +95,15 @@ func NewFrameGeometry(ds *dataset.Dataset, frame int) (*FrameGeometry, error) {
 	}
 
 	functional := dicomlut.FunctionalGroupValues(ds, frame)
-	spacing, spacingFound, err := findSpacing(ds, functional)
+	spacing, spacingFound, err := findSpacing(functional, ds)
 	if err != nil {
 		return nil, err
 	}
-	position, positionFound, err := findDecimalValues(ds, functional, tag.ImagePositionPatient)
+	position, positionFound, err := findDecimalValues(functional, ds, tag.ImagePositionPatient)
 	if err != nil {
 		return nil, err
 	}
-	orientation, orientationFound, err := findDecimalValues(ds, functional, tag.ImageOrientationPatient)
+	orientation, orientationFound, err := findDecimalValues(functional, ds, tag.ImageOrientationPatient)
 	if err != nil {
 		return nil, err
 	}
@@ -262,41 +262,47 @@ func validateFrameIndex(ds *dataset.Dataset, frame int) error {
 	return nil
 }
 
-func findSpacing(primary, functional *dataset.Dataset) ([2]float64, bool, error) {
-	for _, candidate := range []struct {
-		dataset *dataset.Dataset
-		tag     *tag.Tag
-	}{
-		// PS3.3 C.7.6.2.1.1: Pixel Spacing is measured in the patient (and
-		// already corrected for magnification), while Imager Pixel Spacing is
-		// measured at the detector. Prefer the patient-relative attribute so
-		// DX/MG distances are physical; Imager Pixel Spacing is the last resort.
-		{primary, tag.PixelSpacing},
-		{primary, tag.NominalScannedPixelSpacing},
-		{primary, tag.ImagerPixelSpacing},
-		{functional, tag.PixelSpacing},
-		{functional, tag.ImagerPixelSpacing},
+// findSpacing resolves the two Pixel Spacing values for one frame.
+//
+// functional holds the shared and per-frame functional group values flattened
+// for that frame and is authoritative (PS3.3 C.7.6.16.1: an Enhanced
+// multi-frame instance carries these attributes per frame). The top-level
+// dataset is only a fallback for classic single-frame instances and for peers
+// that write both. Attribute precedence is resolved first: PS3.3 C.7.6.2.1.1
+// says Pixel Spacing is measured in the patient (and already corrected for
+// magnification), while Imager Pixel Spacing is measured at the detector, so
+// the patient-relative attribute wins from either source and Imager Pixel
+// Spacing is the last resort.
+func findSpacing(functional, topLevel *dataset.Dataset) ([2]float64, bool, error) {
+	for _, candidate := range []*tag.Tag{
+		tag.PixelSpacing,
+		tag.NominalScannedPixelSpacing,
+		tag.ImagerPixelSpacing,
 	} {
-		values, found, err := decimalValues(candidate.dataset, candidate.tag)
-		if err != nil {
-			return [2]float64{}, false, err
+		for _, source := range []*dataset.Dataset{functional, topLevel} {
+			values, found, err := decimalValues(source, candidate)
+			if err != nil {
+				return [2]float64{}, false, err
+			}
+			if !found {
+				continue
+			}
+			if len(values) != 2 || !positiveFinite(values[0]) || !positiveFinite(values[1]) {
+				return [2]float64{}, false, fmt.Errorf("%s must contain two positive finite values", candidate)
+			}
+			return [2]float64{values[0], values[1]}, true, nil
 		}
-		if !found {
-			continue
-		}
-		if len(values) != 2 || !positiveFinite(values[0]) || !positiveFinite(values[1]) {
-			return [2]float64{}, false, fmt.Errorf("%s must contain two positive finite values", candidate.tag)
-		}
-		return [2]float64{values[0], values[1]}, true, nil
 	}
 	return [2]float64{}, false, nil
 }
 
-func findDecimalValues(primary, functional *dataset.Dataset, target *tag.Tag) ([]float64, bool, error) {
-	if values, found, err := decimalValues(primary, target); found || err != nil {
+// findDecimalValues resolves one per-frame numeric attribute, preferring the
+// functional group value for the same reason as findSpacing.
+func findDecimalValues(functional, topLevel *dataset.Dataset, target *tag.Tag) ([]float64, bool, error) {
+	if values, found, err := decimalValues(functional, target); found || err != nil {
 		return values, found, err
 	}
-	return decimalValues(functional, target)
+	return decimalValues(topLevel, target)
 }
 
 func decimalValues(ds *dataset.Dataset, target *tag.Tag) ([]float64, bool, error) {

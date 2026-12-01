@@ -130,7 +130,11 @@ func TestFrameGeometryPrefersPixelSpacingOverImagerPixelSpacing(t *testing.T) {
 	)
 	mustAdd(t, ds, element.NewDecimalStringFromFloat(tag.ImagerPixelSpacing, []float64{4, 5}))
 	shared := dataset.New()
-	addNestedItem(t, shared, tag.PixelMeasuresSequence, decimalDataset(tag.PixelSpacing, []float64{6, 7}))
+	// The functional group carries the detector-plane attribute, so this pins
+	// attribute precedence across sources: patient-relative Pixel Spacing wins
+	// over Imager Pixel Spacing even when the latter comes from the functional
+	// group.
+	addNestedItem(t, shared, tag.PixelMeasuresSequence, decimalDataset(tag.ImagerPixelSpacing, []float64{6, 7}))
 	mustAdd(t, ds, dataset.NewSequenceWithItems(tag.SharedFunctionalGroupsSequence, []*dataset.Dataset{shared}))
 
 	geometry, err := NewFrameGeometry(ds, 0)
@@ -139,6 +143,48 @@ func TestFrameGeometryPrefersPixelSpacingOverImagerPixelSpacing(t *testing.T) {
 	}
 	if geometry.PixelSpacingRows != 2 || geometry.PixelSpacingColumns != 3 {
 		t.Fatalf("pixel spacing = %v/%v, want top-level Pixel Spacing 2/3", geometry.PixelSpacingRows, geometry.PixelSpacingColumns)
+	}
+}
+
+// TestFrameGeometryPrefersFunctionalGroupOverTopLevel covers a peer that writes
+// the same attribute at the top level and in a functional group (the top level
+// is redundant for a conformant Enhanced instance, but conversion tools leave
+// it behind). The functional group value applies to the frame, so using the
+// top-level value for every frame would collapse the stack instead of honoring
+// the per-frame values.
+func TestFrameGeometryPrefersFunctionalGroupOverTopLevel(t *testing.T) {
+	ds := classicGeometryDataset(
+		[]float64{0, 0, 100},
+		[]float64{1, 0, 0, 0, 1, 0},
+		[]float64{1, 1},
+		2,
+		2,
+	)
+	mustAdd(t, ds, element.NewString(tag.NumberOfFrames, vr.IS, []string{"2"}))
+
+	shared := dataset.New()
+	addNestedItem(t, shared, tag.PixelMeasuresSequence, decimalDataset(tag.PixelSpacing, []float64{2, 2}))
+	mustAdd(t, ds, dataset.NewSequenceWithItems(tag.SharedFunctionalGroupsSequence, []*dataset.Dataset{shared}))
+
+	frames := make([]*dataset.Dataset, 2)
+	for frame, z := range []float64{10, 20} {
+		frames[frame] = dataset.New()
+		addNestedItem(t, frames[frame], tag.PlanePositionSequence, decimalDataset(tag.ImagePositionPatient, []float64{0, 0, z}))
+	}
+	mustAdd(t, ds, dataset.NewSequenceWithItems(tag.PerFrameFunctionalGroupsSequence, frames))
+
+	for frame, wantZ := range []float64{10, 20} {
+		geometry, err := NewFrameGeometry(ds, frame)
+		if err != nil {
+			t.Fatalf("NewFrameGeometry(frame %d) error = %v", frame, err)
+		}
+		if geometry.TopLeft.Z != wantZ {
+			t.Fatalf("frame %d TopLeft.Z = %v, want per-frame %v", frame, geometry.TopLeft.Z, wantZ)
+		}
+		if geometry.PixelSpacingRows != 2 || geometry.PixelSpacingColumns != 2 {
+			t.Fatalf("frame %d pixel spacing = %v/%v, want functional group 2/2",
+				frame, geometry.PixelSpacingRows, geometry.PixelSpacingColumns)
+		}
 	}
 }
 

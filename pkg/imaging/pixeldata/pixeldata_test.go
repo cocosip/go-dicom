@@ -560,6 +560,51 @@ func TestNewFromBytesPacksOneBitFramesAcrossFrameBoundaries(t *testing.T) {
 	}
 }
 
+// TestNewCapsDeclaredFrameReservation keeps a header-declared frame count from
+// reserving a per-frame slot before any pixel byte is validated. Number of
+// Frames has no upper bound in PS3.3 C.7.6.6.1.1, so a two-million-frame claim
+// used to reserve 48 MB of slice headers for a few bytes of payload.
+func TestNewCapsDeclaredFrameReservation(t *testing.T) {
+	info := &Info{
+		Width: 1, Height: 1, NumberOfFrames: 2_000_000, BitsAllocated: 8, BitsStored: 8, HighBit: 7,
+		SamplesPerPixel: 1, PixelRepresentation: pixel.UnsignedPixels,
+		PlanarConfiguration: pixel.InterleavedPlanar, PhotometricInterpretation: pixel.Monochrome2,
+	}
+
+	data, err := New(info)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if got := cap(data.frames); got > maxFramePreallocation {
+		t.Fatalf("New() reserved %d frame slots, want at most %d", got, maxFramePreallocation)
+	}
+	if count := data.FrameCount(); count != 0 {
+		t.Fatalf("FrameCount() = %d, want 0 before any frame is added", count)
+	}
+
+	// The length check runs before the reservation on the decoder path too.
+	if _, err := NewFromBytes(info, []byte{0x00, 0x01, 0x02, 0x03}); err == nil ||
+		!strings.Contains(err.Error(), "insufficient data") {
+		t.Fatalf("NewFromBytes() error = %v, want insufficient-data error", err)
+	}
+}
+
+// TestNewFromBytesRejectsSixteenBitFourTwoTwo pins PS3.3 Table C.7-11c, which
+// fixes Bits Allocated at 8 for native YBR_FULL_422; a 16-bit payload has a
+// different sample layout and must not be decoded as if it were 8-bit.
+func TestNewFromBytesRejectsSixteenBitFourTwoTwo(t *testing.T) {
+	info := &Info{
+		Width: 2, Height: 1, NumberOfFrames: 1, BitsAllocated: 16, BitsStored: 16, HighBit: 15,
+		SamplesPerPixel: 3, PixelRepresentation: pixel.UnsignedPixels,
+		PlanarConfiguration: pixel.InterleavedPlanar, PhotometricInterpretation: pixel.YbrFull422,
+	}
+
+	if _, err := NewFromBytes(info, make([]byte, 12)); err == nil ||
+		!strings.Contains(err.Error(), "Bits Allocated 8") {
+		t.Fatalf("NewFromBytes() error = %v, want Bits Allocated rejection", err)
+	}
+}
+
 func TestNew(t *testing.T) {
 	info := &Info{
 		Width:                     256,
