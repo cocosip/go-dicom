@@ -45,6 +45,23 @@ func NewCStoreRequest(dicomData *dataset.Dataset) (*CStoreRequest, error) {
 		return nil, fmt.Errorf("SOPInstanceUID is empty in dataset")
 	}
 
+	return NewCStoreRequestWithUIDs(sopClassUID, sopInstanceUID, dicomData)
+}
+
+// NewCStoreRequestWithUIDs creates a C-STORE-RQ for dicomData using the given
+// identifiers.
+//
+// PS3.7 9.1.1.1 makes the DIMSE command set authoritative for the Affected SOP
+// Class UID and Affected SOP Instance UID, so a receiver that decodes a request
+// passes the command values here; the payload data set is only the instance.
+func NewCStoreRequestWithUIDs(sopClassUID, sopInstanceUID string, dicomData *dataset.Dataset) (*CStoreRequest, error) {
+	if sopClassUID == "" {
+		return nil, fmt.Errorf("C-STORE-RQ requires an Affected SOP Class UID")
+	}
+	if sopInstanceUID == "" {
+		return nil, fmt.Errorf("C-STORE-RQ requires an Affected SOP Instance UID")
+	}
+
 	// Create command dataset with MessageID=0 (unassigned)
 	command := CreateCommandDataset(uint16(CommandCStoreRQ), 0)
 

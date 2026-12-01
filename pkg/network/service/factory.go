@@ -246,30 +246,31 @@ func createCStoreRequest(commandDS, dataDS *dataset.Dataset) (*dimse.CStoreReque
 		return nil, fmt.Errorf("failed to get MessageID: %w", err)
 	}
 
-	// Create request from data dataset
-	req, err := dimse.NewCStoreRequest(dataDS)
+	// The command set is authoritative for the identifiers (PS3.7 9.1.1.1);
+	// the dataset is only the payload. A missing command element falls back to
+	// the dataset value for lenient peers, but a present-but-empty element is
+	// always invalid. Resolving the identifiers first also keeps a peer that
+	// leaves the SOP Common attributes out of the payload from aborting the
+	// whole association instead of failing just that instance.
+	sopClassUID, err := commandOrDatasetUID(commandDS, dataDS,
+		tag.AffectedSOPClassUID, tag.SOPClassUID, "AffectedSOPClassUID")
+	if err != nil {
+		return nil, err
+	}
+	sopInstanceUID, err := commandOrDatasetUID(commandDS, dataDS,
+		tag.AffectedSOPInstanceUID, tag.SOPInstanceUID, "AffectedSOPInstanceUID")
+	if err != nil {
+		return nil, err
+	}
+
+	// Create request from the resolved identifiers and the payload dataset
+	req, err := dimse.NewCStoreRequestWithUIDs(sopClassUID, sopInstanceUID, dataDS)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create C-STORE request: %w", err)
 	}
 
 	if err := req.SetMessageID(messageID); err != nil {
 		return nil, fmt.Errorf("failed to set MessageID: %w", err)
-	}
-	// The command set is authoritative for the identifiers (PS3.7 9.1.1.1);
-	// the dataset is only the payload. A missing command element falls back to
-	// the dataset value for lenient peers, but a present-but-empty element is
-	// always invalid.
-	if uid, ok := commandDS.GetString(tag.AffectedSOPClassUID); ok {
-		if strings.TrimSpace(uid) == "" {
-			return nil, fmt.Errorf("AffectedSOPClassUID is empty")
-		}
-		req.SetAffectedSOPClassUID(uid)
-	}
-	if uid, ok := commandDS.GetString(tag.AffectedSOPInstanceUID); ok {
-		if strings.TrimSpace(uid) == "" {
-			return nil, fmt.Errorf("AffectedSOPInstanceUID is empty")
-		}
-		req.SetAffectedSOPInstanceUID(uid)
 	}
 	if aet, originatorID, ok := moveOriginatorFromCommand(commandDS); ok {
 		if err := req.SetMoveOriginator(aet, originatorID); err != nil {
@@ -282,6 +283,27 @@ func createCStoreRequest(commandDS, dataDS *dataset.Dataset) (*dimse.CStoreReque
 	}
 	req.SetPriority(priority)
 	return req, nil
+}
+
+// commandOrDatasetUID resolves a C-STORE-RQ identifier. The command-set value
+// is authoritative (PS3.7 9.1.1.1) and the payload is the fallback for peers
+// that only populate the data set.
+func commandOrDatasetUID(commandDS, dataDS *dataset.Dataset, commandTag, dataTag *tag.Tag, name string) (string, error) {
+	if uid, ok := commandDS.GetString(commandTag); ok {
+		uid = strings.TrimSpace(uid)
+		if uid == "" {
+			return "", fmt.Errorf("%s is empty", name)
+		}
+		return uid, nil
+	}
+	if uid, ok := dataDS.GetString(dataTag); ok {
+		uid = strings.TrimSpace(uid)
+		if uid == "" {
+			return "", fmt.Errorf("%s is empty in the payload data set", name)
+		}
+		return uid, nil
+	}
+	return "", fmt.Errorf("%s is missing from both the command set and the payload data set", name)
 }
 
 // createCStoreResponse creates a C-STORE-RSP from datasets.

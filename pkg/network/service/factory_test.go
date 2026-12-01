@@ -245,6 +245,44 @@ func TestCreateCStoreRequestRejectsEmptyCommandUIDs(t *testing.T) {
 	}
 }
 
+// TestCreateCStoreRequestUsesCommandUIDsWithoutPayloadSOPCommon covers a peer
+// whose payload omits the SOP Common module. The command set is authoritative
+// (PS3.7 9.1.1.1) and the receive loop aborts the association when a message
+// cannot be decoded, so the request must still be built from the command UIDs.
+func TestCreateCStoreRequestUsesCommandUIDsWithoutPayloadSOPCommon(t *testing.T) {
+	const sopInstanceUID = "1.2.840.10008.5.1.4.1.1.2.1.1"
+
+	command := dataset.New()
+	if err := command.Add(element.NewUnsignedShort(tag.CommandField, []uint16{uint16(dimse.CommandCStoreRQ)})); err != nil {
+		t.Fatalf("failed to add CommandField: %v", err)
+	}
+	if err := command.Add(element.NewUnsignedShort(tag.MessageID, []uint16{7})); err != nil {
+		t.Fatalf("failed to add MessageID: %v", err)
+	}
+	if err := command.Add(element.NewString(tag.AffectedSOPClassUID, vr.UI, []string{testCTImageStorageUID})); err != nil {
+		t.Fatalf("failed to add AffectedSOPClassUID: %v", err)
+	}
+	if err := command.Add(element.NewString(tag.AffectedSOPInstanceUID, vr.UI, []string{sopInstanceUID})); err != nil {
+		t.Fatalf("failed to add AffectedSOPInstanceUID: %v", err)
+	}
+
+	data := dataset.New()
+	if err := data.Add(element.NewUnsignedShort(tag.Rows, []uint16{1})); err != nil {
+		t.Fatalf("failed to add Rows: %v", err)
+	}
+
+	req, err := createCStoreRequest(command, data)
+	if err != nil {
+		t.Fatalf("createCStoreRequest() error = %v", err)
+	}
+	if got := req.AffectedSOPClassUID(); got != testCTImageStorageUID {
+		t.Fatalf("AffectedSOPClassUID = %q, want %q", got, testCTImageStorageUID)
+	}
+	if got := req.AffectedSOPInstanceUID(); got != sopInstanceUID {
+		t.Fatalf("AffectedSOPInstanceUID = %q, want %q", got, sopInstanceUID)
+	}
+}
+
 func TestCreateCStoreResponseToleratesMissingOptionalUIDs(t *testing.T) {
 	command := dataset.New()
 	if err := command.Add(element.NewUnsignedShort(tag.CommandField, []uint16{uint16(dimse.CommandCStoreRSP)})); err != nil {

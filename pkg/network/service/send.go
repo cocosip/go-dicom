@@ -187,7 +187,7 @@ func (s *Service) sendMessage(req *sendRequest) error {
 	// before being fragmented; other messages are encoded and fragmented whole.
 	dataDS := message.DataDataset()
 	streamCStore := dimse.CommandField(message.CommandField()) == dimse.CommandCStoreRQ &&
-		dataDS != nil && len(dataDS.Elements()) > 0
+		!dataDS.IsEmpty()
 	var commandData, datasetData []byte
 	var err error
 	if streamCStore {
