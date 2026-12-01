@@ -28,6 +28,9 @@ type FragmentSequence struct {
 	vr          *vr.VR
 	offsetTable []uint32            // Offset table for multi-frame images
 	fragments   []buffer.ByteBuffer // Fragment data buffers
+	// version counts structural mutations. Consumers that derive layout from
+	// the fragment list can cache it and revalidate with Version.
+	version uint64
 }
 
 // NewFragmentSequence creates a new fragment sequence element.
@@ -85,9 +88,12 @@ func (f *FragmentSequence) OffsetTable() []uint32 {
 // SetOffsetTable sets the offset table.
 func (f *FragmentSequence) SetOffsetTable(offsets []uint32) {
 	f.offsetTable = offsets
+	f.version++
 }
 
-// Fragments returns all fragment buffers.
+// Fragments returns all fragment buffers. The returned slice aliases the
+// sequence and must not be modified; use AddFragment to extend the sequence so
+// cached layout derivations see the new Version.
 func (f *FragmentSequence) Fragments() []buffer.ByteBuffer {
 	return f.fragments
 }
@@ -95,6 +101,14 @@ func (f *FragmentSequence) Fragments() []buffer.ByteBuffer {
 // AddFragment adds a fragment buffer to the sequence.
 func (f *FragmentSequence) AddFragment(fragment buffer.ByteBuffer) {
 	f.fragments = append(f.fragments, fragment)
+	f.version++
+}
+
+// Version returns a counter that changes whenever the fragment list or the
+// offset table is mutated, so a cached derivation of the encapsulated layout
+// can tell when it must be rebuilt.
+func (f *FragmentSequence) Version() uint64 {
+	return f.version
 }
 
 // FragmentCount returns the number of fragments.

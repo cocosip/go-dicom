@@ -5,9 +5,11 @@
 package encapsulated
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
@@ -40,6 +42,17 @@ type PixelData struct {
 	// syntax is the Transfer Syntax of the dataset the fragments came from; it
 	// identifies the codestream when frame boundaries are implicit.
 	syntax *transfer.Syntax
+
+	// cacheMu guards the derived frame layout. A streaming decoder asks for one
+	// frame at a time and deriving the layout costs O(fragments), so caching it
+	// keeps a whole-series decode linear instead of quadratic. The cached slice
+	// is never mutated after publication, so readers may use it without the
+	// lock; cacheVersion invalidates it when the fragment sequence changes.
+	cacheMu      sync.Mutex
+	cachedRanges []fragmentRange
+	cacheVersion uint64
+	cacheFrames  int
+	cacheValid   bool
 }
 
 // OpenDataset opens encapsulated Pixel Data without changing its original VR
@@ -129,6 +142,32 @@ func (p *PixelData) frameRanges(frameCount int) ([]fragmentRange, error) {
 	if p == nil || p.sequence == nil {
 		return nil, fmt.Errorf("encapsulated Pixel Data cannot be nil")
 	}
+	if p.offsets.source != noOffsets && frameCount < 1 {
+		frameCount = len(p.offsets.offsets)
+	}
+
+	version := p.sequence.Version()
+	p.cacheMu.Lock()
+	if p.cacheValid && p.cacheVersion == version && p.cacheFrames == frameCount {
+		ranges := p.cachedRanges
+		p.cacheMu.Unlock()
+		return ranges, nil
+	}
+	p.cacheMu.Unlock()
+
+	ranges, err := p.buildFrameRanges(frameCount)
+	if err != nil {
+		return nil, err
+	}
+	p.cacheMu.Lock()
+	p.cachedRanges, p.cacheVersion, p.cacheFrames, p.cacheValid = ranges, version, frameCount, true
+	p.cacheMu.Unlock()
+	return ranges, nil
+}
+
+// buildFrameRanges derives the fragment range of every frame from the offset
+// table and the fragment list.
+func (p *PixelData) buildFrameRanges(frameCount int) ([]fragmentRange, error) {
 	fragments := p.sequence.Fragments()
 	if len(fragments) == 0 {
 		return nil, fmt.Errorf("no fragments available")
@@ -144,9 +183,6 @@ func (p *PixelData) frameRanges(frameCount int) ([]fragmentRange, error) {
 
 	if p.offsets.source == noOffsets {
 		return rangesWithoutOffsets(fragments, frameCount, p.syntax)
-	}
-	if frameCount < 1 {
-		frameCount = len(p.offsets.offsets)
 	}
 	if frameCount != len(p.offsets.offsets) {
 		return nil, fmt.Errorf("offset table frames mismatch: expected %d, got %d entries", frameCount, len(p.offsets.offsets))
@@ -250,22 +286,21 @@ func rangesFromFrameEndMarkers(fragments []buffer.ByteBuffer, frameCount int, sy
 	if !usesFrameEndMarker(syntax) {
 		return nil, false
 	}
-	ranges := make([]fragmentRange, 0, frameCount)
+	capacity := frameCount
+	if capacity > maxPreallocatedFrames {
+		// Number of Frames is not yet validated against the fragment list.
+		capacity = maxPreallocatedFrames
+	}
+	ranges := make([]fragmentRange, 0, capacity)
 	start := 0
 	previousEndedWithMarkerPrefix := false
+	scratch := make([]byte, markerScanChunk)
 	for index, fragment := range fragments {
-		size := fragment.Size()
-		data := make([]byte, size)
-		if size == 0 || fragment.GetByteRange(0, size, data) != nil {
+		marker, endsWithPrefix, ok := fragmentHasEndMarker(fragment, previousEndedWithMarkerPrefix, scratch)
+		if !ok {
 			return nil, false
 		}
-		marker := previousEndedWithMarkerPrefix && data[0] == frameEndMarker[1]
-		for position := 0; position+1 < len(data); position++ {
-			if data[position] == frameEndMarker[0] && data[position+1] == frameEndMarker[1] {
-				marker = true
-			}
-		}
-		previousEndedWithMarkerPrefix = data[len(data)-1] == frameEndMarker[0]
+		previousEndedWithMarkerPrefix = endsWithPrefix
 		if marker {
 			ranges = append(ranges, fragmentRange{start: start, end: index + 1})
 			start = index + 1
@@ -279,6 +314,49 @@ func rangesFromFrameEndMarkers(fragments []buffer.ByteBuffer, frameCount int, sy
 		ranges[len(ranges)-1].end = len(fragments)
 	}
 	return ranges, true
+}
+
+const (
+	// markerScanChunk bounds the scratch window used to search a fragment for
+	// the end-of-stream marker, so a large fragment is never copied in full just
+	// to look for two bytes.
+	markerScanChunk = 64 * 1024
+
+	// maxPreallocatedFrames caps the frame range reservation derived from a
+	// declared Number of Frames before that value is validated against the
+	// fragment list.
+	maxPreallocatedFrames = 1024
+)
+
+// fragmentHasEndMarker reports whether fragment contains the end-of-stream
+// marker (or completes one split with the previous fragment) and whether it
+// ends with the first marker byte. ok is false when the fragment cannot be
+// read, which falls back to another boundary mechanism.
+func fragmentHasEndMarker(fragment buffer.ByteBuffer, startsWithMarkerSuffix bool, scratch []byte) (contains, endsWithPrefix, ok bool) {
+	size := fragment.Size()
+	if size == 0 {
+		return false, false, false
+	}
+	prefix := startsWithMarkerSuffix
+	for offset := uint32(0); offset < size; {
+		window := uint32(len(scratch))
+		if remaining := size - offset; remaining < window {
+			window = remaining
+		}
+		buf := scratch[:window]
+		if err := fragment.GetByteRange(offset, window, buf); err != nil {
+			return false, false, false
+		}
+		if prefix && buf[0] == frameEndMarker[1] {
+			contains = true
+		}
+		if !contains {
+			contains = bytes.Contains(buf, frameEndMarker[:])
+		}
+		prefix = buf[len(buf)-1] == frameEndMarker[0]
+		offset += window
+	}
+	return contains, prefix, true
 }
 
 // frameEndMarker is the end-of-stream marker of the JPEG and JPEG 2000
@@ -332,20 +410,26 @@ var frameEndMarkerSyntaxes = map[string]struct{}{
 
 func (p *PixelData) assembleFrame(frameRange fragmentRange, frameIndex int) ([]byte, error) {
 	fragments := p.sequence.Fragments()
-	var frame []byte
+	total := 0
+	for _, fragment := range fragments[frameRange.start:frameRange.end] {
+		total += int(fragment.Size())
+	}
+	if total == 0 {
+		return nil, fmt.Errorf("frame %d is empty", frameIndex)
+	}
+	// One allocation sized from the fragments, filled in place: appending each
+	// fragment copied the whole frame twice.
+	frame := make([]byte, total)
+	offset := 0
 	for _, fragment := range fragments[frameRange.start:frameRange.end] {
 		size := fragment.Size()
 		if size == 0 {
 			continue
 		}
-		chunk := make([]byte, size)
-		if err := fragment.GetByteRange(0, size, chunk); err != nil {
+		if err := fragment.GetByteRange(0, size, frame[offset:offset+int(size)]); err != nil {
 			return nil, fmt.Errorf("read frame %d fragment: %w", frameIndex, err)
 		}
-		frame = append(frame, chunk...)
-	}
-	if len(frame) == 0 {
-		return nil, fmt.Errorf("frame %d is empty", frameIndex)
+		offset += int(size)
 	}
 	// Extended Offset Table Lengths exclude the fragment pad byte, so drop it.
 	if frameRange.length > 0 && frameRange.length < uint64(len(frame)) {

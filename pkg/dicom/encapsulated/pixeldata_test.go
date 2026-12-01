@@ -253,6 +253,74 @@ func TestPixelDataSplitsFramesAtEndOfStreamMarker(t *testing.T) {
 	}
 }
 
+// TestPixelDataFindsMarkerSplitAcrossScanWindows covers a frame larger than the
+// bounded marker-scan window: the end-of-stream marker starts in one window and
+// ends in the next, so the scan has to carry the first marker byte across the
+// window boundary.
+func TestPixelDataFindsMarkerSplitAcrossScanWindows(t *testing.T) {
+	head := make([]byte, markerScanChunk)
+	// The marker straddles the boundary between the first and second scan
+	// window of one fragment.
+	mid := make([]byte, markerScanChunk+1)
+	mid[markerScanChunk-1] = frameEndMarker[0]
+	mid[markerScanChunk] = frameEndMarker[1]
+	second := []byte{0x11, frameEndMarker[0], frameEndMarker[1]}
+
+	pixelData := openTestPixelDataWithFragments(t, transfer.JPEGBaseline8Bit, nil,
+		head, mid, second)
+
+	frames, err := pixelData.Frames(2)
+	if err != nil {
+		t.Fatalf("Frames() error = %v", err)
+	}
+	if len(frames) != 2 {
+		t.Fatalf("Frames() returned %d frames, want 2", len(frames))
+	}
+	want := append(append([]byte{}, head...), mid...)
+	if !bytes.Equal(frames[0], want) {
+		t.Fatalf("Frames()[0] = %d bytes, want %d bytes", len(frames[0]), len(want))
+	}
+	if !bytes.Equal(frames[1], second) {
+		t.Fatalf("Frames()[1] = %x, want %x", frames[1], second)
+	}
+}
+
+// TestPixelDataFrameLayoutCacheFollowsFragmentMutation pins the frame-layout
+// cache: Frame() caches the layout, and a fragment added afterwards through the
+// public API must invalidate it.
+func TestPixelDataFrameLayoutCacheFollowsFragmentMutation(t *testing.T) {
+	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
+	fragments := element.NewOtherByteFragment(tag.PixelData)
+	fragments.AddFragment(buffer.NewMemory([]byte{0xAA, 0xBB}))
+	if err := ds.Add(fragments); err != nil {
+		t.Fatal(err)
+	}
+
+	pixelData, err := OpenDataset(ds)
+	if err != nil {
+		t.Fatalf("OpenDataset() error = %v", err)
+	}
+	first, err := pixelData.Frame(1, 0)
+	if err != nil {
+		t.Fatalf("Frame() error = %v", err)
+	}
+	if want := []byte{0xAA, 0xBB}; !bytes.Equal(first, want) {
+		t.Fatalf("Frame() = %x, want %x", first, want)
+	}
+
+	fragments.AddFragment(buffer.NewMemory([]byte{0xCC, 0xDD}))
+
+	// A single frame still spans every fragment, so the frame read must reflect
+	// the new fragment instead of the cached layout.
+	got, err := pixelData.Frame(1, 0)
+	if err != nil {
+		t.Fatalf("Frame() after AddFragment error = %v", err)
+	}
+	if want := []byte{0xAA, 0xBB, 0xCC, 0xDD}; !bytes.Equal(got, want) {
+		t.Fatalf("Frame() after AddFragment = %x, want %x", got, want)
+	}
+}
+
 // TestPixelDataWithoutOffsetsStillRejectsNonCodestreamSyntax keeps the
 // indeterminate-boundaries error for syntaxes whose frames have no common end
 // marker.
