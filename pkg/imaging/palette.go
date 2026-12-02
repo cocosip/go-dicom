@@ -50,12 +50,18 @@ type PaletteColorLUTOptions struct {
 }
 
 // NewPaletteColorLUT creates a new palette color LUT from descriptor and data
+//
+// Deprecated: see PaletteColorLUT. Palette conversion inside pixeldata does not
+// need this constructor.
 func NewPaletteColorLUT(descriptorRed []uint16, red, green, blue []byte) (*PaletteColorLUT, error) {
 	return newPaletteColorLUT(descriptorRed, nil, red, green, blue, nil, PaletteColorLUTOptions{})
 }
 
 // NewPaletteColorLUTWithOptions creates a palette color LUT with an explicit
 // byte order and first-mapped-value interpretation.
+//
+// Deprecated: see PaletteColorLUT. Palette conversion inside pixeldata does not
+// need this constructor.
 func NewPaletteColorLUTWithOptions(descriptorRed []uint16, red, green, blue []byte, options PaletteColorLUTOptions) (*PaletteColorLUT, error) {
 	return newPaletteColorLUT(descriptorRed, nil, red, green, blue, nil, options)
 }
@@ -63,6 +69,9 @@ func NewPaletteColorLUTWithOptions(descriptorRed []uint16, red, green, blue []by
 // NewPaletteColorLUTWithAlpha creates a palette color LUT with the optional
 // DICOM Alpha Palette Color LUT. Alpha descriptors must share the RGB entry
 // count and first mapped value, and must declare 8 bits per entry.
+//
+// Deprecated: see PaletteColorLUT. Palette conversion inside pixeldata does not
+// need this constructor.
 func NewPaletteColorLUTWithAlpha(descriptorRed, descriptorAlpha []uint16, red, green, blue, alpha []byte) (*PaletteColorLUT, error) {
 	return newPaletteColorLUT(descriptorRed, descriptorAlpha, red, green, blue, alpha, PaletteColorLUTOptions{})
 }
