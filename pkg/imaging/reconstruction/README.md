@@ -13,7 +13,7 @@ Input:
 - Native 8-, 16-, or 32-bit integer pixels. CT requires MONOCHROME2; MR
   accepts MONOCHROME1 or MONOCHROME2 and preserves that polarity in output.
 - Encapsulated pixels when a matching codec has been registered with
-  `pkg/imaging/codec`.
+  `pkg/dicom/codec`.
 - Shared and per-frame Enhanced geometry and rescale transformations.
 - One Enhanced Stack ID. Non-spatial Dimension Index values may be present
   only when they are constant across every reconstructed frame.

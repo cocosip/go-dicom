@@ -26,7 +26,7 @@ Key packages keep a README with package-specific details:
 - [pkg/network](../pkg/network/README.md)
 - [pkg/network/dimse](../pkg/network/dimse/README.md)
 - [pkg/dicom/element](../pkg/dicom/element/README.md)
-- [pkg/dicom/transcode](../pkg/dicom/transcode/README.md)
+- [pkg/imaging/transcode](../pkg/imaging/transcode/README.md)
 - [pkg/imaging](../pkg/imaging/README.md)
 - [pkg/imaging/render](../pkg/imaging/render/README.md)
 - [pkg/imaging/reconstruction](../pkg/imaging/reconstruction/README.md)

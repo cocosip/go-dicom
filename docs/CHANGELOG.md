@@ -11,11 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **repo**: `.gitattributes` stores and checks out text files with LF, so Windows and Linux clones produce identical working trees and `gofmt -l` no longer flags every file.
+- **dicom/catalog**: one overlay registry backs both `uid.Registry` and `transfer.Registry`, so registering, replacing and masking an entry has a single implementation instead of two copies that can drift.
+- **dicom/walk**: `SequenceItemPosition` and `SequenceItemObserver` live in one package, and the parser and writer observer types alias them.
+- **imaging/pixeldata**: `FrameInfoFromDataset` and `Info.FrameInfo` are the single mapping from DICOM image pixel module attributes to `codec.FrameInfo`.
 - **network/service**: `AssociationFromContext` exposes the negotiated association to DIMSE handlers (calling/called AE, accepted presentation contexts), matching what fo-dicom offers as `DicomService.Association`. `examples/cstore_scp` uses it so `-organize-by-ae` files each sender under its real calling AE title.
 - **testing**: `test-data/interop/` keeps the binary fixtures from the fo-dicom interop run and `pkg/dicom/writer` locks the encoding byte-for-byte against them; no .NET code is part of the build or test suite.
 
 ### Changed
 
+- **pkg layout**: `imaging/pixel` and `imaging/codec` moved to `dicom/pixel` and `dicom/codec`, `dicom/transcode` moved to `imaging/transcode`, and `imaging/internal/dicomlut` moved to `dicom/dicomlut`. The core data model no longer imports imaging, so the upward function injection that only existed to break the cycle is gone.
+- **imaging/transcode**: the transcoder derives frame metadata through `pixeldata.FrameInfoFromDataset` instead of its own reader. The two readers disagreed on defaults (Bits Allocated defaulted to 16 in one path and 0 in the other), so the same dataset could yield two different pixel formats.
+- **network/client**: the A-ASSOCIATE-RQ is built as an `association.Association` and encoded by `association.ToAAssociateRQ`; the client-local duplicate of the user-information encoder and the parallel `presentationContexts` slice are gone.
+- **network/service**: `Settings` describes the connection-level configuration shared by client and server, so a new setting is wired once instead of in both endpoints.
+- **network/association**: converting a user identity to and from its PDU form happens in one place, which removes the manual bool-to-byte adapters at each call site.
+- **network/status**: the `N*` status codes alias their DIMSE equivalents instead of redefining the same code and description.
 - **dicom/parser**: the two element readers (`readElementWithPrivateCreators`, `readElementWithTag`) share one `readElementBody`; the 48-line copy is gone.
 - **network/service**: a DIMSE command set is encoded once and its CommandGroupLength value is patched in place instead of encoding the whole set twice on every send.
 - **dicom/serialization**: the eight numeric JSON array writers share one generic implementation; only the per-VR value formatting remains.
@@ -27,9 +36,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **dicom/element**: `DeepClone` and `DeepCloneChecked` share one type switch; the checked variant differs only in how a value buffer that cannot be detached is reported.
 - **imaging/pixeldata**: windowing and VOI LUT-sequence mapping share one 8-bit mapping loop, and the precalculated-table range is built in one place.
 - **ci**: every job runs Go 1.27 and `go.mod` declares it as the module minimum; the extra 1.26 floor job is gone, since golangci-lint v2.14.0 and the rest of the toolchain already require 1.27.
-
-### Changed
-
 - **dicom/dataset**: `AddElements` and `AddOrUpdateElements` validate the whole batch before inserting it instead of deep-cloning the entire dataset twice.
 - **imaging**: `DicomImage` keeps its pixel data in an atomic pointer, so `DecodeIfNeeded` no longer races with readers such as `Width` or `RenderFrame`.
 - **network/service**: a message whose explicit presentation context ID is not part of the association is rejected instead of being silently sent on a different context (PS3.7 9.3). The check applies to responses; requests carrying a stale ID still resolve by abstract syntax.
@@ -60,6 +66,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Removed
 
 - **network/client, network/service**: `WithKeepConnectionOnPeerRelease` and `Config.KeepConnectionOnPeerRelease`. They had no effect: after answering a peer A-RELEASE-RQ with A-RELEASE-RP no P-DATA may be sent (PS3.8 7.2.2), so the association is always closed. fo-dicom removed the equivalent option instead of keeping a no-op.
+
+### Deprecated
+
+- **dicom/dataset/rules**: the package has no caller inside this module and duplicates behaviour that `anonymizer` and `dataset` now provide directly. It is kept unchanged so existing importers keep building and is removed in the next major version.
+- **io/buffer**: `NewSwap` and `SwapByteBuffer`. `EndianByteBuffer` covers every conversion this module performs, including the GE private syntax that motivated the type. Kept for existing importers and removed in the next major version.
+- **imaging**: `PaletteColorLUT` and its constructors. Palette conversion inside `pixeldata` reads the LUT descriptors and data straight from the dataset, so the standalone copy has no caller. Kept for existing importers and removed in the next major version.
 
 ## [v0.9.0] - 2026-11-09
 
@@ -523,4 +535,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **ci**: update golangci-lint version to latest
 - **golangci**: update linter output configuration
 - **golangci**: remove unused configuration settings
-

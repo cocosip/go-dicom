@@ -182,10 +182,13 @@ remain in the `reconstruction` package and are not implemented by IMG-002.
 
 ### Codec Framework
 
-The `codec` subpackage (`pkg/imaging/codec/`) provides the frame-level codec SPI and native transfer-syntax codecs. Compressed codecs are supplied by `go-dicom-codecs`.
+The codec SPI moved to the core layer: `pkg/dicom/codec/` provides the frame-level
+codec SPI and native transfer-syntax codecs. It lives under `pkg/dicom` because
+the core data model describes a frame without importing imaging. Compressed codecs
+are supplied by `go-dicom-codecs`.
 
 - **FrameSource / FrameSink**: Directional frame ports with context cancellation and explicit ownership
-- **FrameInfo**: Codec metadata expressed with values from `imaging/pixel`
+- **FrameInfo**: Codec metadata expressed with values from `dicom/pixel`
 - **Parameters**: Strongly typed codec-owned parameters with clone and validation contracts
 
 ### Pixel Data
@@ -211,7 +214,7 @@ The `pixeldata.Data` type provides the high-level DICOM pixel-data API:
 ```go
 import (
 	"context"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
 )
 
@@ -317,7 +320,7 @@ The Native codec handles uncompressed pixel data with various byte orders:
 
 **Usage Example**:
 ```go
-import "github.com/cocosip/go-dicom/pkg/imaging/codec"
+import "github.com/cocosip/go-dicom/pkg/dicom/codec"
 
 // Little Endian codec
 leCodec := codec.NewExplicitVRLittleEndianCodec()
@@ -358,7 +361,7 @@ intentional replacement, and `Lookup`/`Unregister`/`List` for discovery and
 lifecycle management. `codec.NewRegistry()` creates an isolated registry with
 the same built-in native codecs.
 
-Dataset transcoding is owned by `pkg/dicom/transcode`. Create a
+Dataset transcoding is owned by `pkg/imaging/transcode`. Create a
 `transcode.Manager` from a registry and pass it explicitly to internal
 consumers. `network/client` and `network/server` are composition roots and use
 the global registry by default; they accept `WithTranscodeManager` for an
@@ -371,12 +374,20 @@ and accepts `WithImageCodecRegistry` when isolation is required.
 
 ### Package Design
 
-The imaging package is designed to avoid circular dependencies:
+The layers below `pkg/imaging` are ordered so no dependency ever points upward:
 
-1. **Pixel values** (`pkg/imaging/pixel/`): Bit depth, representation, planar configuration, and photometric values
-2. **Codec SPI** (`pkg/imaging/codec/`): Frame contracts, parameters, native codecs, and codec registration
-3. **Pixel data** (`pkg/imaging/pixeldata/`): Dataset extraction, frame storage, conversions, and codec invocation
-4. **Imaging root** (`pkg/imaging/`): High-level `DicomImage` orchestration
+1. **Pixel values** (`pkg/dicom/pixel/`): Bit depth, representation, planar
+   configuration, and photometric values. Core layer: the data model needs them.
+2. **Codec SPI** (`pkg/dicom/codec/`): Frame contracts, parameters, native codecs,
+   and codec registration. Core layer, for the same reason.
+3. **Pixel data** (`pkg/imaging/pixeldata/`): Dataset extraction, frame storage,
+   conversions, and codec invocation.
+4. **Dataset transcoding** (`pkg/imaging/transcode/`): Whole-dataset conversion,
+   which needs pixel data and therefore sits above it.
+5. **Imaging root** (`pkg/imaging/`): High-level `DicomImage` orchestration.
+
+`pkg/dicom` must never import `pkg/imaging`, and an `pkg/imaging` subpackage must
+never import the `pkg/imaging` root.
 
 ### PixelData Structure
 
@@ -396,7 +407,7 @@ All components include comprehensive unit tests:
 go test ./pkg/imaging/...
 
 # Test specific codec
-go test ./pkg/imaging/codec -v
+go test ./pkg/dicom/codec -v
 
 # Test with coverage
 go test ./pkg/imaging/... -cover

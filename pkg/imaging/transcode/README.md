@@ -1,11 +1,14 @@
 # Codec and Dataset Transcoding
 
-The `imaging/codec` package owns only the frame-level codec SPI, native
-transfer-syntax codecs, and codec registration. This `dicom/transcode` package
+The `dicom/codec` package owns only the frame-level codec SPI, native
+transfer-syntax codecs, and codec registration. This `imaging/transcode` package
 owns Dataset-level transcoding, File Meta Information updates, Pixel Data VR
 selection, and lossy metadata history. Compressed codec implementations live in
 `go-dicom-codecs`; the dependency direction is always
 `go-dicom-codecs -> go-dicom`.
+
+`dicom/codec` sits in the core layer so the core data model can describe a frame
+without importing imaging, and `imaging/transcode` builds on top of it.
 
 ## Frame Contract
 
@@ -27,7 +30,7 @@ type FrameSink interface {
 
 `Frame` returns a caller-owned copy. `AddFrame` copies its input before the
 call returns. Both methods honor cancellation while copying. `FrameInfo` is
-passed by value and uses the shared value objects from `imaging/pixel`.
+passed by value and uses the shared value objects from `dicom/pixel`.
 
 An output codec must return an error from `SetFrameInfo` instead of ignoring a
 metadata update failure.
@@ -201,7 +204,7 @@ The transcoder handles that conversion per sample; callers should not mix an
 ## Verification
 
 ```powershell
-go test ./pkg/imaging/codec ./pkg/imaging/pixeldata ./pkg/dicom/transcode -count=1
+go test ./pkg/dicom/codec ./pkg/imaging/pixeldata ./pkg/imaging/transcode -count=1
 ```
 
 The tests cover frame ownership, cancellation, parameter ownership and

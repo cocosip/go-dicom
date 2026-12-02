@@ -24,8 +24,8 @@ cmd/ and examples/            command-line tools and runnable samples
 pkg/network  pkg/printing  pkg/media  pkg/sr
         \        |             |        /
          \       |             |       /
-            pkg/imaging  pkg/dicom/transcode
-                    \        /
+            pkg/imaging               imaging, codecs and dataset transcoding
+                    |
                     pkg/dicom          core data model (tags, VR, elements, dataset,
                         |              parser, writer, dictionary, UID, charset,
                         |              anonymizer, transfer syntax, serialization)
@@ -36,9 +36,14 @@ pkg/network  pkg/printing  pkg/media  pkg/sr
 - `pkg/io` is the lowest layer: byte buffers, endian conversion, and range-backed
   readers used by the parser and imaging code.
 - `pkg/dicom` is the core DICOM data model and file format. It builds on
-  `pkg/io` and has no dependency on imaging or networking.
+  `pkg/io` and has no dependency on imaging or networking. The pixel format and
+  codec contracts it needs (`pkg/dicom/pixel`, `pkg/dicom/codec`) live inside it
+  so this direction never has to be inverted.
 - Domain packages (`pkg/imaging`, `pkg/network`, `pkg/media`, `pkg/sr`,
   `pkg/printing`) build on `pkg/dicom` and, where needed, `pkg/io`.
+- `pkg/imaging` is the only package that turns frames into images, so dataset
+  transcoding (`pkg/imaging/transcode`) depends on the codec SPI instead of the
+  lower layer reaching up into imaging.
 - `pkg/logging` is standalone and is the single optional logging channel for all
   packages.
 
@@ -52,9 +57,11 @@ pkg/network  pkg/printing  pkg/media  pkg/sr
 | `pkg/dicom/parser`, `writer` | DICOM file reading and writing |
 | `pkg/dicom/dict`, `uid`, `transfer`, `charset`, `daterange` | Tag dictionary, standard UIDs, transfer syntaxes, character sets, date/time range matching |
 | `pkg/dicom/serialization`, `anonymizer` | JSON/XML serialization and de-identification profiles |
-| `pkg/dicom/encapsulated`, `transcode`, `parseable` | Encapsulated pixel data, dataset-level transcoding, parseable values |
-| `pkg/imaging/codec` | Image codec SPI and registry (native and external codecs) |
-| `pkg/imaging/pixel`, `pixeldata` | Pixel format value objects and frame-aware pixel data access |
+| `pkg/dicom/encapsulated`, `parseable`, `catalog`, `walk` | Encapsulated pixel data, parseable values, overlay registry, dataset walk observers |
+| `pkg/dicom/pixel`, `codec` | Pixel format value objects and the frame codec SPI, which must not depend on imaging |
+| `pkg/dicom/dicomlut` | LUT descriptor and LUT data decoding shared by imaging and dataset code |
+| `pkg/imaging/pixeldata` | Frame-aware pixel data access, windowing, palette conversion |
+| `pkg/imaging/transcode` | Dataset-level transcoding between transfer syntaxes |
 | `pkg/imaging/geometry`, `math3d`, `transform`, `interpolation` | Frame geometry, spatial primitives, transforms, sampling |
 | `pkg/imaging/lut`, `colorconv`, `render`, `reconstruction` | LUTs, color conversion, dataset-driven rendering, volume reconstruction and MPR |
 | `pkg/network/pdu`, `transport` | DUL PDU encode/decode and TCP/TLS transport |
@@ -75,7 +82,7 @@ pkg/network  pkg/printing  pkg/media  pkg/sr
   serializes elements, generates file meta information, and writes through
   `pkg/io`.
 - **Imaging**: `pkg/imaging/pixeldata` extracts frame-aware pixel data from a
-  dataset; `pkg/imaging/codec` and `pkg/dicom/transcode` handle (de)compression
+  dataset; `pkg/dicom/codec` and `pkg/imaging/transcode` handle (de)compression
   and transfer-syntax conversion; `pkg/imaging/render`, `lut`, and `colorconv`
   produce displayable images.
 - **Networking**: TCP/TLS transport carries DUL PDUs; association negotiation
@@ -90,7 +97,7 @@ pkg/network  pkg/printing  pkg/media  pkg/sr
 
 ## Extension points
 
-- **Codecs**: implement the `pkg/imaging/codec` SPI and register it; the registry
+- **Codecs**: implement the `pkg/dicom/codec` SPI and register it; the registry
   is what the transcode layer uses.
 - **Transfer syntaxes and UIDs**: the registries in `pkg/dicom/transfer` and
   `pkg/dicom/uid` describe supported syntaxes and SOP Classes.
@@ -109,8 +116,11 @@ pkg/network  pkg/printing  pkg/media  pkg/sr
   edit them by hand.
 - Dataset value access is centered on `pkg/dicom/dataset` accessors; pixel data
   ownership is centered on `pkg/imaging/pixeldata.Data`.
-- Dataset-level transcoding lives in `pkg/dicom/transcode`; the codec SPI lives in
-  `pkg/imaging/codec`; pixel format value objects live in `pkg/imaging/pixel`.
+- Dataset-level transcoding lives in `pkg/imaging/transcode`; the codec SPI lives
+  in `pkg/dicom/codec`; pixel format value objects live in `pkg/dicom/pixel`.
+- Frame pixel format is derived once by `pixeldata.FrameInfoFromDataset`; readers,
+  writers and the transcoder must use it instead of re-reading the image pixel
+  module, so their defaults cannot disagree.
 - Networking operations take a `context.Context` and honor configurable timeouts;
   errors are wrapped with `%w` so callers can use `errors.Is` / `errors.As`.
 - All packages log through the single optional `pkg/logging` channel and never
