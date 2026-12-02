@@ -10,7 +10,13 @@ import (
 	"github.com/cocosip/go-dicom/pkg/imaging/colorconv"
 )
 
-// PaletteColorLUT represents a palette color lookup table
+// PaletteColorLUT represents a palette color lookup table.
+//
+// Deprecated: palette colour conversion is performed inside
+// pixeldata.ConvertPaletteToRGBWithVRMode, which reads the LUT descriptors and
+// data straight from the dataset, so this standalone copy has no caller in this
+// module. It is retained unchanged so existing importers keep working and will be
+// removed in the next major version.
 type PaletteColorLUT struct {
 	// Size is the number of entries in the LUT (0 means 65536)
 	Size int

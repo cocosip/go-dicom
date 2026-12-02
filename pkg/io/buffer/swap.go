@@ -17,6 +17,11 @@ import (
 // Note: This is different from EndianByteBuffer:
 // - EndianByteBuffer converts between different endianness (little <-> big)
 // - SwapByteBuffer always swaps bytes regardless of machine endianness
+//
+// Deprecated: EndianByteBuffer covers every conversion this module performs,
+// including the GE private syntax that motivated SwapByteBuffer, so nothing here
+// has a purpose for new code. The type is retained unchanged so existing
+// importers keep working and will be removed in the next major version.
 type SwapByteBuffer struct {
 	internal ByteBuffer // The underlying buffer
 	unitSize int        // Number of bytes to swap as a unit (2, 4, etc.)
@@ -34,6 +39,11 @@ const maxSwapUnitSize = 1 << 20
 //   - unitSize: The number of bytes to swap as a unit (e.g., 2 for 16-bit swaps, 4 for 32-bit swaps)
 //
 // Returns an error if unitSize is invalid.
+// NewSwap returns a buffer that swaps bytes in units of unitSize.
+//
+// Deprecated: use the EndianByteBuffer constructors, which express the byte order
+// a transfer syntax actually requires. Retained for existing importers and
+// removed in the next major version together with SwapByteBuffer.
 func NewSwap(buffer ByteBuffer, unitSize int) (*SwapByteBuffer, error) {
 	if buffer == nil {
 		return nil, fmt.Errorf("buffer cannot be nil")
