@@ -241,7 +241,7 @@ func (s *Service) writePDVFragment(ctx context.Context, data []byte, contextID b
 	if len(data) == 0 {
 		return nil
 	}
-	pdvs := FragmentData(data, contextID, isCommand, maxPDULength)
+	pdvs := pdu.FragmentData(data, contextID, isCommand, maxPDULength)
 	if len(pdvs) == 0 {
 		part := "dataset"
 		if isCommand {
@@ -255,7 +255,7 @@ func (s *Service) writePDVFragment(ctx context.Context, data []byte, contextID b
 // writePDVGroups packs PDVs into P-DATA-TF PDUs and writes them in order.
 func (s *Service) writePDVGroups(ctx context.Context, pdvs []*PDV) error {
 	for _, pdvGroup := range s.groupPDVsIntoPDUs(pdvs) {
-		pduData, err := CreatePDataTFPDU(pdvGroup)
+		pduData, err := pdu.CreatePDataTFPDU(pdvGroup)
 		if err != nil {
 			return fmt.Errorf("failed to create P-DATA-TF PDU: %w", err)
 		}
@@ -513,7 +513,7 @@ func (s *Service) groupPDVsIntoPDUs(pdvs []*PDV) [][]*PDV {
 	for _, pdv := range pdvs {
 		// Calculate size of this PDV when encoded, including the PS3.8 E.1 pad
 		// byte the encoder adds for an odd-length payload.
-		pdvSize := pdv.encodedSize()
+		pdvSize := pdv.EncodedSize()
 
 		// Check if adding this PDV would exceed max PDU length
 		if currentSize+pdvSize > maxPDULength && len(currentGroup) > 0 {

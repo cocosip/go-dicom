@@ -1,7 +1,7 @@
 // Copyright (c) 2025 go-dicom authors.
 // Licensed under the MIT License.
 
-package imaging
+package render
 
 import (
 	"fmt"
@@ -243,24 +243,24 @@ func (o *DicomOverlayData) ApplyToImage(imageData []byte, width, height int, sam
 		case 1:
 			// Grayscale: blend with the average of the overlay color channels.
 			gray := uint8((uint16(overlayColor.R) + uint16(overlayColor.G) + uint16(overlayColor.B)) / 3)
-			result[i] = compositeOverlayChannel(result[i], gray, overlayColor.A)
+			result[i] = CompositeOverlayChannel(result[i], gray, overlayColor.A)
 		case 3:
 			// RGB: apply overlay color with alpha blending
 			idx := i * 3
 
-			result[idx] = compositeOverlayChannel(result[idx], overlayColor.R, overlayColor.A)
-			result[idx+1] = compositeOverlayChannel(result[idx+1], overlayColor.G, overlayColor.A)
-			result[idx+2] = compositeOverlayChannel(result[idx+2], overlayColor.B, overlayColor.A)
+			result[idx] = CompositeOverlayChannel(result[idx], overlayColor.R, overlayColor.A)
+			result[idx+1] = CompositeOverlayChannel(result[idx+1], overlayColor.G, overlayColor.A)
+			result[idx+2] = CompositeOverlayChannel(result[idx+2], overlayColor.B, overlayColor.A)
 		}
 	}
 
 	return result, nil
 }
 
-// compositeOverlayChannel blends overlay into base with straight-alpha
+// CompositeOverlayChannel blends overlay into base with straight-alpha
 // semantics: alpha 0 keeps base and alpha 255 replaces it. It is the single
 // compositing implementation shared by ApplyToImage and DicomImage overlays.
-func compositeOverlayChannel(base, overlay, alpha uint8) uint8 {
+func CompositeOverlayChannel(base, overlay, alpha uint8) uint8 {
 	if alpha == 0 {
 		return base
 	}

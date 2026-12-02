@@ -61,10 +61,11 @@ pkg/network  pkg/printing  pkg/media  pkg/sr
 | `pkg/dicom/pixel`, `codec` | Pixel format value objects and the frame codec SPI, which must not depend on imaging |
 | `pkg/dicom/dicomlut` | LUT descriptor and LUT data decoding shared by imaging and dataset code |
 | `pkg/imaging/pixeldata` | Frame-aware pixel data access, windowing, palette conversion |
+| `pkg/imaging/histogram` | Value histograms and percent/explicit window selection, with no imaging dependency |
 | `pkg/imaging/transcode` | Dataset-level transcoding between transfer syntaxes |
 | `pkg/imaging/geometry`, `math3d`, `transform`, `interpolation` | Frame geometry, spatial primitives, transforms, sampling |
-| `pkg/imaging/lut`, `colorconv`, `render`, `reconstruction` | LUTs, color conversion, dataset-driven rendering, volume reconstruction and MPR |
-| `pkg/network/pdu`, `transport` | DUL PDU encode/decode and TCP/TLS transport |
+| `pkg/imaging/lut`, `colorconv`, `render`, `reconstruction` | LUTs, color conversion, dataset-driven rendering (including overlay compositing), volume reconstruction and MPR |
+| `pkg/network/pdu`, `transport` | DUL PDU and PDV encode/decode, TCP/TLS transport |
 | `pkg/network/association`, `dimse`, `status` | Association negotiation, DIMSE messages, status codes |
 | `pkg/network/service`, `client`, `server` | Association-scoped DIMSE engine, SCU client, SCP server |
 | `pkg/network/observability` | Structured logs, lifecycle events, and metrics hooks |

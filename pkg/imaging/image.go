@@ -86,7 +86,7 @@ type DicomImage struct {
 
 	// Whether to show overlays
 	showOverlays            bool
-	overlays                []*DicomOverlayData
+	overlays                []*render.DicomOverlayData
 	overlayColor            colorconv.Color32
 	autoApplyLUTToAllFrames bool
 	grayscaleColorMaps      map[int][256]colorconv.Color32
@@ -1108,7 +1108,7 @@ func (img *DicomImage) Clone() *DicomImage {
 		pipelines:               make(map[int]render.Pipeline),
 		scale:                   img.scale,
 		showOverlays:            img.showOverlays,
-		overlays:                append([]*DicomOverlayData(nil), img.overlays...),
+		overlays:                append([]*render.DicomOverlayData(nil), img.overlays...),
 		overlayColor:            img.overlayColor,
 		autoApplyLUTToAllFrames: img.autoApplyLUTToAllFrames,
 		grayscaleColorMaps:      make(map[int][256]colorconv.Color32, len(img.grayscaleColorMaps)),

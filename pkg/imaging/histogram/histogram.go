@@ -1,7 +1,7 @@
 // Copyright (c) 2026 go-dicom contributors.
 // Licensed under the MIT License.
 
-package imaging
+package histogram
 
 import "fmt"
 

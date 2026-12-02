@@ -1,13 +1,11 @@
 // Copyright (c) 2025 go-dicom contributors.
 // Licensed under the MIT License.
 
-package service
+package pdu
 
 import (
 	"encoding/binary"
 	"fmt"
-
-	"github.com/cocosip/go-dicom/pkg/network/pdu"
 )
 
 // PDV (Presentation Data Value) represents a DICOM data fragment.
@@ -43,11 +41,11 @@ func (p *PDV) payloadSize() int {
 	return len(p.Data)
 }
 
-// encodedSize returns the number of bytes the PDV occupies on the wire.
-func (p *PDV) encodedSize() int { return 6 + p.payloadSize() }
+// EncodedSize returns the number of bytes the PDV occupies on the wire.
+func (p *PDV) EncodedSize() int { return 6 + p.payloadSize() }
 
 // encodeInto writes the PDV into dst and returns the number of bytes written.
-// dst must be at least encodedSize() bytes long.
+// dst must be at least EncodedSize() bytes long.
 func (p *PDV) encodeInto(dst []byte) int {
 	// PDV length covers context ID + control header + data. The fragment size is
 	// bounded by the negotiated maximum PDU length, so it always fits in uint32.
@@ -74,7 +72,7 @@ func (p *PDV) encodeInto(dst []byte) int {
 
 // Encode encodes the PDV into bytes for transmission.
 func (p *PDV) Encode() []byte {
-	buf := make([]byte, p.encodedSize())
+	buf := make([]byte, p.EncodedSize())
 	p.encodeInto(buf)
 	return buf
 }
@@ -117,7 +115,7 @@ func DecodePDV(data []byte) (*PDV, error) {
 }
 
 // CreatePDataTFPDU creates a P-DATA-TF PDU from a list of PDVs.
-func CreatePDataTFPDU(pdvs []*PDV) (*pdu.RawPDU, error) {
+func CreatePDataTFPDU(pdvs []*PDV) (*RawPDU, error) {
 	if len(pdvs) == 0 {
 		return nil, fmt.Errorf("no PDVs to encode")
 	}
@@ -126,7 +124,7 @@ func CreatePDataTFPDU(pdvs []*PDV) (*pdu.RawPDU, error) {
 	// final buffer (previously each PDV was encoded twice).
 	totalSize := 0
 	for _, pdv := range pdvs {
-		totalSize += pdv.encodedSize()
+		totalSize += pdv.EncodedSize()
 	}
 
 	// Create buffer
@@ -138,18 +136,18 @@ func CreatePDataTFPDU(pdvs []*PDV) (*pdu.RawPDU, error) {
 		offset += pdv.encodeInto(buf[offset:])
 	}
 
-	return &pdu.RawPDU{
-		Type: pdu.TypePDataTF,
+	return &RawPDU{
+		Type: TypePDataTF,
 		Data: buf,
 	}, nil
 }
 
-// ParsePDataTFPDU parses PDVs from a P-DATA-TF PDU.
-func ParsePDataTFPDU(p *pdu.RawPDU) ([]*PDV, error) {
+// ParsePDataTFPDU parses PDVs from a P-DATA-TF
+func ParsePDataTFPDU(p *RawPDU) ([]*PDV, error) {
 	if p == nil {
 		return nil, fmt.Errorf("P-DATA-TF PDU is nil")
 	}
-	if p.Type != pdu.TypePDataTF {
+	if p.Type != TypePDataTF {
 		return nil, fmt.Errorf("not a P-DATA-TF PDU: type=%d", p.Type)
 	}
 	if len(p.Data) == 0 {

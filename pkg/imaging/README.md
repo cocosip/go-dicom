@@ -152,18 +152,23 @@ retaining the requested share of the total count; an explicit window selects
 an inclusive absolute bin range:
 
 ```go
-histogram, err := imaging.NewHistogram(minimum, maximum)
+import "github.com/cocosip/go-dicom/pkg/imaging/histogram"
+
+hist, err := histogram.NewHistogram(minimum, maximum)
 if err != nil {
     return err
 }
 for _, value := range samples {
-    histogram.Add(value)
+    hist.Add(value)
 }
-if err := histogram.ApplyPercentWindow(95); err != nil {
+if err := hist.ApplyPercentWindow(95); err != nil {
     return err
 }
-start, end := histogram.WindowStart(), histogram.WindowEnd()
+start, end := hist.WindowStart(), hist.WindowEnd()
 ```
+
+The histogram has no dependency on the imaging pipeline, so it lives in its own
+package and can be used without pulling in `pkg/imaging`.
 
 See executable [`ExampleHistogram.ApplyPercentWindow`](histogram_example_test.go).
 

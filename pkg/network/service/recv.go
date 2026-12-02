@@ -326,7 +326,7 @@ func (s *Service) processReceivedMessage(commandData, datasetData []byte, transf
 func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, reassembly *dimseReassembly) error {
 	fragments := reassembly.fragments
 	// Parse PDVs from P-DATA-TF PDU
-	pdvs, err := ParsePDataTFPDU(rawPDU)
+	pdvs, err := pdu.ParsePDataTFPDU(rawPDU)
 	if err != nil {
 		return fmt.Errorf("failed to parse P-DATA-TF PDU: %w", err)
 	}

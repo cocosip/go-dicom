@@ -17,11 +17,12 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/imaging/colorconv"
 	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
+	"github.com/cocosip/go-dicom/pkg/imaging/render"
 )
 
-func imageOverlays(ds *dataset.Dataset, pixelData *pixeldata.Data) []*DicomOverlayData {
-	var overlays []*DicomOverlayData
-	for _, group := range OverlayGroupNumbers() {
+func imageOverlays(ds *dataset.Dataset, pixelData *pixeldata.Data) []*render.DicomOverlayData {
+	var overlays []*render.DicomOverlayData
+	for _, group := range render.OverlayGroupNumbers() {
 		rows, err := ds.GetUInt16(tag.New(group, 0x0010), 0)
 		if err != nil {
 			continue
@@ -30,7 +31,7 @@ func imageOverlays(ds *dataset.Dataset, pixelData *pixeldata.Data) []*DicomOverl
 		if err != nil {
 			continue
 		}
-		overlay := NewDicomOverlayData(group)
+		overlay := render.NewDicomOverlayData(group)
 		overlay.Rows = int(rows)
 		overlay.Columns = int(columns)
 		overlay.OriginRow = 1
@@ -90,7 +91,7 @@ func imageOverlays(ds *dataset.Dataset, pixelData *pixeldata.Data) []*DicomOverl
 	return overlays
 }
 
-func extractEmbeddedOverlay(pixelData *pixeldata.Data, overlay *DicomOverlayData) []byte {
+func extractEmbeddedOverlay(pixelData *pixeldata.Data, overlay *render.DicomOverlayData) []byte {
 	bytesPerSample := pixelData.Info.BytesAllocated()
 	if bytesPerSample != 1 && bytesPerSample != 2 && bytesPerSample != 4 {
 		return nil
@@ -122,7 +123,7 @@ func extractEmbeddedOverlay(pixelData *pixeldata.Data, overlay *DicomOverlayData
 			}
 		}
 	}
-	packed := NewDicomOverlayData(overlay.Group)
+	packed := render.NewDicomOverlayData(overlay.Group)
 	packed.Rows = overlay.Rows
 	packed.Columns = overlay.Columns
 	packed.NumberOfFrames = overlay.NumberOfFrames
@@ -135,7 +136,7 @@ func extractEmbeddedOverlay(pixelData *pixeldata.Data, overlay *DicomOverlayData
 func (img *DicomImage) applyOverlays(source image.Image, frame int) image.Image {
 	img.mu.RLock()
 	show := img.showOverlays
-	overlays := append([]*DicomOverlayData(nil), img.overlays...)
+	overlays := append([]*render.DicomOverlayData(nil), img.overlays...)
 	overlayColor := img.overlayColor
 	img.mu.RUnlock()
 	if !show || len(overlays) == 0 || overlayColor.A == 0 {
@@ -146,7 +147,7 @@ func (img *DicomImage) applyOverlays(source image.Image, frame int) image.Image 
 	// out-of-range frame or an all-zero overlay must leave the image (and its
 	// concrete type) untouched.
 	type visibleOverlay struct {
-		overlay *DicomOverlayData
+		overlay *render.DicomOverlayData
 		data    []byte
 	}
 	visible := make([]visibleOverlay, 0, len(overlays))
@@ -184,10 +185,10 @@ func (img *DicomImage) applyOverlays(source image.Image, frame int) image.Image 
 				if image.Pt(x, y).In(destination.Bounds()) {
 					base := color.NRGBAModel.Convert(destination.At(x, y)).(color.NRGBA)
 					destination.Set(x, y, color.NRGBA{
-						R: compositeOverlayChannel(base.R, overlayColor.R, overlayColor.A),
-						G: compositeOverlayChannel(base.G, overlayColor.G, overlayColor.A),
-						B: compositeOverlayChannel(base.B, overlayColor.B, overlayColor.A),
-						A: compositeOverlayChannel(base.A, 255, overlayColor.A),
+						R: render.CompositeOverlayChannel(base.R, overlayColor.R, overlayColor.A),
+						G: render.CompositeOverlayChannel(base.G, overlayColor.G, overlayColor.A),
+						B: render.CompositeOverlayChannel(base.B, overlayColor.B, overlayColor.A),
+						A: render.CompositeOverlayChannel(base.A, 255, overlayColor.A),
 					})
 				}
 			}

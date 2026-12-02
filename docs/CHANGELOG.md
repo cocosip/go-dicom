@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **network/service**: `Settings` describes the connection-level configuration shared by client and server, so a new setting is wired once instead of in both endpoints.
 - **network/association**: converting a user identity to and from its PDU form happens in one place, which removes the manual bool-to-byte adapters at each call site.
 - **network/status**: the `N*` status codes alias their DIMSE equivalents instead of redefining the same code and description.
+- **network/pdu**: the P-DATA-TF value codec (`PDV`, `DecodePDV`, `CreatePDataTFPDU`, `ParsePDataTFPDU`, `FragmentData`) moved from `network/service` to the DUL layer it belongs to, so `pdu` is no longer missing a piece of its own protocol and `service` stops owning wire encoding. `PDV.encodedSize` is now the exported `PDV.EncodedSize`.
+- **imaging**: `Histogram` moved to `pkg/imaging/histogram` and overlay data moved to `pkg/imaging/render`. Neither depended on the imaging root, so both could be used without building the image pipeline.
 - **dicom/parser**: the two element readers (`readElementWithPrivateCreators`, `readElementWithTag`) share one `readElementBody`; the 48-line copy is gone.
 - **network/service**: a DIMSE command set is encoded once and its CommandGroupLength value is patched in place instead of encoding the whole set twice on every send.
 - **dicom/serialization**: the eight numeric JSON array writers share one generic implementation; only the per-VR value formatting remains.
@@ -72,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **dicom/dataset/rules**: the package has no caller inside this module and duplicates behaviour that `anonymizer` and `dataset` now provide directly. It is kept unchanged so existing importers keep building and is removed in the next major version.
 - **io/buffer**: `NewSwap` and `SwapByteBuffer`. `EndianByteBuffer` covers every conversion this module performs, including the GE private syntax that motivated the type. Kept for existing importers and removed in the next major version.
 - **imaging**: `PaletteColorLUT` and its constructors. Palette conversion inside `pixeldata` reads the LUT descriptors and data straight from the dataset, so the standalone copy has no caller. Kept for existing importers and removed in the next major version.
+- **network/service, imaging**: the `service.PDV` helpers now live in `pkg/network/pdu`, and `imaging.Histogram`, `imaging.NewHistogram`, `imaging.DicomOverlayData`, `imaging.NewDicomOverlayData`, `imaging.OverlayType`, `imaging.OverlayGraphics`, `imaging.OverlayROI` and `imaging.OverlayGroupNumbers` now live in `pkg/imaging/histogram` and `pkg/imaging/render`. The old names remain as aliases or wrappers with a `Deprecated:` note and are removed in the next major version; update the import path to silence the warning.
 
 ## [v0.9.0] - 2026-11-09
 

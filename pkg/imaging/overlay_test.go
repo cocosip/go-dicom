@@ -16,6 +16,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/imaging/colorconv"
 	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
+	"github.com/cocosip/go-dicom/pkg/imaging/render"
 )
 
 // TestOverlayDataOtherWordBytesAreSwappedForBigEndian verifies IMG-14: Overlay
@@ -48,11 +49,11 @@ func TestOverlayDataOtherWordBytesAreSwappedForBigEndian(t *testing.T) {
 
 func TestOverlayType_String(t *testing.T) {
 	testCases := []struct {
-		overlayType OverlayType
+		overlayType render.OverlayType
 		expected    string
 	}{
-		{OverlayGraphics, "Graphics"},
-		{OverlayROI, "ROI"},
+		{render.OverlayGraphics, "Graphics"},
+		{render.OverlayROI, "ROI"},
 	}
 
 	for _, tc := range testCases {
@@ -64,7 +65,7 @@ func TestOverlayType_String(t *testing.T) {
 }
 
 func TestNewDicomOverlayData(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 
 	if overlay.Group != 0x6000 {
 		t.Errorf("Expected Group=0x6000, got 0x%X", overlay.Group)
@@ -95,7 +96,7 @@ func TestDicomOverlayData_IsValid(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			overlay := NewDicomOverlayData(tc.group)
+			overlay := render.NewDicomOverlayData(tc.group)
 			result := overlay.IsValid()
 			if result != tc.expected {
 				t.Errorf("IsValid for group 0x%X: expected %v, got %v",
@@ -106,7 +107,7 @@ func TestDicomOverlayData_IsValid(t *testing.T) {
 }
 
 func TestDicomOverlayData_UnpackedDataSize(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 512
 	overlay.Columns = 512
 	overlay.NumberOfFrames = 1
@@ -129,7 +130,7 @@ func TestDicomOverlayData_UnpackedDataSize(t *testing.T) {
 }
 
 func TestDicomOverlayData_PackedDataSize(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 100
 	overlay.Columns = 100
 	overlay.NumberOfFrames = 1
@@ -155,7 +156,7 @@ func TestDicomOverlayData_PackedDataSize(t *testing.T) {
 }
 
 func TestDicomOverlayData_PackUnpack(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 4
 	overlay.Columns = 4
 	overlay.NumberOfFrames = 1
@@ -199,7 +200,7 @@ func TestDicomOverlayData_PackUnpack(t *testing.T) {
 }
 
 func TestDicomOverlayData_PackData_InvalidSize(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 4
 	overlay.Columns = 4
 	overlay.NumberOfFrames = 1
@@ -214,7 +215,7 @@ func TestDicomOverlayData_PackData_InvalidSize(t *testing.T) {
 }
 
 func TestDicomOverlayData_GetFrame(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 2
 	overlay.Columns = 2
 	overlay.NumberOfFrames = 2
@@ -262,7 +263,7 @@ func TestDicomOverlayData_GetFrame(t *testing.T) {
 }
 
 func TestDicomOverlayData_ApplyToImage_Grayscale(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 4
 	overlay.Columns = 4
 	overlay.NumberOfFrames = 1
@@ -301,7 +302,7 @@ func TestDicomOverlayData_ApplyToImage_Grayscale(t *testing.T) {
 }
 
 func TestDicomOverlayData_ApplyToImage_RGB(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 2
 	overlay.Columns = 2
 	overlay.NumberOfFrames = 1
@@ -327,7 +328,7 @@ func TestDicomOverlayData_ApplyToImage_RGB(t *testing.T) {
 }
 
 func TestDicomOverlayData_ApplyToImage_DimensionMismatch(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 4
 	overlay.Columns = 4
 
@@ -343,7 +344,7 @@ func TestDicomOverlayData_ApplyToImage_DimensionMismatch(t *testing.T) {
 }
 
 func TestOverlayGroupNumbers(t *testing.T) {
-	groups := OverlayGroupNumbers()
+	groups := render.OverlayGroupNumbers()
 
 	if len(groups) != 128 {
 		t.Errorf("Expected 128 overlay groups, got %d", len(groups))
@@ -367,7 +368,7 @@ func TestOverlayGroupNumbers(t *testing.T) {
 }
 
 func TestDicomOverlayData_ApplyToImageAlpha(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 2
 	overlay.Columns = 2
 	if err := overlay.PackData([]byte{255, 0, 0, 0}); err != nil {
@@ -422,7 +423,7 @@ func TestDicomOverlayData_ApplyToImageAlpha(t *testing.T) {
 }
 
 func TestDicomOverlayData_ApplyToImageUsesFirstFrame(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 2
 	overlay.Columns = 2
 	overlay.NumberOfFrames = 2
@@ -444,7 +445,7 @@ func TestDicomOverlayData_ApplyToImageUsesFirstFrame(t *testing.T) {
 }
 
 func TestApplyOverlaysBlendsAlpha(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 2
 	overlay.Columns = 2
 	overlay.OriginRow = 1
@@ -472,7 +473,7 @@ func TestApplyOverlaysBlendsAlpha(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			img := &DicomImage{
 				showOverlays: true,
-				overlays:     []*DicomOverlayData{overlay},
+				overlays:     []*render.DicomOverlayData{overlay},
 				overlayColor: test.rgb,
 			}
 			result := img.applyOverlays(source, 0)
@@ -491,7 +492,7 @@ func TestApplyOverlaysBlendsAlpha(t *testing.T) {
 // an overlay without Number of Frames in Overlay or Image Frame Origin applies
 // to all frames of a multi-frame image.
 func TestApplyOverlaysSingleFrameOverlayCoversEveryFrame(t *testing.T) {
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows = 2
 	overlay.Columns = 2
 	overlay.OriginRow = 1
@@ -503,7 +504,7 @@ func TestApplyOverlaysSingleFrameOverlayCoversEveryFrame(t *testing.T) {
 	source := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	img := &DicomImage{
 		showOverlays: true,
-		overlays:     []*DicomOverlayData{overlay},
+		overlays:     []*render.DicomOverlayData{overlay},
 		overlayColor: colorconv.NewColor32(255, 255, 0, 0),
 	}
 
@@ -520,13 +521,13 @@ func TestApplyOverlaysSingleFrameOverlayCoversEveryFrame(t *testing.T) {
 // contribute pixels (no set bits, frame out of range, transparent color) does
 // not force an RGBA copy of the image.
 func TestApplyOverlaysKeepsSourceWhenNothingDraws(t *testing.T) {
-	blank := NewDicomOverlayData(0x6000)
+	blank := render.NewDicomOverlayData(0x6000)
 	blank.Rows, blank.Columns = 2, 2
 	blank.OriginRow, blank.OriginColumn = 1, 1
 	blank.ImageFrameOrigin = 1
 	blank.Data = []byte{0}
 
-	outOfRange := NewDicomOverlayData(0x6002)
+	outOfRange := render.NewDicomOverlayData(0x6002)
 	outOfRange.Rows, outOfRange.Columns = 2, 2
 	outOfRange.OriginRow, outOfRange.OriginColumn = 1, 1
 	outOfRange.ImageFrameOrigin = 5
@@ -535,7 +536,7 @@ func TestApplyOverlaysKeepsSourceWhenNothingDraws(t *testing.T) {
 		t.Fatalf("PackData() error = %v", err)
 	}
 
-	marked := NewDicomOverlayData(0x6004)
+	marked := render.NewDicomOverlayData(0x6004)
 	marked.Rows, marked.Columns = 2, 2
 	marked.OriginRow, marked.OriginColumn = 1, 1
 	marked.ImageFrameOrigin = 1
@@ -545,12 +546,12 @@ func TestApplyOverlaysKeepsSourceWhenNothingDraws(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		overlays []*DicomOverlayData
+		overlays []*render.DicomOverlayData
 		color    colorconv.Color32
 	}{
-		{"blank overlay", []*DicomOverlayData{blank}, colorconv.NewColor32(255, 255, 255, 255)},
-		{"overlay frame out of range", []*DicomOverlayData{outOfRange}, colorconv.NewColor32(255, 255, 255, 255)},
-		{"transparent overlay color", []*DicomOverlayData{marked}, colorconv.NewColor32(0, 255, 255, 255)},
+		{"blank overlay", []*render.DicomOverlayData{blank}, colorconv.NewColor32(255, 255, 255, 255)},
+		{"overlay frame out of range", []*render.DicomOverlayData{outOfRange}, colorconv.NewColor32(255, 255, 255, 255)},
+		{"transparent overlay color", []*render.DicomOverlayData{marked}, colorconv.NewColor32(0, 255, 255, 255)},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -583,7 +584,7 @@ func TestOneBitImageWithOverlayScalesNearestNeighbor(t *testing.T) {
 		t.Fatalf("pixeldata.NewFromBytes() error = %v", err)
 	}
 
-	overlay := NewDicomOverlayData(0x6000)
+	overlay := render.NewDicomOverlayData(0x6000)
 	overlay.Rows, overlay.Columns = height, width
 	overlay.OriginRow, overlay.OriginColumn = 1, 1
 	overlay.ImageFrameOrigin = 1
@@ -594,7 +595,7 @@ func TestOneBitImageWithOverlayScalesNearestNeighbor(t *testing.T) {
 	}
 
 	dicomImage := NewDicomImage(pixelData)
-	dicomImage.overlays = []*DicomOverlayData{overlay}
+	dicomImage.overlays = []*render.DicomOverlayData{overlay}
 	dicomImage.overlayColor = colorconv.NewColor32(255, 255, 0, 0)
 	dicomImage.SetScale(2)
 
@@ -625,7 +626,7 @@ func TestOneBitImageWithOverlayScalesNearestNeighbor(t *testing.T) {
 // TestApplyToImageRejectsShortBuffers verifies the composited buffer is checked
 // against the whole image instead of panicking on the first marked pixel.
 func TestApplyToImageRejectsShortBuffers(t *testing.T) {
-	grayOverlay := NewDicomOverlayData(0x6000)
+	grayOverlay := render.NewDicomOverlayData(0x6000)
 	grayOverlay.Rows, grayOverlay.Columns = 2, 2
 	if err := grayOverlay.PackData([]byte{255, 0, 0, 255}); err != nil {
 		t.Fatalf("PackData() error = %v", err)
@@ -634,7 +635,7 @@ func TestApplyToImageRejectsShortBuffers(t *testing.T) {
 		t.Fatal("ApplyToImage() with a short gray buffer = nil error, want a length error")
 	}
 
-	rgbOverlay := NewDicomOverlayData(0x6002)
+	rgbOverlay := render.NewDicomOverlayData(0x6002)
 	rgbOverlay.Rows, rgbOverlay.Columns = 1, 1
 	if err := rgbOverlay.PackData([]byte{255}); err != nil {
 		t.Fatalf("PackData() error = %v", err)

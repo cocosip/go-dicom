@@ -1,15 +1,13 @@
 // Copyright (c) 2025 go-dicom contributors.
 // Licensed under the MIT License.
 
-package service
+package pdu
 
 import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
 	"testing"
-
-	"github.com/cocosip/go-dicom/pkg/network/pdu"
 )
 
 // TestParsePDataTFRejectsOversizedPDVLength verifies a crafted PDV length that
@@ -21,7 +19,7 @@ func TestParsePDataTFRejectsOversizedPDVLength(t *testing.T) {
 	data[4] = 0x01 // presentation context ID
 	data[5] = 0x03 // control header
 
-	if _, err := ParsePDataTFPDU(pdu.NewRawPDU(pdu.TypePDataTF, data)); err == nil {
+	if _, err := ParsePDataTFPDU(NewRawPDU(TypePDataTF, data)); err == nil {
 		t.Fatal("ParsePDataTFPDU() accepted an oversized PDV length")
 	}
 }
@@ -190,7 +188,7 @@ func TestCreatePDataTFPDU(t *testing.T) {
 		t.Fatalf("CreatePDataTFPDU failed: %v", err)
 	}
 
-	if pduData.Type != pdu.TypePDataTF {
+	if pduData.Type != TypePDataTF {
 		t.Errorf("Expected PDU type P-DATA-TF, got %d", pduData.Type)
 	}
 
@@ -266,7 +264,7 @@ func TestParsePDataTFPDU(t *testing.T) {
 }
 
 func TestParsePDataTFPDURejectsEmptyPDU(t *testing.T) {
-	if _, err := ParsePDataTFPDU(pdu.NewRawPDU(pdu.TypePDataTF, nil)); err == nil {
+	if _, err := ParsePDataTFPDU(NewRawPDU(TypePDataTF, nil)); err == nil {
 		t.Fatal("ParsePDataTFPDU() error = nil, want missing PDV error")
 	}
 }
@@ -383,7 +381,7 @@ func TestFragmentDataEncodesOddPayloadWithoutCopy(t *testing.T) {
 
 // TestFragmentDataOddPayloadFitsMaximumPDULength verifies the pad byte counts
 // against the negotiated maximum: a maximum-sized odd fragment plus its pad
-// stays within the limit instead of being packed into an oversized PDU.
+// stays within the limit instead of being packed into an oversized
 func TestFragmentDataOddPayloadFitsMaximumPDULength(t *testing.T) {
 	const (
 		maxPDULength  = 16 // 6-byte PDV header + 10 data bytes
