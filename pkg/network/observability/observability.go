@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/cocosip/go-dicom/pkg/network/pdu"
 )
 
 // ConnectionID uniquely identifies a connection within the current process.
@@ -225,22 +227,22 @@ func (context PresentationContext) String() string {
 		context.ID, abstractSyntax, transferSyntaxes, presentationContextResultName(context.Result))
 }
 
-// notNegotiatedResult marks a context that was proposed but never answered.
-const notNegotiatedResult byte = 0xFF
-
+// presentationContextResultName renders a PS3.8 Table 9-18 result code. The
+// codes come from pdu so there is one source of truth for their values; the
+// wording is deliberately log-friendly rather than the PDU wording.
 func presentationContextResultName(result byte) string {
 	switch result {
-	case 0:
+	case pdu.ResultAcceptance:
 		return "acceptance"
-	case 1:
+	case pdu.ResultUserRejection:
 		return "user-rejection"
-	case 2:
+	case pdu.ResultNoReason:
 		return "no-reason"
-	case 3:
+	case pdu.ResultAbstractSyntaxNotSupported:
 		return "abstract-syntax-not-supported"
-	case 4:
+	case pdu.ResultTransferSyntaxesNotSupported:
 		return "transfer-syntaxes-not-supported"
-	case notNegotiatedResult:
+	case pdu.ResultNotNegotiated:
 		return "not-negotiated"
 	default:
 		return fmt.Sprintf("unknown(%d)", result)

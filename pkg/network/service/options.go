@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cocosip/go-dicom/pkg/dicom/transcode"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
+	"github.com/cocosip/go-dicom/pkg/imaging/transcode"
 	"github.com/cocosip/go-dicom/pkg/network/association"
 	"github.com/cocosip/go-dicom/pkg/network/dimse"
 	"github.com/cocosip/go-dicom/pkg/network/observability"
@@ -24,6 +24,59 @@ const DefaultReadTimeout = 5 * time.Minute
 
 // Option configures a Service.
 type Option func(*serviceConfig)
+
+// Settings is the connection-level configuration a client or server shares with
+// every Service it creates. Both endpoints configure these fields identically,
+// so they live in one value object: a new setting is added once and cannot be
+// wired on one side only.
+type Settings struct {
+	ConnectionID              observability.ConnectionID
+	EventObserver             observability.EventObserver
+	MetricsObserver           observability.MetricsObserver
+	TranscodeManager          *transcode.Manager
+	TransferSyntaxRegistry    *transfer.Registry
+	ImplementationClassUID    string
+	ImplementationVersionName string
+	MaxPDULength              uint32
+	MaxMessageSize            uint32
+	RequestTimeout            time.Duration
+	ReadTimeout               time.Duration
+	WriteTimeout              time.Duration
+	SupportedSOPClasses       []string
+	AsynchronousOperations    *association.AsynchronousOperationsWindow
+	AssociationRequestor      bool
+}
+
+// Options returns the service options described by s.
+func (s Settings) Options() []Option {
+	options := []Option{
+		WithConnectionID(s.ConnectionID),
+		WithTranscodeManager(s.TranscodeManager),
+		WithTransferSyntaxRegistry(s.TransferSyntaxRegistry),
+		WithEventObserver(s.EventObserver),
+		WithMetricsObserver(s.MetricsObserver),
+		WithMaxPDULength(s.MaxPDULength),
+		WithMaxMessageSize(s.MaxMessageSize),
+		WithImplementationClassUID(s.ImplementationClassUID),
+		WithImplementationVersionName(s.ImplementationVersionName),
+		WithRequestTimeout(s.RequestTimeout),
+		WithReadTimeout(s.ReadTimeout),
+		WithWriteTimeout(s.WriteTimeout),
+	}
+	if len(s.SupportedSOPClasses) != 0 {
+		options = append(options, WithSupportedSOPClasses(s.SupportedSOPClasses...))
+	}
+	if s.AsynchronousOperations != nil {
+		options = append(options, WithAsynchronousOperations(
+			s.AsynchronousOperations.MaxInvokedOperations,
+			s.AsynchronousOperations.MaxPerformedOperations,
+		))
+	}
+	if s.AssociationRequestor {
+		options = append(options, WithAssociationRequestor(true))
+	}
+	return options
+}
 
 // serviceConfig contains configuration options for a DICOM service.
 type serviceConfig struct {

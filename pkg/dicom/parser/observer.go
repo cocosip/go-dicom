@@ -1,23 +1,18 @@
-// Copyright (c) 2025 go-dicom contributors.
+// Copyright (c) 2026 go-dicom contributors.
 // Licensed under the MIT License.
 
 package parser
 
 import (
-	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
-	"github.com/cocosip/go-dicom/pkg/dicom/tag"
+	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 )
 
 // SequenceItemPosition describes the physical location of a parsed sequence item.
 // Offset is the absolute byte position of the item's (FFFE,E000) tag.
-type SequenceItemPosition struct {
-	SequenceTag *tag.Tag
-	Item        *dataset.Dataset
-	Offset      uint64
-}
+type SequenceItemPosition = walk.SequenceItemPosition
 
 // SequenceItemObserver receives sequence item positions as items are parsed.
-type SequenceItemObserver func(SequenceItemPosition) error
+type SequenceItemObserver = walk.SequenceItemObserver
 
 // WithSequenceItemObserver reports the absolute position of each parsed sequence item.
 // Deflated transfer syntaxes are not supported because compressed stream positions do

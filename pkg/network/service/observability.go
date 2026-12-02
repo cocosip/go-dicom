@@ -747,8 +747,8 @@ func applyUserInformation(info *observability.Association, userInfo *pdu.UserInf
 	info.ImplementationVersionName = userInfo.ImplementationVersionName
 	info.MaxPDULength = userInfo.MaximumLength
 	if userInfo.AsynchronousOperations != nil {
-		info.AsyncOpsInvoked = userInfo.AsynchronousOperations.MaximumNumberOperationsInvoked
-		info.AsyncOpsPerformed = userInfo.AsynchronousOperations.MaximumNumberOperationsPerformed
+		info.AsyncOpsInvoked = userInfo.AsynchronousOperations.MaxInvokedOperations
+		info.AsyncOpsPerformed = userInfo.AsynchronousOperations.MaxPerformedOperations
 	}
 }
 

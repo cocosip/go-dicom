@@ -43,6 +43,16 @@ func (e *UnsupportedValueError) Error() string {
 // CanonicalStrings returns individual DICOM values in a deterministic text
 // representation. It rejects containers and bulk binary values.
 func CanonicalStrings(elem Element) ([]string, error) {
+	return StringValues(elem, "")
+}
+
+// StringValues returns individual DICOM values as text. tagFormat selects the
+// rendering of AT values and follows tag.Tag.Format; an empty format uses the
+// default attribute tag form. It rejects containers and bulk binary values.
+//
+// It is the single per-type dispatcher behind CanonicalStrings and the XML
+// serializer, so a new element type is registered once.
+func StringValues(elem Element, tagFormat string) ([]string, error) {
 	if elem == nil {
 		return nil, unsupportedValue(elem)
 	}
@@ -107,7 +117,11 @@ func CanonicalStrings(elem Element) ([]string, error) {
 			if attributeTag == nil {
 				return nil, fmt.Errorf("attribute tag value %d is nil", index)
 			}
-			result[index] = attributeTag.String()
+			if tagFormat == "" {
+				result[index] = attributeTag.String()
+			} else {
+				result[index] = attributeTag.Format(tagFormat)
+			}
 		}
 		return result, nil
 	default:

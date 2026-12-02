@@ -80,6 +80,9 @@ const (
 	ResultNoReason                     byte = 2
 	ResultAbstractSyntaxNotSupported   byte = 3
 	ResultTransferSyntaxesNotSupported byte = 4
+	// ResultNotNegotiated is a local sentinel for a proposed context that was
+	// never answered. It is never encoded on the wire.
+	ResultNotNegotiated byte = 0xFF
 )
 
 // ResultString returns the string representation of a result code.
@@ -95,6 +98,8 @@ func ResultString(result byte) string {
 		return "Abstract Syntax Not Supported (Provider Rejection)"
 	case ResultTransferSyntaxesNotSupported:
 		return "Transfer Syntaxes Not Supported (Provider Rejection)"
+	case ResultNotNegotiated:
+		return "Not Negotiated"
 	default:
 		return fmt.Sprintf("Unknown(0x%02X)", result)
 	}
@@ -136,7 +141,7 @@ func (pc PresentationContextAC) String() string {
 func NewAAssociateAC() *AAssociateAC {
 	return &AAssociateAC{
 		ProtocolVersion:      0x0001,
-		ApplicationContext:   applicationContextUID, // DICOM Application Context
+		ApplicationContext:   ApplicationContextUID, // DICOM Application Context
 		PresentationContexts: make([]PresentationContextAC, 0),
 		UserInformation: &UserInformation{
 			MaximumLength:          16384, // Default 16KB

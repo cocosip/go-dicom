@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cocosip/go-dicom/pkg/dicom/transcode"
+	"github.com/cocosip/go-dicom/pkg/dicom/codec"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
-	"github.com/cocosip/go-dicom/pkg/imaging/codec"
+	"github.com/cocosip/go-dicom/pkg/imaging/transcode"
 	"github.com/cocosip/go-dicom/pkg/network/association"
 	"github.com/cocosip/go-dicom/pkg/network/dimse"
 	"github.com/cocosip/go-dicom/pkg/network/observability"
@@ -1060,25 +1060,28 @@ func (s *Server) untrackPendingConnection(id string) {
 	s.connectionsMu.Unlock()
 }
 
-func (s *Server) serviceOptionsForConnection(connectionID observability.ConnectionID) []service.Option {
-	userInfo := s.buildUserInformation()
-	return []service.Option{
-		service.WithConnectionID(connectionID),
-		service.WithTranscodeManager(s.config.TranscodeManager),
-		service.WithTransferSyntaxRegistry(s.config.TransferSyntaxRegistry),
-		service.WithEventObserver(s.config.EventObserver),
-		service.WithMetricsObserver(s.config.MetricsObserver),
-		service.WithMaxPDULength(s.config.MaxPDULength),
-		service.WithMaxMessageSize(s.config.MaxMessageSize),
-		service.WithSupportedSOPClasses(s.config.SupportedSOPClasses...),
-		service.WithImplementationClassUID(userInfo.ImplementationClassUID),
-		service.WithImplementationVersionName(userInfo.ImplementationVersionName),
-		service.WithAsynchronousOperations(
-			s.config.AsynchronousOperations.MaxInvokedOperations,
-			s.config.AsynchronousOperations.MaxPerformedOperations,
-		),
-		service.WithRequestTimeout(s.config.RequestTimeout),
-		service.WithReadTimeout(s.config.TransportReadTimeout),
-		service.WithWriteTimeout(s.config.TransportWriteTimeout),
+// serviceSettings maps the server configuration onto the connection-level
+// settings every Service accepts.
+func (s *Server) serviceSettings() service.Settings {
+	return service.Settings{
+		EventObserver:             s.config.EventObserver,
+		MetricsObserver:           s.config.MetricsObserver,
+		TranscodeManager:          s.config.TranscodeManager,
+		TransferSyntaxRegistry:    s.config.TransferSyntaxRegistry,
+		ImplementationClassUID:    s.config.ImplementationClassUID,
+		ImplementationVersionName: s.config.ImplementationVersionName,
+		MaxPDULength:              s.config.MaxPDULength,
+		MaxMessageSize:            s.config.MaxMessageSize,
+		RequestTimeout:            s.config.RequestTimeout,
+		ReadTimeout:               s.config.TransportReadTimeout,
+		WriteTimeout:              s.config.TransportWriteTimeout,
+		SupportedSOPClasses:       s.config.SupportedSOPClasses,
+		AsynchronousOperations:    s.config.AsynchronousOperations,
 	}
+}
+
+func (s *Server) serviceOptionsForConnection(connectionID observability.ConnectionID) []service.Option {
+	settings := s.serviceSettings()
+	settings.ConnectionID = connectionID
+	return settings.Options()
 }

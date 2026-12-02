@@ -62,6 +62,14 @@ func (e Endian) IsLittle() bool {
 	return e == Little
 }
 
+// Opposite returns the endianness that swaps byte order relative to e.
+func (e Endian) Opposite() Endian {
+	if e == Big {
+		return Little
+	}
+	return Big
+}
+
 // ByteOrder returns the binary.ByteOrder corresponding to this endianness.
 func (e Endian) ByteOrder() binary.ByteOrder {
 	if e == Big {

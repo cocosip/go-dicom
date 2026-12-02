@@ -15,7 +15,9 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/uid"
 )
 
-const applicationContextUID = "1.2.840.10008.3.1.1.1"
+// ApplicationContextUID is the DICOM Application Context Name every
+// A-ASSOCIATE-RQ must carry (PS3.7 D.3.1.1).
+const ApplicationContextUID = "1.2.840.10008.3.1.1.1"
 
 // DefaultImplementationClassUID identifies the go-dicom implementation.
 const DefaultImplementationClassUID = uid.GoDicomImplementationClassUID
@@ -103,8 +105,8 @@ type UserInformation struct {
 
 // AsynchronousOperationsWindow represents async operations sub-item.
 type AsynchronousOperationsWindow struct {
-	MaximumNumberOperationsInvoked   uint16
-	MaximumNumberOperationsPerformed uint16
+	MaxInvokedOperations   uint16
+	MaxPerformedOperations uint16
 }
 
 // SCPSCURoleSelection represents SCP/SCU role selection sub-item.
@@ -147,7 +149,7 @@ type UserIdentityNegotiationResponse struct {
 func NewAAssociateRQ() *AAssociateRQ {
 	return &AAssociateRQ{
 		ProtocolVersion:      0x0001,
-		ApplicationContext:   applicationContextUID, // Default Application Context
+		ApplicationContext:   ApplicationContextUID, // Default Application Context
 		PresentationContexts: []PresentationContextRQ{},
 		UserInformation: &UserInformation{
 			MaximumLength:          16384, // Default 16KB
@@ -162,7 +164,7 @@ func validateApplicationContext(applicationContext string) error {
 	if applicationContext == "" {
 		return fmt.Errorf("missing application context")
 	}
-	if applicationContext != applicationContextUID {
+	if applicationContext != ApplicationContextUID {
 		return fmt.Errorf("unsupported application context %q", applicationContext)
 	}
 	return nil

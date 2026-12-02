@@ -126,9 +126,11 @@ var (
 
 // C-FIND specific statuses
 var (
-	CFindRefusedOutOfResources                  = NewStatus(0xA700, StateFailure, "Refused: Out of resources")
-	CFindFailedIdentifierDoesNotMatchSOPClass   = NewStatus(0xA900, StateFailure, "Identifier does not match SOP class")
-	CFindFailedUnableToProcess                  = NewStatus(0xC000, StateFailure, "Unable to process")
+	// C-FIND shares these codes with the other services; the status object is
+	// identical, only the operation that reports it differs.
+	CFindRefusedOutOfResources                  = CStoreRefusedOutOfResources
+	CFindFailedIdentifierDoesNotMatchSOPClass   = ErrorDataSetDoesNotMatchSOPClass
+	CFindFailedUnableToProcess                  = CStoreErrorCannotUnderstand
 	CFindCancelMatchingTerminated               = NewStatus(0xFE00, StateCancel, "Matching terminated due to Cancel request")
 	CFindPending                                = NewStatus(0xFF00, StatePending, "Matches are continuing")
 	CFindPendingWarningOptionalKeysNotSupported = NewStatus(0xFF01, StatePending, "Matches are continuing - Warning: one or more optional keys were not supported")
@@ -138,8 +140,8 @@ var (
 var (
 	CGetRefusedOutOfResources                = NewStatus(0xA701, StateFailure, "Refused: Out of resources - Unable to calculate number of matches")
 	CGetRefusedOutOfResourcesSubOps          = NewStatus(0xA702, StateFailure, "Refused: Out of resources - Unable to perform sub-operations")
-	CGetFailedIdentifierDoesNotMatchSOPClass = NewStatus(0xA900, StateFailure, "Identifier does not match SOP class")
-	CGetFailedUnableToProcess                = NewStatus(0xC000, StateFailure, "Unable to process")
+	CGetFailedIdentifierDoesNotMatchSOPClass = ErrorDataSetDoesNotMatchSOPClass
+	CGetFailedUnableToProcess                = CStoreErrorCannotUnderstand
 	CGetCancelSubOperationsTerminated        = NewStatus(0xFE00, StateCancel, "Sub-operations terminated due to Cancel indication")
 	CGetWarningSubOperationsComplete         = NewStatus(0xB000, StateWarning, "Sub-operations complete - One or more Failures or Warnings")
 	CGetPending                              = NewStatus(0xFF00, StatePending, "Sub-operations are continuing")
@@ -147,14 +149,14 @@ var (
 
 // C-MOVE specific statuses
 var (
-	CMoveRefusedOutOfResources                = NewStatus(0xA701, StateFailure, "Refused: Out of resources - Unable to calculate number of matches")
-	CMoveRefusedOutOfResourcesSubOps          = NewStatus(0xA702, StateFailure, "Refused: Out of resources - Unable to perform sub-operations")
-	CMoveRefusedMoveDestinationUnknown        = NewStatus(0xA801, StateFailure, "Refused: Move destination unknown")
-	CMoveFailedIdentifierDoesNotMatchSOPClass = NewStatus(0xA900, StateFailure, "Identifier does not match SOP class")
-	CMoveFailedUnableToProcess                = NewStatus(0xC000, StateFailure, "Unable to process")
-	CMoveCancelSubOperationsTerminated        = NewStatus(0xFE00, StateCancel, "Sub-operations terminated due to Cancel indication")
-	CMoveWarningSubOperationsComplete         = NewStatus(0xB000, StateWarning, "Sub-operations complete - One or more Failures or Warnings")
-	CMovePending                              = NewStatus(0xFF00, StatePending, "Sub-operations are continuing")
+	CMoveRefusedOutOfResources                = CGetRefusedOutOfResources
+	CMoveRefusedOutOfResourcesSubOps          = CGetRefusedOutOfResourcesSubOps
+	CMoveRefusedMoveDestinationUnknown        = RefusedMoveDestinationUnknown
+	CMoveFailedIdentifierDoesNotMatchSOPClass = ErrorDataSetDoesNotMatchSOPClass
+	CMoveFailedUnableToProcess                = CStoreErrorCannotUnderstand
+	CMoveCancelSubOperationsTerminated        = CGetCancelSubOperationsTerminated
+	CMoveWarningSubOperationsComplete         = CGetWarningSubOperationsComplete
+	CMovePending                              = CGetPending
 )
 
 // C-ECHO specific statuses
@@ -165,60 +167,60 @@ var (
 // N-EVENT-REPORT specific statuses
 var (
 	NEventReportSuccess                     = Success
-	NEventReportFailureProcessingFailure    = NewStatus(0x0110, StateFailure, "Processing failure")
-	NEventReportFailureNoSuchEventType      = NewStatus(0x0113, StateFailure, "No such event type")
-	NEventReportFailureNoSuchObjectInstance = NewStatus(0x0112, StateFailure, "No such object instance")
-	NEventReportFailureInvalidArgumentValue = NewStatus(0x0115, StateFailure, "Invalid argument value")
+	NEventReportFailureProcessingFailure    = ErrorProcessingFailure
+	NEventReportFailureNoSuchEventType      = ErrorNoSuchEventType
+	NEventReportFailureNoSuchObjectInstance = ErrorNoSuchObjectInstance
+	NEventReportFailureInvalidArgumentValue = ErrorInvalidArgumentValue
 )
 
 // N-GET specific statuses
 var (
 	NGetSuccess                      = Success
-	NGetFailureProcessingFailure     = NewStatus(0x0110, StateFailure, "Processing failure")
-	NGetFailureNoSuchObjectInstance  = NewStatus(0x0112, StateFailure, "No such object instance")
-	NGetFailureNoSuchAttribute       = NewStatus(0x0105, StateFailure, "No such attribute")
-	NGetFailureInvalidAttributeValue = NewStatus(0x0106, StateFailure, "Invalid attribute value")
-	NGetWarningAttributeListError    = NewStatus(0x0107, StateWarning, "Attribute list error")
+	NGetFailureProcessingFailure     = ErrorProcessingFailure
+	NGetFailureNoSuchObjectInstance  = ErrorNoSuchObjectInstance
+	NGetFailureNoSuchAttribute       = ErrorNoSuchAttribute
+	NGetFailureInvalidAttributeValue = ErrorInvalidAttributeValue
+	NGetWarningAttributeListError    = AttributeListError
 )
 
 // N-SET specific statuses
 var (
 	NSetSuccess                         = Success
-	NSetFailureProcessingFailure        = NewStatus(0x0110, StateFailure, "Processing failure")
-	NSetFailureNoSuchObjectInstance     = NewStatus(0x0112, StateFailure, "No such object instance")
-	NSetFailureInvalidAttributeValue    = NewStatus(0x0106, StateFailure, "Invalid attribute value")
-	NSetFailureMissingAttribute         = NewStatus(0x0120, StateFailure, "Missing attribute")
-	NSetWarningAttributeListError       = NewStatus(0x0107, StateWarning, "Attribute list error")
-	NSetWarningAttributeValueOutOfRange = NewStatus(0x0116, StateWarning, "Attribute value out of range")
+	NSetFailureProcessingFailure        = ErrorProcessingFailure
+	NSetFailureNoSuchObjectInstance     = ErrorNoSuchObjectInstance
+	NSetFailureInvalidAttributeValue    = ErrorInvalidAttributeValue
+	NSetFailureMissingAttribute         = ErrorMissingAttribute
+	NSetWarningAttributeListError       = AttributeListError
+	NSetWarningAttributeValueOutOfRange = AttributeValueOutOfRange
 )
 
 // N-ACTION specific statuses
 var (
 	NActionSuccess                     = Success
-	NActionFailureProcessingFailure    = NewStatus(0x0110, StateFailure, "Processing failure")
-	NActionFailureNoSuchObjectInstance = NewStatus(0x0112, StateFailure, "No such object instance")
-	NActionFailureNoSuchArgument       = NewStatus(0x0114, StateFailure, "No such argument")
-	NActionFailureInvalidArgumentValue = NewStatus(0x0115, StateFailure, "Invalid argument value")
+	NActionFailureProcessingFailure    = ErrorProcessingFailure
+	NActionFailureNoSuchObjectInstance = ErrorNoSuchObjectInstance
+	NActionFailureNoSuchArgument       = ErrorNoSuchArgument
+	NActionFailureInvalidArgumentValue = ErrorInvalidArgumentValue
 	NActionFailureNoSuchActionType     = NewStatus(0x0123, StateFailure, "No such action type")
 )
 
 // N-CREATE specific statuses
 var (
 	NCreateSuccess                         = Success
-	NCreateFailureProcessingFailure        = NewStatus(0x0110, StateFailure, "Processing failure")
-	NCreateFailureDuplicateSOPInstance     = NewStatus(0x0111, StateFailure, "Duplicate SOP instance")
-	NCreateFailureInvalidAttributeValue    = NewStatus(0x0106, StateFailure, "Invalid attribute value")
-	NCreateFailureMissingAttribute         = NewStatus(0x0120, StateFailure, "Missing attribute")
-	NCreateFailureMissingAttributeValue    = NewStatus(0x0121, StateFailure, "Missing attribute value")
-	NCreateWarningAttributeListError       = NewStatus(0x0107, StateWarning, "Attribute list error")
-	NCreateWarningAttributeValueOutOfRange = NewStatus(0x0116, StateWarning, "Attribute value out of range")
+	NCreateFailureProcessingFailure        = ErrorProcessingFailure
+	NCreateFailureDuplicateSOPInstance     = ErrorDuplicateSOPInstance
+	NCreateFailureInvalidAttributeValue    = ErrorInvalidAttributeValue
+	NCreateFailureMissingAttribute         = ErrorMissingAttribute
+	NCreateFailureMissingAttributeValue    = ErrorMissingAttributeValue
+	NCreateWarningAttributeListError       = AttributeListError
+	NCreateWarningAttributeValueOutOfRange = AttributeValueOutOfRange
 )
 
 // N-DELETE specific statuses
 var (
 	NDeleteSuccess                     = Success
-	NDeleteFailureProcessingFailure    = NewStatus(0x0110, StateFailure, "Processing failure")
-	NDeleteFailureNoSuchObjectInstance = NewStatus(0x0112, StateFailure, "No such object instance")
+	NDeleteFailureProcessingFailure    = ErrorProcessingFailure
+	NDeleteFailureNoSuchObjectInstance = ErrorNoSuchObjectInstance
 )
 
 // statusByCode is the canonical Status for every code with a named status in

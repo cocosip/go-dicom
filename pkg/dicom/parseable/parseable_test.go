@@ -3,67 +3,9 @@
 
 package parseable
 
-import (
-	"errors"
-	"testing"
-)
+import "testing"
 
 const testValue = "test"
-
-func TestMustParse(t *testing.T) {
-	t.Parallel()
-	parser := StringParser
-
-	result := MustParse(parser, testValue)
-	if result != testValue {
-		t.Errorf("MustParse() = %q, want %q", result, testValue)
-	}
-
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("MustParse did not panic on error")
-		}
-	}()
-
-	errorParser := func(_ string) (string, error) {
-		return "", errors.New("test error")
-	}
-	MustParse(errorParser, testValue)
-}
-
-func TestTryParse(t *testing.T) {
-	t.Parallel()
-	parser := StringParser
-
-	result, ok := TryParse(parser, testValue)
-	if !ok {
-		t.Error("TryParse() ok = false, want true")
-	}
-	if result != testValue {
-		t.Errorf("TryParse() = %q, want %q", result, testValue)
-	}
-
-	errorParser := func(_ string) (string, error) {
-		return "", errors.New("test error")
-	}
-	_, ok = TryParse(errorParser, testValue)
-	if ok {
-		t.Error("TryParse() ok = true on error, want false")
-	}
-}
-
-func TestParseSlice(t *testing.T) {
-	t.Parallel()
-	parser := StringParser
-
-	result, err := ParseSlice(parser, []string{"a", "b", "c"})
-	if err != nil {
-		t.Errorf("ParseSlice() error = %v", err)
-	}
-	if len(result) != 3 {
-		t.Errorf("ParseSlice() len = %d, want 3", len(result))
-	}
-}
 
 // testType is a test type that implements Parseable
 type testType struct {

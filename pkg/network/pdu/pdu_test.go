@@ -349,7 +349,7 @@ func TestReadPDUDataZeroLength(t *testing.T) {
 // instead of truncating the item.
 func TestWriteItemHandlesShortWrites(t *testing.T) {
 	w := &shortWriter{max: 2}
-	payload := []byte(applicationContextUID)
+	payload := []byte(ApplicationContextUID)
 	if err := writeItem(w, ItemTypeApplicationContext, payload); err != nil {
 		t.Fatalf("writeItem() error = %v", err)
 	}

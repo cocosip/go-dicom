@@ -9,8 +9,8 @@ import (
 	"math"
 	"testing"
 
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/imaging/lut"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
 )
 
 // genericMapTo8bit is the sample-by-sample mapping the typed loops replaced:

@@ -9,7 +9,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 )
 
 func TestRGBToYBRFull(t *testing.T) {

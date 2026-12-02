@@ -14,7 +14,6 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
 	"github.com/cocosip/go-dicom/pkg/dicom/writer"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
 )
 
 // encodeGEPrivateBigEndianPixelDataset builds an implicit VR little-endian
@@ -60,16 +59,18 @@ func assertParsedPixelDataBytes(t *testing.T, result *ParseResult, want []byte) 
 
 func assertParsedSample(t *testing.T, result *ParseResult) {
 	t.Helper()
-	pd, err := pixeldata.FromDataset(result.Dataset)
-	if err != nil {
-		t.Fatalf("FromDataset() error = %v", err)
+	// Decode through the parser's own numeric byte-order record instead of the
+	// imaging reader, so this test stays inside pkg/dicom.
+	elem, ok := result.Dataset.Get(tag.PixelData)
+	if !ok || elem.Buffer() == nil {
+		t.Fatal("dataset has no PixelData")
 	}
-	sample, err := pd.Sample(0, 0, 0, 0)
-	if err != nil {
-		t.Fatalf("Sample() error = %v", err)
+	order, known := element.NumericByteOrder(elem)
+	if !known {
+		t.Fatal("PixelData numeric byte order is unknown")
 	}
-	if sample != 0x1234 {
-		t.Fatalf("sample = %#x, want 0x1234", sample)
+	if got := order.Uint16(elem.Buffer().Data()); got != 0x1234 {
+		t.Fatalf("sample = %#x, want 0x1234", got)
 	}
 }
 
@@ -93,16 +94,13 @@ func TestParseGEPrivateBigEndianPixelDataRecordsBigEndianOrder(t *testing.T) {
 	}
 	assertParsedSample(t, result)
 
-	pd, err := pixeldata.FromDataset(result.Dataset)
-	if err != nil {
-		t.Fatalf("FromDataset() error = %v", err)
-	}
-	written, err := pd.ToElement()
-	if err != nil {
-		t.Fatalf("ToElement() error = %v", err)
+	// Re-adding the element must preserve the recorded big-endian word order.
+	written, ok := result.Dataset.Get(tag.PixelData)
+	if !ok || written.Buffer() == nil {
+		t.Fatal("dataset has no PixelData")
 	}
 	if got := written.Buffer().Data(); !bytes.Equal(got, []byte{0x12, 0x34}) {
-		t.Fatalf("ToElement() bytes = %x, want big-endian 1234", got)
+		t.Fatalf("PixelData bytes = %x, want big-endian 1234", got)
 	}
 }
 

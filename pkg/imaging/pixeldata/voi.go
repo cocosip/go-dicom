@@ -6,8 +6,8 @@ package pixeldata
 import (
 	"fmt"
 
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/imaging/lut"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
 )
 
 // applyWindowTo8bit maps pixel data to 8-bit frames using the default LINEAR VOI window.

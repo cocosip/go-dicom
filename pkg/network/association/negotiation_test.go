@@ -31,8 +31,8 @@ func TestApplyAAssociateACPreservesRequestedAndAcceptedNegotiation(t *testing.T)
 		TransferSyntaxes: []string{testExplicitVRLittleEndianUID},
 	}}
 	rq.UserInformation.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
-		MaximumNumberOperationsInvoked:   4,
-		MaximumNumberOperationsPerformed: 3,
+		MaxInvokedOperations:   4,
+		MaxPerformedOperations: 3,
 	}
 	rq.UserInformation.SCPSCURoleSelections = []pdu.SCPSCURoleSelection{{
 		SOPClassUID: testStorageSOPClassUID,
@@ -58,8 +58,8 @@ func TestApplyAAssociateACPreservesRequestedAndAcceptedNegotiation(t *testing.T)
 		TransferSyntax: testExplicitVRLittleEndianUID,
 	}}
 	ac.UserInformation.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
-		MaximumNumberOperationsInvoked:   2,
-		MaximumNumberOperationsPerformed: 1,
+		MaxInvokedOperations:   2,
+		MaxPerformedOperations: 1,
 	}
 	ac.UserInformation.SCPSCURoleSelections = []pdu.SCPSCURoleSelection{{
 		SOPClassUID: testStorageSOPClassUID,
@@ -511,8 +511,8 @@ func newAsyncNegotiationPDUs() (*pdu.AAssociateRQ, *pdu.AAssociateAC) {
 func TestApplyAAssociateACRejectsUnproposedAsyncWindow(t *testing.T) {
 	rq, ac := newAsyncNegotiationPDUs()
 	ac.UserInformation.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
-		MaximumNumberOperationsInvoked:   5,
-		MaximumNumberOperationsPerformed: 5,
+		MaxInvokedOperations:   5,
+		MaxPerformedOperations: 5,
 	}
 
 	registry := transfer.NewRegistry()
@@ -546,12 +546,12 @@ func TestApplyAAssociateACRejectsAsyncWindowAboveProposal(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rq, ac := newAsyncNegotiationPDUs()
 			rq.UserInformation.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
-				MaximumNumberOperationsInvoked:   tt.requestedInvoked,
-				MaximumNumberOperationsPerformed: tt.requestedPerformed,
+				MaxInvokedOperations:   tt.requestedInvoked,
+				MaxPerformedOperations: tt.requestedPerformed,
 			}
 			ac.UserInformation.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
-				MaximumNumberOperationsInvoked:   tt.acceptedInvoked,
-				MaximumNumberOperationsPerformed: tt.acceptedPerformed,
+				MaxInvokedOperations:   tt.acceptedInvoked,
+				MaxPerformedOperations: tt.acceptedPerformed,
 			}
 
 			registry := transfer.NewRegistry()
@@ -580,8 +580,8 @@ func TestApplyAAssociateACRejectsAsyncWindowAboveProposal(t *testing.T) {
 func TestApplyAAssociateACDefaultsAsyncWindowWhenOmitted(t *testing.T) {
 	rq, ac := newAsyncNegotiationPDUs()
 	rq.UserInformation.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
-		MaximumNumberOperationsInvoked:   4,
-		MaximumNumberOperationsPerformed: 3,
+		MaxInvokedOperations:   4,
+		MaxPerformedOperations: 3,
 	}
 
 	registry := transfer.NewRegistry()

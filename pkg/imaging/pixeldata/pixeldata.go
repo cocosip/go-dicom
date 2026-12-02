@@ -12,16 +12,16 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cocosip/go-dicom/pkg/dicom/codec"
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
+	"github.com/cocosip/go-dicom/pkg/dicom/dicomlut"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
 	"github.com/cocosip/go-dicom/pkg/dicom/encapsulated"
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
-	"github.com/cocosip/go-dicom/pkg/imaging/codec"
 	"github.com/cocosip/go-dicom/pkg/imaging/colorconv"
-	"github.com/cocosip/go-dicom/pkg/imaging/internal/dicomlut"
 	"github.com/cocosip/go-dicom/pkg/imaging/lut"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
 	"github.com/cocosip/go-dicom/pkg/logging"
 )
@@ -113,16 +113,18 @@ func (info *Info) TotalUncompressedSize() int {
 	return info.UncompressedFrameSize() * info.NumberOfFrames
 }
 
-// Validate checks if the pixel data info is valid.
-func (info *Info) Validate() error {
+// FrameInfo returns the codec-facing pixel format described by info. It is the
+// single mapping from the DICOM metadata in Info to the frame contract, so
+// readers, writers and codecs cannot disagree about the pixel format.
+func (info *Info) FrameInfo() codec.FrameInfo {
 	if info == nil {
-		return fmt.Errorf("pixel data info must not be nil")
+		return codec.FrameInfo{}
 	}
 	var photometric pixel.PhotometricInterpretation
 	if info.PhotometricInterpretation != nil {
 		photometric = *info.PhotometricInterpretation
 	}
-	frameInfo := codec.FrameInfo{
+	return codec.FrameInfo{
 		Width:                     info.Width,
 		Height:                    info.Height,
 		BitDepth:                  *pixel.NewBitDepth(info.BitsAllocated, info.BitsStored, info.HighBit, info.PixelRepresentation.IsSigned()),
@@ -131,7 +133,14 @@ func (info *Info) Validate() error {
 		PlanarConfiguration:       info.PlanarConfiguration,
 		PhotometricInterpretation: photometric,
 	}
-	if err := frameInfo.Validate(); err != nil {
+}
+
+// Validate checks if the pixel data info is valid.
+func (info *Info) Validate() error {
+	if info == nil {
+		return fmt.Errorf("pixel data info must not be nil")
+	}
+	if err := info.FrameInfo().Validate(); err != nil {
 		return err
 	}
 	if info.NumberOfFrames < 1 {
@@ -1125,23 +1134,10 @@ func (pd *Data) BasicOffsetTable() []uint32 {
 
 // FrameInfo returns frame metadata for codec operations.
 func (pd *Data) FrameInfo() codec.FrameInfo {
-	if pd == nil || pd.Info == nil {
+	if pd == nil {
 		return codec.FrameInfo{}
 	}
-	var photometric pixel.PhotometricInterpretation
-	if pd.Info.PhotometricInterpretation != nil {
-		photometric = *pd.Info.PhotometricInterpretation
-	}
-
-	return codec.FrameInfo{
-		Width:                     pd.Info.Width,
-		Height:                    pd.Info.Height,
-		BitDepth:                  *pixel.NewBitDepth(pd.Info.BitsAllocated, pd.Info.BitsStored, pd.Info.HighBit, pd.Info.PixelRepresentation.IsSigned()),
-		SamplesPerPixel:           pd.Info.SamplesPerPixel,
-		PixelRepresentation:       pd.Info.PixelRepresentation,
-		PlanarConfiguration:       pd.Info.PlanarConfiguration,
-		PhotometricInterpretation: photometric,
-	}
+	return pd.Info.FrameInfo()
 }
 
 // SetFrameInfo validates and applies codec output metadata.
@@ -1336,45 +1332,22 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 		return nil, fmt.Errorf("dataset cannot be nil")
 	}
 
-	// Extract required tags
-	rows, err := ds.GetUInt16(tag.Rows, 0)
-	if err != nil {
-		return nil, fmt.Errorf("missing or invalid Rows tag: %w", err)
-	}
-
-	cols, err := ds.GetUInt16(tag.Columns, 0)
-	if err != nil {
-		return nil, fmt.Errorf("missing or invalid Columns tag: %w", err)
-	}
-
 	// Get pixel data element
-	pixelDataElem, ok := ds.Get(tag.PixelData)
+	pixelDataElem, pixelTag, ok := FindPixelDataElement(ds)
 	if !ok {
 		return nil, fmt.Errorf("missing Pixel Data tag")
 	}
 
-	// Get optional parameters with defaults
-	bitsAllocated := ds.TryGetUInt16(tag.BitsAllocated, 0)
-	if bitsAllocated == 0 {
-		bitsAllocated = 16
+	frameInfo, err := frameInfoFromDataset(ds, pixelTag)
+	if err != nil {
+		return nil, err
 	}
-
-	bitsStored := ds.TryGetUInt16(tag.BitsStored, 0)
-	if bitsStored == 0 {
-		bitsStored = bitsAllocated
-	}
-
-	highBit := ds.TryGetUInt16(tag.HighBit, 0)
-	if highBit == 0 {
-		highBit = bitsStored - 1
-	}
-
-	samplesPerPixel := ds.TryGetUInt16(tag.SamplesPerPixel, 0)
-	if samplesPerPixel == 0 {
-		samplesPerPixel = 1
-	}
-
-	pixelRepr := ds.TryGetUInt16(tag.PixelRepresentation, 0)
+	width := frameInfo.Width
+	height := frameInfo.Height
+	bitsAllocated := frameInfo.BitDepth.BitsAllocated
+	bitsStored := frameInfo.BitDepth.BitsStored
+	highBit := frameInfo.BitDepth.HighBit
+	samplesPerPixel := frameInfo.SamplesPerPixel
 
 	numberOfFrames, err := frameCountFromDataset(ds)
 	if err != nil {
@@ -1384,18 +1357,7 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 		return nil, fmt.Errorf("frame index %d out of range [0, %d)", config.frame, numberOfFrames)
 	}
 
-	planarConfig := ds.TryGetUInt16(tag.PlanarConfiguration, 0)
-
-	// Get photometric interpretation
-	photoInterp, _ := ds.GetString(tag.PhotometricInterpretation)
-	if photoInterp == "" {
-		photoInterp = pixel.Monochrome2.Value
-	}
-
-	pi, err := pixel.ParsePhotometricInterpretation(photoInterp)
-	if err != nil {
-		return nil, fmt.Errorf("invalid photometric interpretation %q: %w", photoInterp, err)
-	}
+	pi := &frameInfo.PhotometricInterpretation
 
 	// Get transfer syntax UID from dataset
 	// Priority: 1) InternalTransferSyntax 2) TransferSyntaxUID tag 3) Default
@@ -1448,15 +1410,15 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 
 	// Create pixel data info
 	info := &Info{
-		Width:                     cols,
-		Height:                    rows,
+		Width:                     width,
+		Height:                    height,
 		NumberOfFrames:            numberOfFrames,
 		BitsAllocated:             bitsAllocated,
 		BitsStored:                bitsStored,
 		HighBit:                   highBit,
 		SamplesPerPixel:           samplesPerPixel,
-		PixelRepresentation:       pixel.Representation(pixelRepr),
-		PlanarConfiguration:       pixel.PlanarConfiguration(planarConfig),
+		PixelRepresentation:       frameInfo.PixelRepresentation,
+		PlanarConfiguration:       frameInfo.PlanarConfiguration,
 		PhotometricInterpretation: pi,
 		TransferSyntaxUID:         transferSyntaxUID,
 		IsLossy:                   isLossy,

@@ -8,7 +8,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 )
 
 func TestNativeCodec_Name(t *testing.T) {

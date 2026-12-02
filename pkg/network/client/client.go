@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cocosip/go-dicom/pkg/dicom/transcode"
+	"github.com/cocosip/go-dicom/pkg/dicom/codec"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/uid"
-	"github.com/cocosip/go-dicom/pkg/imaging/codec"
+	"github.com/cocosip/go-dicom/pkg/imaging/transcode"
 	"github.com/cocosip/go-dicom/pkg/network/association"
 	"github.com/cocosip/go-dicom/pkg/network/dimse"
 	"github.com/cocosip/go-dicom/pkg/network/observability"
@@ -660,61 +660,63 @@ func (c *Client) configurationStateErrorLocked() error {
 	return nil
 }
 
-// buildUserInformation builds the UserInformation structure for A-ASSOCIATE-RQ.
-func (c *Client) buildUserInformation() *pdu.UserInformation {
-	userInfo := &pdu.UserInformation{
-		MaximumLength:             c.config.MaxPDULength,
-		ImplementationClassUID:    c.config.ImplementationClassUID,
-		ImplementationVersionName: c.config.ImplementationVersionName,
-	}
-	if async := c.config.AsynchronousOperations; async != nil &&
-		(async.MaxInvokedOperations != 1 || async.MaxPerformedOperations != 1) {
-		userInfo.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
-			MaximumNumberOperationsInvoked:   async.MaxInvokedOperations,
-			MaximumNumberOperationsPerformed: async.MaxPerformedOperations,
-		}
-	}
+// proposedAssociation builds the Association the client offers in
+// A-ASSOCIATE-RQ. Building the model first lets association.ToAAssociateRQ own
+// the PDU encoding, so the client cannot drift from the acceptor side.
+func (c *Client) proposedAssociation() (*association.Association, error) {
+	registry := c.config.TransferSyntaxRegistry
+	assoc := association.NewAssociation(c.config.CallingAE, c.config.CalledAE)
+	assoc.MaxPDULength = c.config.MaxPDULength
+	assoc.LocalMaxPDULength = c.config.MaxPDULength
+	assoc.LocalImplementationClassUID = c.config.ImplementationClassUID
+	assoc.LocalImplementationVersionName = c.config.ImplementationVersionName
+	assoc.AsynchronousOperations = c.config.AsynchronousOperations
 	for _, role := range c.config.RoleSelections {
-		if role == nil {
-			continue
-		}
-		userInfo.SCPSCURoleSelections = append(userInfo.SCPSCURoleSelections, pdu.SCPSCURoleSelection{
-			SOPClassUID: role.SOPClassUID,
-			SCURole:     role.SCURole,
-			SCPRole:     role.SCPRole,
-		})
+		assoc.AddRoleSelection(cloneRoleSelection(role))
 	}
 	for _, negotiation := range c.config.ExtendedNegotiations {
-		if negotiation == nil {
-			continue
-		}
-		if len(negotiation.RequestedApplicationInfo) > 0 {
-			userInfo.ExtendedNegotiations = append(userInfo.ExtendedNegotiations, pdu.ExtendedNegotiation{
-				SOPClassUID:         negotiation.SOPClassUID,
-				ServiceClassAppInfo: append([]byte(nil), negotiation.RequestedApplicationInfo...),
-			})
-		}
-		if negotiation.HasCommonExtendedNegotiation() {
-			userInfo.CommonExtendedNegotiations = append(
-				userInfo.CommonExtendedNegotiations,
-				pdu.CommonExtendedNegotiation{
-					SOPClassUID:                negotiation.SOPClassUID,
-					ServiceClassUID:            negotiation.ServiceClassUID,
-					RelatedGeneralSOPClassUIDs: append([]string(nil), negotiation.RelatedGeneralSOPClassUIDs...),
-				},
-			)
-		}
+		assoc.AddExtendedNegotiation(cloneExtendedNegotiation(negotiation))
 	}
-	if identity := c.config.UserIdentity; identity != nil {
-		userInfo.UserIdentity = &pdu.UserIdentityNegotiation{
-			UserIdentityType:          identity.Type,
-			PositiveResponseRequested: boolByte(identity.PositiveResponseRequested),
-			PrimaryField:              append([]byte(nil), identity.PrimaryField...),
-			SecondaryField:            append([]byte(nil), identity.SecondaryField...),
-		}
-	}
+	assoc.UserIdentity = cloneUserIdentity(c.config.UserIdentity)
 
-	return userInfo
+	for index, pc := range c.presentationContexts {
+		transferSyntaxes := make([]*transfer.Syntax, 0, len(pc.TransferSyntaxes))
+		for _, value := range pc.TransferSyntaxes {
+			ts, err := registry.Parse(value)
+			if err != nil {
+				return nil, fmt.Errorf("presentation context %d transfer syntax %q: %w",
+					index, value, err)
+			}
+			transferSyntaxes = append(transferSyntaxes, ts)
+		}
+		// The context ID assigned when the context was added is authoritative;
+		// NewPresentationContext derives it from the slice position instead.
+		added := association.NewPresentationContext(pc.ID, pc.AbstractSyntax, transferSyntaxes...)
+		assoc.PresentationContexts = append(assoc.PresentationContexts, added)
+	}
+	return assoc, nil
+}
+
+func cloneRoleSelection(value *association.RoleSelection) *association.RoleSelection {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
+func cloneExtendedNegotiation(value *association.ExtendedNegotiation) *association.ExtendedNegotiation {
+	if value == nil {
+		return nil
+	}
+	return value.Clone()
+}
+
+func cloneUserIdentity(value *association.UserIdentity) *association.UserIdentity {
+	if value == nil {
+		return nil
+	}
+	return value.Clone()
 }
 
 func boolByte(value bool) byte {
@@ -762,21 +764,12 @@ func upsertExtendedNegotiation(values []*association.ExtendedNegotiation, negoti
 
 // buildAssociateRQ builds an A-ASSOCIATE-RQ PDU with the configured
 // presentation contexts and user information.
-func (c *Client) buildAssociateRQ() *pdu.AAssociateRQ {
-	rq := pdu.NewAAssociateRQ()
-	rq.CalledAETitle = c.config.CalledAE
-	rq.CallingAETitle = c.config.CallingAE
-	rq.ApplicationContext = "1.2.840.10008.3.1.1.1" // DICOM Application Context
-
-	// Copy presentation contexts (convert from slice of pointers to slice of values)
-	rq.PresentationContexts = make([]pdu.PresentationContextRQ, len(c.presentationContexts))
-	for i, pc := range c.presentationContexts {
-		rq.PresentationContexts[i] = *pc
+func (c *Client) buildAssociateRQ() (*pdu.AAssociateRQ, error) {
+	assoc, err := c.proposedAssociation()
+	if err != nil {
+		return nil, err
 	}
-
-	rq.UserInformation = c.buildUserInformation()
-
-	return rq
+	return association.ToAAssociateRQ(assoc), nil
 }
 
 // validateAssociateAC validates the A-ASSOCIATE-AC response. PS3.8 Table 9-17
@@ -868,6 +861,27 @@ func (c *Client) dial(ctx context.Context, host string, port int) error {
 	return nil
 }
 
+// serviceSettings maps the client configuration onto the connection-level
+// settings every Service accepts.
+func (c *Client) serviceSettings() service.Settings {
+	return service.Settings{
+		ConnectionID:              c.connectionID,
+		EventObserver:             c.config.EventObserver,
+		MetricsObserver:           c.config.MetricsObserver,
+		TranscodeManager:          c.config.TranscodeManager,
+		TransferSyntaxRegistry:    c.config.TransferSyntaxRegistry,
+		ImplementationClassUID:    c.config.ImplementationClassUID,
+		ImplementationVersionName: c.config.ImplementationVersionName,
+		MaxPDULength:              c.config.MaxPDULength,
+		MaxMessageSize:            c.config.MaxMessageSize,
+		RequestTimeout:            c.config.RequestTimeout,
+		ReadTimeout:               c.config.TransportReadTimeout,
+		WriteTimeout:              c.config.TransportWriteTimeout,
+		AsynchronousOperations:    c.config.AsynchronousOperations,
+		AssociationRequestor:      true,
+	}
+}
+
 // negotiateAssociation performs DICOM association negotiation.
 func (c *Client) negotiateAssociation(ctx context.Context) error {
 	// Create timeout context for association (0 disables the timeout, matching
@@ -880,19 +894,7 @@ func (c *Client) negotiateAssociation(ctx context.Context) error {
 	}
 
 	// Create service
-	svcOpts := []service.Option{
-		service.WithAssociationRequestor(true),
-		service.WithTranscodeManager(c.config.TranscodeManager),
-		service.WithTransferSyntaxRegistry(c.config.TransferSyntaxRegistry),
-		service.WithConnectionID(c.connectionID),
-		service.WithEventObserver(c.config.EventObserver),
-		service.WithMetricsObserver(c.config.MetricsObserver),
-		service.WithMaxPDULength(c.config.MaxPDULength),
-		service.WithMaxMessageSize(c.config.MaxMessageSize),
-		service.WithRequestTimeout(c.config.RequestTimeout),
-		service.WithReadTimeout(c.config.TransportReadTimeout),
-		service.WithWriteTimeout(c.config.TransportWriteTimeout),
-	}
+	svcOpts := c.serviceSettings().Options()
 	if c.config.CStoreHandler != nil {
 		svcOpts = append(svcOpts, service.WithCStoreHandler(c.config.CStoreHandler))
 	}
@@ -916,7 +918,10 @@ func (c *Client) negotiateAssociation(ctx context.Context) error {
 	c.mu.Unlock()
 
 	// Build and send A-ASSOCIATE-RQ
-	rq := c.buildAssociateRQ()
+	rq, err := c.buildAssociateRQ()
+	if err != nil {
+		return fmt.Errorf("build A-ASSOCIATE-RQ: %w", err)
+	}
 	// Keep the proposed contexts on the service so the accepted-association log
 	// can merge AC results back onto their Abstract Syntax values.
 	svc.SetAssociation(association.FromAAssociateRQ(rq, c.config.TransferSyntaxRegistry))

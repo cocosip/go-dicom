@@ -303,8 +303,8 @@ func writeAsynchronousOperationsItem(w *bytes.Buffer, operations *AsynchronousOp
 		return nil
 	}
 	data := make([]byte, 4)
-	binary.BigEndian.PutUint16(data[0:2], operations.MaximumNumberOperationsInvoked)
-	binary.BigEndian.PutUint16(data[2:4], operations.MaximumNumberOperationsPerformed)
+	binary.BigEndian.PutUint16(data[0:2], operations.MaxInvokedOperations)
+	binary.BigEndian.PutUint16(data[2:4], operations.MaxPerformedOperations)
 	if err := writeItem(w, ItemTypeAsynchronousOperationsWindow, data); err != nil {
 		return fmt.Errorf("encoding asynchronous operations window: %w", err)
 	}
@@ -554,8 +554,8 @@ func (d *userInformationDecoder) decodeAsynchronousOperations(data []byte) error
 		return fmt.Errorf("invalid asynchronous operations window: %d bytes", len(data))
 	}
 	d.ui.AsynchronousOperations = &AsynchronousOperationsWindow{
-		MaximumNumberOperationsInvoked:   binary.BigEndian.Uint16(data[0:2]),
-		MaximumNumberOperationsPerformed: binary.BigEndian.Uint16(data[2:4]),
+		MaxInvokedOperations:   binary.BigEndian.Uint16(data[0:2]),
+		MaxPerformedOperations: binary.BigEndian.Uint16(data[2:4]),
 	}
 	return nil
 }

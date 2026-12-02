@@ -154,21 +154,21 @@ func TestAsyncOperationsNegotiation(t *testing.T) {
 		},
 		{
 			name:    "accepted equals configured when below offered",
-			offered: &pdu.AsynchronousOperationsWindow{MaximumNumberOperationsInvoked: 2, MaximumNumberOperationsPerformed: 3},
+			offered: &pdu.AsynchronousOperationsWindow{MaxInvokedOperations: 2, MaxPerformedOperations: 3},
 			config:  [2]uint16{1, 1},
-			want:    &pdu.AsynchronousOperationsWindow{MaximumNumberOperationsInvoked: 1, MaximumNumberOperationsPerformed: 1},
+			want:    &pdu.AsynchronousOperationsWindow{MaxInvokedOperations: 1, MaxPerformedOperations: 1},
 		},
 		{
 			name:    "clamped to offered when configured is higher",
-			offered: &pdu.AsynchronousOperationsWindow{MaximumNumberOperationsInvoked: 1, MaximumNumberOperationsPerformed: 2},
+			offered: &pdu.AsynchronousOperationsWindow{MaxInvokedOperations: 1, MaxPerformedOperations: 2},
 			config:  [2]uint16{4, 5},
-			want:    &pdu.AsynchronousOperationsWindow{MaximumNumberOperationsInvoked: 1, MaximumNumberOperationsPerformed: 2},
+			want:    &pdu.AsynchronousOperationsWindow{MaxInvokedOperations: 1, MaxPerformedOperations: 2},
 		},
 		{
 			name:    "zero offered means unlimited",
-			offered: &pdu.AsynchronousOperationsWindow{MaximumNumberOperationsInvoked: 0, MaximumNumberOperationsPerformed: 0},
+			offered: &pdu.AsynchronousOperationsWindow{MaxInvokedOperations: 0, MaxPerformedOperations: 0},
 			config:  [2]uint16{2, 3},
-			want:    &pdu.AsynchronousOperationsWindow{MaximumNumberOperationsInvoked: 2, MaximumNumberOperationsPerformed: 3},
+			want:    &pdu.AsynchronousOperationsWindow{MaxInvokedOperations: 2, MaxPerformedOperations: 3},
 		},
 	}
 
@@ -207,11 +207,11 @@ func TestAsyncOperationsNegotiation(t *testing.T) {
 			if got == nil {
 				t.Fatal("AC async ops missing")
 			}
-			if got.MaximumNumberOperationsInvoked != tt.want.MaximumNumberOperationsInvoked ||
-				got.MaximumNumberOperationsPerformed != tt.want.MaximumNumberOperationsPerformed {
+			if got.MaxInvokedOperations != tt.want.MaxInvokedOperations ||
+				got.MaxPerformedOperations != tt.want.MaxPerformedOperations {
 				t.Fatalf("AC async ops = %d/%d, want %d/%d",
-					got.MaximumNumberOperationsInvoked, got.MaximumNumberOperationsPerformed,
-					tt.want.MaximumNumberOperationsInvoked, tt.want.MaximumNumberOperationsPerformed)
+					got.MaxInvokedOperations, got.MaxPerformedOperations,
+					tt.want.MaxInvokedOperations, tt.want.MaxPerformedOperations)
 			}
 		})
 	}

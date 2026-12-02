@@ -213,7 +213,7 @@ func TestAAssociateRQEncodeRejectsInvalidImplementationIdentification(t *testing
 func TestAAssociateRQDecodeRejectsInvalidPresentationContexts(t *testing.T) {
 	data := make([]byte, 68)
 	data[1] = 1
-	data = append(data, encodeTestItem(ItemTypeApplicationContext, []byte(applicationContextUID))...)
+	data = append(data, encodeTestItem(ItemTypeApplicationContext, []byte(ApplicationContextUID))...)
 	data = append(data, encodeTestItem(ItemTypePresentationContextRQ, append(
 		[]byte{1, 0, 0, 0},
 		encodeTestItem(ItemTypeAbstractSyntax, []byte(testCTImageStorageUID))...,
@@ -252,7 +252,7 @@ func TestNewAAssociateRQ(t *testing.T) {
 		t.Errorf("Expected protocol version 0x0001, got 0x%04X", rq.ProtocolVersion)
 	}
 
-	if rq.ApplicationContext != applicationContextUID {
+	if rq.ApplicationContext != ApplicationContextUID {
 		t.Errorf("Expected default application context, got %s", rq.ApplicationContext)
 	}
 
@@ -937,8 +937,8 @@ func TestAAssociateRQEncodesUserInformationSubItemsInAscendingOrder(t *testing.T
 	rq.PresentationContexts = testProposedContexts()
 	rq.UserInformation.ImplementationVersionName = testImplVersionName
 	rq.UserInformation.AsynchronousOperations = &AsynchronousOperationsWindow{
-		MaximumNumberOperationsInvoked:   1,
-		MaximumNumberOperationsPerformed: 1,
+		MaxInvokedOperations:   1,
+		MaxPerformedOperations: 1,
 	}
 	rq.UserInformation.SCPSCURoleSelections = []SCPSCURoleSelection{{
 		SOPClassUID: testCTImageStorageUID,

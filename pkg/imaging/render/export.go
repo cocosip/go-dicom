@@ -12,9 +12,9 @@ import (
 	"image/png"
 	"io"
 
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/imaging/colorconv"
 	"github.com/cocosip/go-dicom/pkg/imaging/lut"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
 )
 
 // ImageExporter provides functionality to export DICOM images to standard formats

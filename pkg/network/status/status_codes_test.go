@@ -33,7 +33,10 @@ func TestStatus_CorrectedCodes(t *testing.T) {
 		t.Errorf("NSetFailureMissingAttribute = 0x%04X %q, want 0x0120 \"Missing attribute\"",
 			got.Code, got.Description)
 	}
-	if NSetFailureMissingAttribute == ErrorMissingAttribute {
-		t.Error("NSetFailureMissingAttribute must not alias ErrorMissingAttribute with a different description")
+	// Service-specific names carry no extra meaning for a code with one
+	// canonical Status: they alias it instead of redefining it, so a
+	// description fix lands once.
+	if NSetFailureMissingAttribute != ErrorMissingAttribute {
+		t.Error("NSetFailureMissingAttribute must alias ErrorMissingAttribute")
 	}
 }

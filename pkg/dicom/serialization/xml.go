@@ -328,27 +328,11 @@ func (w *xmlWriter) writePersonNameValue(elem element.Element) error {
 func (w *xmlWriter) writeStringValues(elem element.Element) error {
 	w.indent++
 
-	// Get string values from element based on type
-	var values []string
-
-	switch typed := elem.(type) {
-	case interface{ GetValuesWithError() ([]string, error) }:
-		decoded, err := typed.GetValuesWithError()
-		if err != nil {
-			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
-		}
-		values = decoded
-	case interface{ GetValue(int) string }:
-		for i := 0; i < elem.Count(); i++ {
-			values = append(values, typed.GetValue(i))
-		}
-	default:
-		// For numeric elements, try type-specific GetValues methods
-		numeric, err := w.getNumericValuesAsStrings(elem)
-		if err != nil {
-			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
-		}
-		values = numeric
+	// PS3.19 A.1.5 renders AT values without separators, which tagFormat "J"
+	// selects; every other VR is unaffected by the format.
+	values, err := element.StringValues(elem, "J")
+	if err != nil {
+		return fmt.Errorf("write %s value: %w", elem.Tag(), err)
 	}
 
 	// Write values. Every DICOM value is emitted with its 1-based number, even
@@ -370,127 +354,6 @@ func (w *xmlWriter) writeStringValues(elem element.Element) error {
 
 	w.indent--
 	return nil
-}
-
-// getNumericValuesAsStrings extracts numeric values and converts them to strings
-func (w *xmlWriter) getNumericValuesAsStrings(elem element.Element) ([]string, error) {
-	// Try US (unsigned short)
-	if usElem, ok := elem.(interface{ GetValues() ([]uint16, error) }); ok {
-		vals, err := usElem.GetValues()
-		if err != nil {
-			return nil, err
-		}
-		values := make([]string, len(vals))
-		for i, v := range vals {
-			values[i] = fmt.Sprintf("%d", v)
-		}
-		return values, nil
-	}
-
-	// Try UL (unsigned long)
-	if ulElem, ok := elem.(interface{ GetValues() ([]uint32, error) }); ok {
-		vals, err := ulElem.GetValues()
-		if err != nil {
-			return nil, err
-		}
-		values := make([]string, len(vals))
-		for i, v := range vals {
-			values[i] = fmt.Sprintf("%d", v)
-		}
-		return values, nil
-	}
-
-	// Try SS (signed short)
-	if ssElem, ok := elem.(interface{ GetValues() ([]int16, error) }); ok {
-		vals, err := ssElem.GetValues()
-		if err != nil {
-			return nil, err
-		}
-		values := make([]string, len(vals))
-		for i, v := range vals {
-			values[i] = fmt.Sprintf("%d", v)
-		}
-		return values, nil
-	}
-
-	// Try SL (signed long)
-	if slElem, ok := elem.(interface{ GetValues() ([]int32, error) }); ok {
-		vals, err := slElem.GetValues()
-		if err != nil {
-			return nil, err
-		}
-		values := make([]string, len(vals))
-		for i, v := range vals {
-			values[i] = fmt.Sprintf("%d", v)
-		}
-		return values, nil
-	}
-
-	// Try FL (float)
-	if flElem, ok := elem.(interface{ GetValues() ([]float32, error) }); ok {
-		vals, err := flElem.GetValues()
-		if err != nil {
-			return nil, err
-		}
-		values := make([]string, len(vals))
-		for i, v := range vals {
-			values[i] = fmt.Sprintf("%g", v)
-		}
-		return values, nil
-	}
-
-	// Try FD (double)
-	if fdElem, ok := elem.(interface{ GetValues() ([]float64, error) }); ok {
-		vals, err := fdElem.GetValues()
-		if err != nil {
-			return nil, err
-		}
-		values := make([]string, len(vals))
-		for i, v := range vals {
-			values[i] = fmt.Sprintf("%g", v)
-		}
-		return values, nil
-	}
-
-	// Try SV (signed very long)
-	if svElem, ok := elem.(interface{ GetValues() ([]int64, error) }); ok {
-		vals, err := svElem.GetValues()
-		if err != nil {
-			return nil, err
-		}
-		values := make([]string, len(vals))
-		for i, v := range vals {
-			values[i] = fmt.Sprintf("%d", v)
-		}
-		return values, nil
-	}
-
-	// Try UV (unsigned very long)
-	if uvElem, ok := elem.(interface{ GetValues() ([]uint64, error) }); ok {
-		vals, err := uvElem.GetValues()
-		if err != nil {
-			return nil, err
-		}
-		values := make([]string, len(vals))
-		for i, v := range vals {
-			values[i] = fmt.Sprintf("%d", v)
-		}
-		return values, nil
-	}
-
-	if atElem, ok := elem.(*element.AttributeTag); ok {
-		vals, err := atElem.GetValues()
-		if err != nil {
-			return nil, err
-		}
-		values := make([]string, len(vals))
-		for i, v := range vals {
-			values[i] = v.Format("J")
-		}
-		return values, nil
-	}
-
-	return nil, nil
 }
 
 // writeSequence writes a DICOM sequence as XML

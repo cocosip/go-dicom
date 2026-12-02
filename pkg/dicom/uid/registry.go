@@ -7,7 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
+
+	"github.com/cocosip/go-dicom/pkg/dicom/catalog"
 )
 
 var (
@@ -23,17 +24,12 @@ var (
 // standard catalog. Replace explicitly shadows an entry; Unregister masks it
 // only in this Registry.
 type Registry struct {
-	mu      sync.RWMutex
-	overlay map[string]*UID
-	masked  map[string]struct{}
+	*catalog.Registry[*UID]
 }
 
 // NewRegistry creates an isolated UID registry that can resolve every standard UID.
 func NewRegistry() *Registry {
-	return &Registry{
-		overlay: make(map[string]*UID),
-		masked:  make(map[string]struct{}),
-	}
+	return &Registry{Registry: catalog.New(resolveStandard)}
 }
 
 // StandardEntries returns an independent, UID-sorted view of the PS3.6
@@ -55,14 +51,9 @@ func (r *Registry) Register(value *UID) error {
 	if err != nil {
 		return err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, found := r.resolveLocked(key); found {
+	if !r.Registry.Register(key, value, (*UID).markPublished) {
 		return fmt.Errorf("%w: %s", ErrUIDAlreadyRegistered, key)
 	}
-	value.markPublished()
-	r.overlay[key] = value
-	delete(r.masked, key)
 	return nil
 }
 
@@ -72,35 +63,18 @@ func (r *Registry) Replace(value *UID) (*UID, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	previous, _ := r.resolveLocked(key)
-	value.markPublished()
-	r.overlay[key] = value
-	delete(r.masked, key)
+	previous, _ := r.Registry.Replace(key, value, (*UID).markPublished)
 	return previous, nil
 }
 
 // Unregister removes the effective entry and masks a standard entry in this Registry.
 func (r *Registry) Unregister(value string) (*UID, bool) {
-	key := normalize(value)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	previous, found := r.resolveLocked(key)
-	if !found {
-		return nil, false
-	}
-	delete(r.overlay, key)
-	r.masked[key] = struct{}{}
-	return previous, true
+	return r.Registry.Unregister(normalize(value))
 }
 
 // Resolve returns the effective known UID after applying this Registry's overlay and masks.
 func (r *Registry) Resolve(value string) (*UID, bool) {
-	key := normalize(value)
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.resolveLocked(key)
+	return r.Registry.Resolve(normalize(value))
 }
 
 // Parse resolves a known UID or constructs an unknown value with the supplied metadata.
@@ -114,38 +88,16 @@ func (r *Registry) Parse(s, name string, uidType Type) *UID {
 
 // Enumerate returns an independent, UID-sorted view of all effective entries.
 func (r *Registry) Enumerate() []*UID {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	values := make(map[string]*UID, len(generatedStandardUIDEntries)+len(privateUIDEntries)+len(r.overlay))
-	for _, value := range generatedStandardUIDEntries {
-		if _, masked := r.masked[value.UID()]; !masked {
-			values[value.UID()] = value
-		}
-	}
-	for _, value := range privateUIDEntries {
-		if _, masked := r.masked[value.UID()]; !masked {
-			values[value.UID()] = value
-		}
-	}
-	for key, value := range r.overlay {
-		values[key] = value
-	}
+	standard := make([]*UID, 0, len(generatedStandardUIDEntries)+len(privateUIDEntries))
+	standard = append(standard, generatedStandardUIDEntries...)
+	standard = append(standard, privateUIDEntries...)
+	values := r.Registry.Enumerate(standard, (*UID).UID)
 	entries := make([]*UID, 0, len(values))
 	for _, value := range values {
 		entries = append(entries, value)
 	}
 	sortUIDs(entries)
 	return entries
-}
-
-func (r *Registry) resolveLocked(key string) (*UID, bool) {
-	if value, found := r.overlay[key]; found {
-		return value, true
-	}
-	if _, masked := r.masked[key]; masked {
-		return nil, false
-	}
-	return resolveStandard(key)
 }
 
 func registryKey(value *UID) (string, error) {

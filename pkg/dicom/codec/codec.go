@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
 )
 
 // ErrInvalidParameters identifies parameters that a codec cannot accept.

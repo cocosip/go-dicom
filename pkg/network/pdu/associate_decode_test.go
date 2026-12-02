@@ -162,8 +162,8 @@ func TestAssociateDecodeTrimsApplicationContextPadding(t *testing.T) {
 		if err := decoded.Decode(raw); err != nil {
 			t.Fatalf("Decode() error = %v", err)
 		}
-		if decoded.ApplicationContext != applicationContextUID {
-			t.Fatalf("ApplicationContext = %q, want %q", decoded.ApplicationContext, applicationContextUID)
+		if decoded.ApplicationContext != ApplicationContextUID {
+			t.Fatalf("ApplicationContext = %q, want %q", decoded.ApplicationContext, ApplicationContextUID)
 		}
 		if err := decoded.ValidateStructure(); err != nil {
 			t.Fatalf("ValidateStructure() error = %v", err)
@@ -176,8 +176,8 @@ func TestAssociateDecodeTrimsApplicationContextPadding(t *testing.T) {
 		if err := decoded.Decode(raw); err != nil {
 			t.Fatalf("Decode() error = %v", err)
 		}
-		if decoded.ApplicationContext != applicationContextUID {
-			t.Fatalf("ApplicationContext = %q, want %q", decoded.ApplicationContext, applicationContextUID)
+		if decoded.ApplicationContext != ApplicationContextUID {
+			t.Fatalf("ApplicationContext = %q, want %q", decoded.ApplicationContext, ApplicationContextUID)
 		}
 		if err := decoded.ValidateStructure(); err != nil {
 			t.Fatalf("ValidateStructure() error = %v", err)

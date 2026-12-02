@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
 )
 
 // TestMonochrome1WithPresentationLUTShapeInverseInvertsOnce verifies that a

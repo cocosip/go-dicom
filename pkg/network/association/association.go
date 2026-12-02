@@ -286,12 +286,12 @@ type PresentationContext struct {
 
 // Acceptance result codes
 const (
-	ResultAcceptance                   byte = 0
-	ResultUserRejection                byte = 1
-	ResultNoReason                     byte = 2
-	ResultAbstractSyntaxNotSupported   byte = 3
-	ResultTransferSyntaxesNotSupported byte = 4
-	ResultNotNegotiated                byte = 0xFF
+	ResultAcceptance                   = pdu.ResultAcceptance
+	ResultUserRejection                = pdu.ResultUserRejection
+	ResultNoReason                     = pdu.ResultNoReason
+	ResultAbstractSyntaxNotSupported   = pdu.ResultAbstractSyntaxNotSupported
+	ResultTransferSyntaxesNotSupported = pdu.ResultTransferSyntaxesNotSupported
+	ResultNotNegotiated                = pdu.ResultNotNegotiated
 )
 
 // NewPresentationContext creates a new presentation context for A-ASSOCIATE-RQ.
@@ -681,17 +681,9 @@ func (s *ServiceApplicationInfo) fillGaps() {
 	}
 }
 
-// RoleSelection represents SCP/SCU Role Selection negotiation.
-type RoleSelection struct {
-	// SOPClassUID is the SOP Class UID
-	SOPClassUID string
-
-	// SCURole indicates if the requesting AE can act as SCU (1=yes, 0=no)
-	SCURole byte
-
-	// SCPRole indicates if the requesting AE can act as SCP (1=yes, 0=no)
-	SCPRole byte
-}
+// RoleSelection represents SCP/SCU Role Selection negotiation. The wire format
+// and the negotiated model share one type, so no conversion can drift.
+type RoleSelection = pdu.SCPSCURoleSelection
 
 // NewRoleSelection creates a new role selection item.
 func NewRoleSelection(sopClassUID string, scuRole, scpRole byte) *RoleSelection {
@@ -700,6 +692,46 @@ func NewRoleSelection(sopClassUID string, scuRole, scpRole byte) *RoleSelection 
 		SCURole:     scuRole,
 		SCPRole:     scpRole,
 	}
+}
+
+// toPDU converts an association user identity into the PDU form. An identity the
+// peer would reject (PS3.7 Table D.3-14) yields nil, so both the RQ and AC paths
+// drop it instead of emitting an invalid sub-item.
+func (u *UserIdentity) toPDU() *pdu.UserIdentityNegotiation {
+	if u == nil {
+		return nil
+	}
+	if err := u.Validate(); err != nil {
+		return nil
+	}
+	requested := byte(0)
+	if u.PositiveResponseRequested {
+		requested = 1
+	}
+	return &pdu.UserIdentityNegotiation{
+		UserIdentityType:          u.Type,
+		PositiveResponseRequested: requested,
+		PrimaryField:              append([]byte(nil), u.PrimaryField...),
+		SecondaryField:            append([]byte(nil), u.SecondaryField...),
+	}
+}
+
+// userIdentityFromPDU copies a PDU user identity into the association form,
+// dropping one that is not valid so the Association never aliases the PDU.
+func userIdentityFromPDU(value *pdu.UserIdentityNegotiation) *UserIdentity {
+	if value == nil {
+		return nil
+	}
+	identity := &UserIdentity{
+		Type:                      value.UserIdentityType,
+		PositiveResponseRequested: value.PositiveResponseRequested != 0,
+		PrimaryField:              append([]byte(nil), value.PrimaryField...),
+		SecondaryField:            append([]byte(nil), value.SecondaryField...),
+	}
+	if err := identity.Validate(); err != nil {
+		return nil
+	}
+	return identity
 }
 
 // UserIdentity represents User Identity Negotiation.
@@ -809,14 +841,9 @@ func (u *UserIdentity) Clone() *UserIdentity {
 	}
 }
 
-// AsynchronousOperationsWindow represents the Asynchronous Operations Window negotiation.
-type AsynchronousOperationsWindow struct {
-	// MaxInvokedOperations is the maximum number of outstanding operations invoked
-	MaxInvokedOperations uint16
-
-	// MaxPerformedOperations is the maximum number of outstanding operations performed
-	MaxPerformedOperations uint16
-}
+// AsynchronousOperationsWindow represents the Asynchronous Operations Window
+// negotiation. The wire format and the negotiated model share one type.
+type AsynchronousOperationsWindow = pdu.AsynchronousOperationsWindow
 
 // NewAsynchronousOperationsWindow creates a new asynchronous operations window.
 func NewAsynchronousOperationsWindow(maxInvoked, maxPerformed uint16) *AsynchronousOperationsWindow {
@@ -846,8 +873,8 @@ func FromAAssociateRQ(rq *pdu.AAssociateRQ, registry *transfer.Registry) *Associ
 		// Asynchronous operations
 		if rq.UserInformation.AsynchronousOperations != nil {
 			requested := &AsynchronousOperationsWindow{
-				MaxInvokedOperations:   rq.UserInformation.AsynchronousOperations.MaximumNumberOperationsInvoked,
-				MaxPerformedOperations: rq.UserInformation.AsynchronousOperations.MaximumNumberOperationsPerformed,
+				MaxInvokedOperations:   rq.UserInformation.AsynchronousOperations.MaxInvokedOperations,
+				MaxPerformedOperations: rq.UserInformation.AsynchronousOperations.MaxPerformedOperations,
 			}
 			assoc.RequestedAsynchronousOperations = requested
 			assoc.AsynchronousOperations = cloneAsynchronousOperationsWindow(requested)
@@ -880,17 +907,7 @@ func FromAAssociateRQ(rq *pdu.AAssociateRQ, registry *transfer.Registry) *Associ
 		// PDU, and drop an identity that is not valid per PS3.7 Table D.3-14
 		// (the PDU decoder already rejects one, but a hand-built PDU can still
 		// carry it).
-		if rq.UserInformation.UserIdentity != nil {
-			identity := &UserIdentity{
-				Type:                      rq.UserInformation.UserIdentity.UserIdentityType,
-				PositiveResponseRequested: rq.UserInformation.UserIdentity.PositiveResponseRequested != 0,
-				PrimaryField:              append([]byte(nil), rq.UserInformation.UserIdentity.PrimaryField...),
-				SecondaryField:            append([]byte(nil), rq.UserInformation.UserIdentity.SecondaryField...),
-			}
-			if err := identity.Validate(); err == nil {
-				assoc.UserIdentity = identity
-			}
-		}
+		assoc.UserIdentity = userIdentityFromPDU(rq.UserInformation.UserIdentity)
 	}
 
 	// Convert presentation contexts (from RQ)
@@ -1026,16 +1043,16 @@ func ApplyAAssociateAC(assoc *Association, ac *pdu.AAssociateAC, registry *trans
 		if requested == nil {
 			return fmt.Errorf("A-ASSOCIATE-AC contains an Asynchronous Operations Window that was not proposed")
 		}
-		if asyncOperationExceedsOffer(async.MaximumNumberOperationsInvoked, requested.MaxInvokedOperations) ||
-			asyncOperationExceedsOffer(async.MaximumNumberOperationsPerformed, requested.MaxPerformedOperations) {
+		if asyncOperationExceedsOffer(async.MaxInvokedOperations, requested.MaxInvokedOperations) ||
+			asyncOperationExceedsOffer(async.MaxPerformedOperations, requested.MaxPerformedOperations) {
 			return fmt.Errorf(
 				"A-ASSOCIATE-AC accepted an Asynchronous Operations Window above the proposal (got %d,%d, offered %d,%d)",
-				async.MaximumNumberOperationsInvoked, async.MaximumNumberOperationsPerformed,
+				async.MaxInvokedOperations, async.MaxPerformedOperations,
 				requested.MaxInvokedOperations, requested.MaxPerformedOperations)
 		}
 		assoc.AsynchronousOperations = &AsynchronousOperationsWindow{
-			MaxInvokedOperations:   async.MaximumNumberOperationsInvoked,
-			MaxPerformedOperations: async.MaximumNumberOperationsPerformed,
+			MaxInvokedOperations:   async.MaxInvokedOperations,
+			MaxPerformedOperations: async.MaxPerformedOperations,
 		}
 	}
 
@@ -1117,8 +1134,8 @@ func FromAAssociateAC(ac *pdu.AAssociateAC, registry *transfer.Registry) *Associ
 		// Asynchronous operations
 		if ac.UserInformation.AsynchronousOperations != nil {
 			assoc.AsynchronousOperations = &AsynchronousOperationsWindow{
-				MaxInvokedOperations:   ac.UserInformation.AsynchronousOperations.MaximumNumberOperationsInvoked,
-				MaxPerformedOperations: ac.UserInformation.AsynchronousOperations.MaximumNumberOperationsPerformed,
+				MaxInvokedOperations:   ac.UserInformation.AsynchronousOperations.MaxInvokedOperations,
+				MaxPerformedOperations: ac.UserInformation.AsynchronousOperations.MaxPerformedOperations,
 			}
 		}
 
@@ -1232,8 +1249,8 @@ func ToAAssociateACWithMaxPDULength(assoc *Association, maxPDULength uint32) *pd
 	// Asynchronous operations
 	if assoc.AsynchronousOperations != nil {
 		ac.UserInformation.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
-			MaximumNumberOperationsInvoked:   assoc.AsynchronousOperations.MaxInvokedOperations,
-			MaximumNumberOperationsPerformed: assoc.AsynchronousOperations.MaxPerformedOperations,
+			MaxInvokedOperations:   assoc.AsynchronousOperations.MaxInvokedOperations,
+			MaxPerformedOperations: assoc.AsynchronousOperations.MaxPerformedOperations,
 		}
 	}
 
@@ -1334,7 +1351,7 @@ func ToAAssociateRQ(assoc *Association) *pdu.AAssociateRQ {
 	rq.CallingAETitle = assoc.CallingAE
 	rq.CalledAETitle = assoc.CalledAE
 	rq.ProtocolVersion = assoc.ProtocolVersion
-	rq.ApplicationContext = "1.2.840.10008.3.1.1.1" // DICOM Application Context
+	rq.ApplicationContext = pdu.ApplicationContextUID
 
 	// Convert presentation contexts
 	for _, pc := range assoc.PresentationContexts {
@@ -1369,11 +1386,14 @@ func ToAAssociateRQ(assoc *Association) *pdu.AAssociateRQ {
 		ImplementationVersionName: implementationVersionName,
 	}
 
-	// Asynchronous operations
-	if assoc.AsynchronousOperations != nil {
+	// Asynchronous operations. The window is optional (PS3.7 D.3.3.3) and one
+	// operation in each direction is the default, so an offer that changes
+	// nothing is left out instead of sending a redundant sub-item.
+	if async := assoc.AsynchronousOperations; async != nil &&
+		(async.MaxInvokedOperations != 1 || async.MaxPerformedOperations != 1) {
 		rq.UserInformation.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
-			MaximumNumberOperationsInvoked:   assoc.AsynchronousOperations.MaxInvokedOperations,
-			MaximumNumberOperationsPerformed: assoc.AsynchronousOperations.MaxPerformedOperations,
+			MaxInvokedOperations:   async.MaxInvokedOperations,
+			MaxPerformedOperations: async.MaxPerformedOperations,
 		}
 	}
 
@@ -1411,21 +1431,7 @@ func ToAAssociateRQ(assoc *Association) *pdu.AAssociateRQ {
 
 	// User identity. Copy the slices and drop an identity the peer would
 	// reject (PS3.7 Table D.3-14), matching FromAAssociateRQ.
-	if assoc.UserIdentity != nil {
-		if err := assoc.UserIdentity.Validate(); err == nil {
-			rq.UserInformation.UserIdentity = &pdu.UserIdentityNegotiation{
-				UserIdentityType: assoc.UserIdentity.Type,
-				PositiveResponseRequested: func() byte {
-					if assoc.UserIdentity.PositiveResponseRequested {
-						return 1
-					}
-					return 0
-				}(),
-				PrimaryField:   append([]byte(nil), assoc.UserIdentity.PrimaryField...),
-				SecondaryField: append([]byte(nil), assoc.UserIdentity.SecondaryField...),
-			}
-		}
-	}
+	rq.UserInformation.UserIdentity = assoc.UserIdentity.toPDU()
 
 	return rq
 }

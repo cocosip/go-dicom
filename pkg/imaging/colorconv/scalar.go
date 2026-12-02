@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 )
 
 // RGBToYBRFull converts RGB to YBR_FULL color space

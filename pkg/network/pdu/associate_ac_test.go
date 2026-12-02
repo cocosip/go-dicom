@@ -43,7 +43,7 @@ func TestNewAAssociateAC(t *testing.T) {
 		t.Errorf("Expected protocol version 0x0001, got 0x%04X", ac.ProtocolVersion)
 	}
 
-	if ac.ApplicationContext != applicationContextUID {
+	if ac.ApplicationContext != ApplicationContextUID {
 		t.Errorf("Expected default application context, got %s", ac.ApplicationContext)
 	}
 
@@ -270,7 +270,8 @@ func TestAAssociateAC_ResultString(t *testing.T) {
 		{ResultNoReason, "No Reason (Provider Rejection)"},
 		{ResultAbstractSyntaxNotSupported, "Abstract Syntax Not Supported (Provider Rejection)"},
 		{ResultTransferSyntaxesNotSupported, "Transfer Syntaxes Not Supported (Provider Rejection)"},
-		{0xFF, "Unknown(0xFF)"},
+		{ResultNotNegotiated, "Not Negotiated"},
+		{0x05, "Unknown(0x05)"},
 	}
 
 	for _, tt := range tests {
@@ -377,8 +378,8 @@ func TestAAssociateAC_EncodeDecodeAdvancedNegotiation(t *testing.T) {
 	ac.CalledAETitle = testCalledAETitle
 	ac.CallingAETitle = testCallingAETitle
 	ac.UserInformation.AsynchronousOperations = &AsynchronousOperationsWindow{
-		MaximumNumberOperationsInvoked:   3,
-		MaximumNumberOperationsPerformed: 2,
+		MaxInvokedOperations:   3,
+		MaxPerformedOperations: 2,
 	}
 	ac.UserInformation.SCPSCURoleSelections = []SCPSCURoleSelection{{
 		SOPClassUID: testCTImageStorageUID,
@@ -399,7 +400,7 @@ func TestAAssociateAC_EncodeDecodeAdvancedNegotiation(t *testing.T) {
 		t.Fatalf("Decode() error = %v", err)
 	}
 	async := decoded.UserInformation.AsynchronousOperations
-	if async == nil || async.MaximumNumberOperationsInvoked != 3 || async.MaximumNumberOperationsPerformed != 2 {
+	if async == nil || async.MaxInvokedOperations != 3 || async.MaxPerformedOperations != 2 {
 		t.Fatalf("decoded async window = %#v", async)
 	}
 	if got := decoded.UserInformation.SCPSCURoleSelections; len(got) != 1 ||
@@ -674,8 +675,8 @@ func TestAAssociateACEncodesUserInformationSubItemsInAscendingOrder(t *testing.T
 	ac.PresentationContexts = testAcceptedContexts()
 	ac.UserInformation.ImplementationVersionName = testImplVersionName
 	ac.UserInformation.AsynchronousOperations = &AsynchronousOperationsWindow{
-		MaximumNumberOperationsInvoked:   1,
-		MaximumNumberOperationsPerformed: 1,
+		MaxInvokedOperations:   1,
+		MaxPerformedOperations: 1,
 	}
 	ac.UserInformation.SCPSCURoleSelections = []SCPSCURoleSelection{{
 		SOPClassUID: testCTImageStorageUID,

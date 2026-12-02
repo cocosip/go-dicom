@@ -11,14 +11,14 @@ import (
 	"math"
 	"time"
 
+	"github.com/cocosip/go-dicom/pkg/dicom/codec"
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
 	"github.com/cocosip/go-dicom/pkg/dicom/encapsulated"
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
-	"github.com/cocosip/go-dicom/pkg/imaging/codec"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixel"
 	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
 	"github.com/cocosip/go-dicom/pkg/logging"
@@ -26,39 +26,13 @@ import (
 
 const transcodeLogComponent = "imaging.codec"
 
-// pixelDataTags lists the Pixel Data family tags in tag order. A dataset carries
-// at most one of them: Pixel Data for integer samples, Float Pixel Data for
-// 32-bit float samples and Double Float Pixel Data for 64-bit float samples
-// (PS3.3 C.7.6.3.1.3). Only Pixel Data may be encapsulated (PS3.5 8.2).
-var pixelDataTags = [...]*tag.Tag{tag.PixelData, tag.FloatPixelData, tag.DoubleFloatPixelData}
-
 // pixelDataElement returns the dataset's pixel data element and its tag.
 func pixelDataElement(ds *dataset.Dataset) (element.Element, *tag.Tag, bool) {
-	for _, pixelTag := range pixelDataTags {
-		if elem, ok := ds.Get(pixelTag); ok {
-			return elem, pixelTag, true
-		}
-	}
-	return nil, nil, false
-}
-
-// floatPixelDataSampleSize returns the bytes per sample of Float Pixel Data or
-// Double Float Pixel Data, or 0 for the integer Pixel Data VRs.
-func floatPixelDataSampleSize(pixelTag *tag.Tag) int {
-	switch {
-	case pixelTag == nil:
-		return 0
-	case tag.FloatPixelData.Equals(pixelTag):
-		return 4
-	case tag.DoubleFloatPixelData.Equals(pixelTag):
-		return 8
-	default:
-		return 0
-	}
+	return pixeldata.FindPixelDataElement(ds)
 }
 
 func isFloatPixelDataTag(pixelTag *tag.Tag) bool {
-	return floatPixelDataSampleSize(pixelTag) != 0
+	return pixeldata.IsFloatPixelDataTag(pixelTag)
 }
 
 // Transcoder handles transcoding of DICOM datasets between different transfer syntaxes.
@@ -407,7 +381,7 @@ func (t *Transcoder) DecodeFrame(ctx context.Context, ds *dataset.Dataset, frame
 	}
 
 	// Build frame info from dataset
-	frameInfo, err := t.buildFrameInfoFromDataset(ds)
+	frameInfo, err := pixeldata.FrameInfoFromDataset(ds)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build frame info: %w", err)
 	}
@@ -453,7 +427,7 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 	}
 
 	bitsAllocated := ds.TryGetUInt16(tag.BitsAllocated, 0)
-	floatSampleSize := floatPixelDataSampleSize(pixelTag)
+	floatSampleSize := pixeldata.FloatPixelDataSampleSize(pixelTag)
 	var (
 		pixelData      []byte
 		inputUsesWords bool
@@ -549,7 +523,7 @@ func (t *Transcoder) decode(ctx context.Context, ds *dataset.Dataset, outputSynt
 	}
 
 	// Build frame info from dataset
-	frameInfo, err := t.buildFrameInfoFromDataset(ds)
+	frameInfo, err := pixeldata.FrameInfoFromDataset(ds)
 	if err != nil {
 		return nil, err
 	}
@@ -701,7 +675,7 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 	}
 
 	// Build frame info from dataset
-	frameInfo, err := t.buildFrameInfoFromDataset(sourceDS)
+	frameInfo, err := pixeldata.FrameInfoFromDataset(sourceDS)
 	if err != nil {
 		return nil, err
 	}
@@ -1091,66 +1065,9 @@ func buildFragmentSequence(frames [][]byte, bitsAllocated uint16, mode pixeldata
 	return owf, nil
 }
 
-// buildFrameInfoFromDataset extracts frame metadata from a dataset.
-func (t *Transcoder) buildFrameInfoFromDataset(ds *dataset.Dataset) (codec.FrameInfo, error) {
-	// Extract pixel data element to verify it exists
-	_, pixelTag, exists := pixelDataElement(ds)
-	if !exists {
-		return codec.FrameInfo{}, fmt.Errorf("dataset does not contain pixel data")
-	}
-
-	// Extract image attributes using dataset accessors
-	width := ds.TryGetUInt16(tag.Columns, 0)
-	height := ds.TryGetUInt16(tag.Rows, 0)
-
-	bitsAlloc := ds.TryGetUInt16(tag.BitsAllocated, 0)
-	// Float Pixel Data and Double Float Pixel Data have a fixed sample width
-	// even when Bits Allocated is absent (PS3.3 C.7.6.3.1.3).
-	if floatSampleSize := floatPixelDataSampleSize(pixelTag); floatSampleSize != 0 && bitsAlloc < uint16(floatSampleSize)*8 {
-		bitsAlloc = uint16(floatSampleSize) * 8
-	}
-	bitsStored := ds.TryGetUInt16(tag.BitsStored, 0)
-	if bitsStored == 0 {
-		bitsStored = bitsAlloc
-	}
-
-	highBit := ds.TryGetUInt16(tag.HighBit, 0)
-	if highBit == 0 && bitsStored > 0 {
-		highBit = bitsStored - 1
-	}
-
-	samplesPerPixel := ds.TryGetUInt16(tag.SamplesPerPixel, 0)
-	if samplesPerPixel == 0 {
-		samplesPerPixel = 1
-	}
-
-	pixelRep := ds.TryGetUInt16(tag.PixelRepresentation, 0)
-	planarConfig := ds.TryGetUInt16(tag.PlanarConfiguration, 0)
-
-	photometric := ds.TryGetString(tag.PhotometricInterpretation)
-	if photometric == "" {
-		photometric = pixel.Monochrome2.Value
-	}
-
-	photometricValue, err := pixel.ParsePhotometricInterpretation(photometric)
-	if err != nil {
-		return codec.FrameInfo{}, err
-	}
-	representation := pixel.Representation(pixelRep)
-	return codec.FrameInfo{
-		Width:                     width,
-		Height:                    height,
-		BitDepth:                  *pixel.NewBitDepth(bitsAlloc, bitsStored, highBit, representation.IsSigned()),
-		SamplesPerPixel:           samplesPerPixel,
-		PixelRepresentation:       representation,
-		PlanarConfiguration:       pixel.PlanarConfiguration(planarConfig),
-		PhotometricInterpretation: *photometricValue,
-	}, nil
-}
-
 // extractUncompressedFrame extracts a single frame from uncompressed pixel data.
 func (t *Transcoder) extractUncompressedFrame(ds *dataset.Dataset, frameIndex int) ([]byte, error) {
-	frameInfo, err := t.buildFrameInfoFromDataset(ds)
+	frameInfo, err := pixeldata.FrameInfoFromDataset(ds)
 	if err != nil {
 		return nil, err
 	}

@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cocosip/go-dicom/pkg/dicom/transcode"
+	"github.com/cocosip/go-dicom/pkg/dicom/codec"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/uid"
-	"github.com/cocosip/go-dicom/pkg/imaging/codec"
+	"github.com/cocosip/go-dicom/pkg/imaging/transcode"
 	"github.com/cocosip/go-dicom/pkg/network/association"
 	"github.com/cocosip/go-dicom/pkg/network/pdu"
 	"github.com/cocosip/go-dicom/pkg/network/service"
@@ -294,7 +294,7 @@ func TestBuildUserInformation(t *testing.T) {
 		WithImplementationVersionName("TEST-1.0"),
 	)
 
-	userInfo := client.buildUserInformation()
+	userInfo := mustBuildAssociateRQ(t, client).UserInformation
 
 	if userInfo.MaximumLength != 32768 {
 		t.Errorf("Expected MaximumLength 32768, got %d", userInfo.MaximumLength)
@@ -322,9 +322,9 @@ func TestBuildAssociateRQIncludesAdvancedNegotiation(t *testing.T) {
 		t.Fatalf("AddPresentationContextWithRoles() error = %v", err)
 	}
 
-	rq := client.buildAssociateRQ()
+	rq := mustBuildAssociateRQ(t, client)
 	async := rq.UserInformation.AsynchronousOperations
-	if async == nil || async.MaximumNumberOperationsInvoked != 4 || async.MaximumNumberOperationsPerformed != 3 {
+	if async == nil || async.MaxInvokedOperations != 4 || async.MaxPerformedOperations != 3 {
 		t.Fatalf("async operations = %#v", async)
 	}
 	roles := rq.UserInformation.SCPSCURoleSelections
@@ -365,7 +365,7 @@ func TestWithExtendedNegotiationMergesCommonFieldsInEitherOrder(t *testing.T) {
 
 			application.RequestedApplicationInfo[0] = 9
 			common.RelatedGeneralSOPClassUIDs[0] = "changed"
-			rq := client.buildAssociateRQ()
+			rq := mustBuildAssociateRQ(t, client)
 
 			if got := rq.UserInformation.ExtendedNegotiations; len(got) != 1 ||
 				!bytes.Equal(got[0].ServiceClassAppInfo, []byte{1, 0, 1}) {
@@ -388,7 +388,7 @@ func TestWithExtendedNegotiationDoesNotDiscardEmptyCommonServiceClassUID(t *test
 		association.NewCommonExtendedNegotiation("1.2.3", ""),
 	))
 
-	rq := client.buildAssociateRQ()
+	rq := mustBuildAssociateRQ(t, client)
 	if got := rq.UserInformation.CommonExtendedNegotiations; len(got) != 1 {
 		t.Fatalf("common extended negotiations = %#v, want explicit invalid request preserved", got)
 	}
@@ -406,7 +406,7 @@ func TestBuildAcceptedAssociationRequiresRequestedIdentityResponse(t *testing.T)
 		if err := client.AddPresentationContext(verificationSOPClassUID, "1.2.840.10008.1.2.1"); err != nil {
 			t.Fatalf("AddPresentationContext() error = %v", err)
 		}
-		rq := client.buildAssociateRQ()
+		rq := mustBuildAssociateRQ(t, client)
 		ac := pdu.NewAAssociateAC()
 		ac.PresentationContexts = []pdu.PresentationContextAC{{ID: 1, Result: pdu.ResultAcceptance, TransferSyntax: testExplicitVRLittleEndianUID}}
 		ac.UserInformation.UserIdentityResponse = response
@@ -449,7 +449,7 @@ func TestBuildAssociateRQ(t *testing.T) {
 		t.Fatalf("AddPresentationContext() error = %v", err)
 	}
 
-	rq := client.buildAssociateRQ()
+	rq := mustBuildAssociateRQ(t, client)
 
 	if rq.CallingAETitle != "MY_SCU" {
 		t.Errorf("Expected CallingAETitle 'MY_SCU', got '%s'", rq.CallingAETitle)
@@ -595,7 +595,7 @@ func TestAddStoragePresentationContextsRequestsSCPRole(t *testing.T) {
 		t.Fatalf("AddStoragePresentationContexts() error = %v", err)
 	}
 
-	rq := client.buildAssociateRQ()
+	rq := mustBuildAssociateRQ(t, client)
 	if got := len(rq.PresentationContexts); got != 2 {
 		t.Fatalf("presentation context count = %d, want 2", got)
 	}
@@ -616,7 +616,7 @@ func TestAddStoragePresentationContextsUsesDefaultTransferSyntaxes(t *testing.T)
 		t.Fatalf("AddStoragePresentationContexts() error = %v", err)
 	}
 
-	rq := client.buildAssociateRQ()
+	rq := mustBuildAssociateRQ(t, client)
 	if got := rq.PresentationContexts[0].TransferSyntaxes; len(got) != 2 ||
 		got[0] != transfer.ImplicitVRLittleEndian.UID().UID() ||
 		got[1] != transfer.ExplicitVRLittleEndian.UID().UID() {
@@ -630,7 +630,7 @@ func TestAddStoragePresentationContextsByCategoryRequestsSCPRole(t *testing.T) {
 		t.Fatalf("AddStoragePresentationContextsByCategory() error = %v", err)
 	}
 
-	rq := client.buildAssociateRQ()
+	rq := mustBuildAssociateRQ(t, client)
 	if len(rq.PresentationContexts) == 0 {
 		t.Fatal("no presentation contexts negotiated for image storage category")
 	}
@@ -666,7 +666,7 @@ func TestAddPresentationContextsFromSpecs(t *testing.T) {
 		t.Fatalf("AddPresentationContexts() error = %v", err)
 	}
 
-	rq := client.buildAssociateRQ()
+	rq := mustBuildAssociateRQ(t, client)
 	if got := len(rq.PresentationContexts); got != 2 {
 		t.Fatalf("presentation context count = %d, want 2", got)
 	}
@@ -802,4 +802,14 @@ func TestConnectAllPresentationContextsRejectedReleasesWithoutAbort(t *testing.T
 	if client.IsConnected() {
 		t.Fatal("client still reports a connection after the released association")
 	}
+}
+
+// mustBuildAssociateRQ builds the configured A-ASSOCIATE-RQ or fails the test.
+func mustBuildAssociateRQ(t *testing.T, client *Client) *pdu.AAssociateRQ {
+	t.Helper()
+	rq, err := client.buildAssociateRQ()
+	if err != nil {
+		t.Fatalf("buildAssociateRQ() error = %v", err)
+	}
+	return rq
 }

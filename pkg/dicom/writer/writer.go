@@ -159,17 +159,17 @@ func GetDefaultImplementationVersionName() string {
 
 // Writer writes DICOM files.
 type Writer struct {
-	writer         io.Writer
-	byteOrder      binary.ByteOrder
-	isExplicitVR   bool
-	transferSyntax *transfer.Syntax
+	writer       io.Writer
+	byteOrder    binary.ByteOrder
+	isExplicitVR bool
 
 	// header is scratch space for the tag/VR/length fields of one element. It
 	// lives in the Writer so those writes do not allocate a scratch buffer per
 	// field; the Writer is used by a single goroutine.
 	header [6]byte
 
-	// Write options
+	// Write options. New and Write both configure these directly through
+	// WriteOption, so there is no parallel config struct to keep in sync.
 	includePreamble             bool   // Whether to include 128-byte preamble + DICM
 	explicitLengthSequences     bool   // Use explicit length for sequences
 	explicitLengthSequenceItems bool   // Use explicit length for sequence items
@@ -179,48 +179,38 @@ type Writer struct {
 	implementationVersionName   string // Implementation Version Name for File Meta Information
 	sequenceItemObserver        SequenceItemObserver
 	positionWriter              *positionWriter
+
+	// Inputs of one Write call that are not encoding options.
+	transferSyntax    *transfer.Syntax
+	transferSyntaxSet bool             // WithTransferSyntax was applied
+	fileMetaInfo      *dataset.Dataset // Caller-supplied File Meta Information
 }
 
 // WriteOption is a functional option for Write function.
-type WriteOption func(*writeConfig)
-
-// writeConfig holds the configuration for a write operation.
-type writeConfig struct {
-	transferSyntax              *transfer.Syntax
-	transferSyntaxSet           bool
-	fileMetaInfo                *dataset.Dataset
-	includePreamble             bool
-	explicitLengthSequences     bool   // Use explicit length for sequences (default: false, use undefined)
-	explicitLengthSequenceItems bool   // Use explicit length for sequence items (default: false, use undefined)
-	keepGroupLengths            bool   // Keep group length tags (0xGGGG,0x0000) (default: false)
-	largeObjectSize             uint32 // Threshold for large objects (default: 1MB)
-	implementationClassUID      string // Implementation Class UID (default: auto-generated)
-	implementationVersionName   string // Implementation Version Name (default: uid.GoDicomImplementationVersionName)
-	sequenceItemObserver        SequenceItemObserver
-}
+type WriteOption func(*Writer)
 
 // WithTransferSyntax specifies the transfer syntax to use.
 // If not specified, defaults to Explicit VR Little Endian.
 func WithTransferSyntax(ts *transfer.Syntax) WriteOption {
-	return func(c *writeConfig) {
-		c.transferSyntax = ts
-		c.transferSyntaxSet = true
+	return func(w *Writer) {
+		w.transferSyntax = ts
+		w.transferSyntaxSet = true
 	}
 }
 
 // WithFileMetaInfo specifies the File Meta Information to write.
 // If not specified, minimal File Meta Information will be auto-generated.
 func WithFileMetaInfo(fmi *dataset.Dataset) WriteOption {
-	return func(c *writeConfig) {
-		c.fileMetaInfo = fmi
+	return func(w *Writer) {
+		w.fileMetaInfo = fmi
 	}
 }
 
 // WithoutPreamble configures the writer to skip the preamble and DICM prefix.
 // This is useful for writing datasets that are not standalone files.
 func WithoutPreamble() WriteOption {
-	return func(c *writeConfig) {
-		c.includePreamble = false
+	return func(w *Writer) {
+		w.includePreamble = false
 	}
 }
 
@@ -228,8 +218,8 @@ func WithoutPreamble() WriteOption {
 // By default, sequences are written with undefined length (0xFFFFFFFF) and delimited by
 // Sequence Delimitation Items.
 func WithExplicitLengthSequences(explicitLengthSequences bool) WriteOption {
-	return func(c *writeConfig) {
-		c.explicitLengthSequences = explicitLengthSequences
+	return func(w *Writer) {
+		w.explicitLengthSequences = explicitLengthSequences
 	}
 }
 
@@ -237,16 +227,16 @@ func WithExplicitLengthSequences(explicitLengthSequences bool) WriteOption {
 // By default, sequence items are written with undefined length (0xFFFFFFFF) and delimited by
 // Item Delimitation Items.
 func WithExplicitLengthSequenceItems() WriteOption {
-	return func(c *writeConfig) {
-		c.explicitLengthSequenceItems = true
+	return func(w *Writer) {
+		w.explicitLengthSequenceItems = true
 	}
 }
 
 // WithKeepGroupLengths configures the writer to keep group length tags (GGGG,0000).
 // By default, group length tags are removed as they are deprecated in DICOM.
 func WithKeepGroupLengths() WriteOption {
-	return func(c *writeConfig) {
-		c.keepGroupLengths = true
+	return func(w *Writer) {
+		w.keepGroupLengths = true
 	}
 }
 
@@ -254,8 +244,8 @@ func WithKeepGroupLengths() WriteOption {
 // This can be used for optimization purposes (e.g., streaming large pixel data).
 // Default is 1MB (1024*1024 bytes). Set to 0 to use the default.
 func WithLargeObjectSize(size uint32) WriteOption {
-	return func(c *writeConfig) {
-		c.largeObjectSize = size
+	return func(w *Writer) {
+		w.largeObjectSize = size
 	}
 }
 
@@ -265,8 +255,8 @@ func WithLargeObjectSize(size uint32) WriteOption {
 // Use this option when you need to write a file with a different implementation UID
 // than your application's default (rare cases).
 func WithImplementationClassUID(uid string) WriteOption {
-	return func(c *writeConfig) {
-		c.implementationClassUID = uid
+	return func(w *Writer) {
+		w.implementationClassUID = uid
 	}
 }
 
@@ -276,8 +266,8 @@ func WithImplementationClassUID(uid string) WriteOption {
 // Use this option when you need to write a file with a different version name
 // than your application's default (rare cases).
 func WithImplementationVersionName(name string) WriteOption {
-	return func(c *writeConfig) {
-		c.implementationVersionName = name
+	return func(w *Writer) {
+		w.implementationVersionName = name
 	}
 }
 
@@ -397,9 +387,8 @@ func WriteContext(ctx context.Context, w io.Writer, ds *dataset.Dataset, opts ..
 		}
 	}()
 
-	// Apply options to configuration
-	// Use global defaults initially
-	config := &writeConfig{
+	// Apply options on top of the global defaults.
+	config := &Writer{
 		transferSyntax:              transfer.ExplicitVRLittleEndian,       // Default
 		fileMetaInfo:                nil,                                   // Will be auto-generated
 		includePreamble:             true,                                  // Default to including preamble
@@ -439,27 +428,15 @@ func WriteContext(ctx context.Context, w io.Writer, ds *dataset.Dataset, opts ..
 		config.largeObjectSize = 1024 * 1024
 	}
 
-	// Create internal writer
-	writer := &Writer{
-		writer:                      buffered,
-		transferSyntax:              config.transferSyntax,
-		isExplicitVR:                config.transferSyntax.IsExplicitVR(),
-		includePreamble:             config.includePreamble,
-		explicitLengthSequences:     config.explicitLengthSequences,
-		explicitLengthSequenceItems: config.explicitLengthSequenceItems,
-		keepGroupLengths:            config.keepGroupLengths,
-		largeObjectSize:             config.largeObjectSize,
-		sequenceItemObserver:        config.sequenceItemObserver,
-	}
+	// The configured options are already on the writer; attach the destination.
+	writer := config
+	writer.writer = buffered
+	writer.isExplicitVR = config.transferSyntax.IsExplicitVR()
 	if config.sequenceItemObserver != nil {
 		positioned := &positionWriter{writer: buffered}
 		writer.writer = positioned
 		writer.positionWriter = positioned
 	}
-
-	// Store implementation info in writer for use in generateFileMetaInformation
-	writer.implementationClassUID = config.implementationClassUID
-	writer.implementationVersionName = config.implementationVersionName
 
 	// Set byte order based on transfer syntax
 	if config.transferSyntax.Endian() == 1 { // Big endian

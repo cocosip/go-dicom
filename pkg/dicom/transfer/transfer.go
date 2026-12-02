@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 
+	"github.com/cocosip/go-dicom/pkg/dicom/catalog"
 	"github.com/cocosip/go-dicom/pkg/dicom/parseable"
 	"github.com/cocosip/go-dicom/pkg/dicom/uid"
 	"github.com/cocosip/go-dicom/pkg/io/endian"
@@ -48,9 +48,7 @@ type Syntax struct {
 // Use NewRegistry to create an isolated registry preloaded with standard
 // transfer syntaxes.
 type Registry struct {
-	mu      sync.RWMutex
-	overlay map[string]*Syntax
-	masked  map[string]struct{}
+	*catalog.Registry[*Syntax]
 }
 
 var (
@@ -131,10 +129,10 @@ var standardTransferSyntaxIndex = buildSyntaxIndex(standardTransferSyntaxes)
 
 // NewRegistry creates an isolated registry layered over the immutable standard catalog.
 func NewRegistry() *Registry {
-	return &Registry{
-		overlay: make(map[string]*Syntax),
-		masked:  make(map[string]struct{}),
-	}
+	return &Registry{Registry: catalog.New(func(key string) (*Syntax, bool) {
+		ts := standardTransferSyntaxIndex[key]
+		return ts, ts != nil
+	})}
 }
 
 // New creates a new TransferSyntax with the given UID.
@@ -328,14 +326,9 @@ func (r *Registry) Register(ts *Syntax) error {
 	if err != nil {
 		return err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.queryLocked(key) != nil {
+	if !r.Registry.Register(key, ts, (*Syntax).markPublished) {
 		return fmt.Errorf("%w: %s", ErrSyntaxAlreadyRegistered, key)
 	}
-	ts.markPublished()
-	r.overlay[key] = ts
-	delete(r.masked, key)
 	return nil
 }
 
@@ -345,12 +338,7 @@ func (r *Registry) Replace(ts *Syntax) (*Syntax, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	previous := r.queryLocked(key)
-	ts.markPublished()
-	r.overlay[key] = ts
-	delete(r.masked, key)
+	previous, _ := r.Registry.Replace(key, ts, (*Syntax).markPublished)
 	return previous, nil
 }
 
@@ -359,18 +347,7 @@ func (r *Registry) Unregister(u *uid.UID) (*Syntax, bool) {
 	if u == nil {
 		return nil, false
 	}
-	key := normalizeTransferUID(u.UID())
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	previous := r.queryLocked(key)
-	if previous == nil {
-		return nil, false
-	}
-	delete(r.overlay, key)
-	r.masked[key] = struct{}{}
-	return previous, true
+	return r.Registry.Unregister(normalizeTransferUID(u.UID()))
 }
 
 // Query returns the transfer syntax registered under the given UID, or nil if not found.
@@ -378,26 +355,15 @@ func (r *Registry) Query(u *uid.UID) *Syntax {
 	if u == nil {
 		return nil
 	}
-	key := normalizeTransferUID(u.UID())
-
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.queryLocked(key)
+	ts, _ := r.Resolve(normalizeTransferUID(u.UID()))
+	return ts
 }
 
 // List returns an independent UID-sorted snapshot of all effective syntaxes.
 func (r *Registry) List() []*Syntax {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	values := make(map[string]*Syntax, len(standardTransferSyntaxes)+len(r.overlay))
-	for _, ts := range standardTransferSyntaxes {
-		if _, masked := r.masked[ts.UID().UID()]; !masked {
-			values[ts.UID().UID()] = ts
-		}
-	}
-	for key, ts := range r.overlay {
-		values[key] = ts
-	}
+	values := r.Enumerate(standardTransferSyntaxes, func(ts *Syntax) string {
+		return ts.UID().UID()
+	})
 	entries := make([]*Syntax, 0, len(values))
 	for _, ts := range values {
 		entries = append(entries, ts)
@@ -406,16 +372,6 @@ func (r *Registry) List() []*Syntax {
 		return entries[i].UID().UID() < entries[j].UID().UID()
 	})
 	return entries
-}
-
-func (r *Registry) queryLocked(value string) *Syntax {
-	if ts := r.overlay[value]; ts != nil {
-		return ts
-	}
-	if _, masked := r.masked[value]; masked {
-		return nil
-	}
-	return standardTransferSyntaxIndex[value]
 }
 
 func syntaxRegistryKey(ts *Syntax) (string, error) {
