@@ -277,13 +277,9 @@ func LookupStatus(code uint16) *Status {
 	}
 
 	// Return a generic status based on code range (PS3.7 Annex C).
+	// Success, Cancel and Pending are looked up above, so only the warning range
+	// and the generic failure default remain.
 	switch {
-	case code == 0x0000:
-		return NewStatus(code, StateSuccess, "Success")
-	case code == 0xFF00 || code == 0xFF01:
-		return NewStatus(code, StatePending, "Pending")
-	case code == 0xFE00:
-		return NewStatus(code, StateCancel, "Cancel")
 	case code >= 0xB000 && code <= 0xBFFF:
 		return NewStatus(code, StateWarning, "Warning")
 	}

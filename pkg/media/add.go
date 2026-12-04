@@ -5,6 +5,7 @@ package media
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -135,13 +136,24 @@ func (d *Directory) AddFile(file *parser.ParseResult, fileID FileID) (*Entry, er
 		return nil, err
 	}
 
+	fileIDKey := fileID.key()
 	if current := series.childByKey(instanceUID); current != nil {
+		// The instance is already in the directory. PS3.3 F.2.1 rule 6 still
+		// applies: if the caller presents the same SOP Instance under a different
+		// File ID, reporting success would claim a reference the DICOMDIR does
+		// not contain.
+		if existing, ok := current.dataset.GetStrings(tag.ReferencedFileID); ok {
+			if !slices.Equal(existing, fileID.Components()) {
+				d.rollbackAdd(patient, study, series, patientCreated, studyCreated, seriesCreated, diagnosticsMark)
+				return nil, fmt.Errorf("instance %q is already referenced as file ID %q, not %q",
+					instanceUID, strings.Join(existing, `\`), fileID.String())
+			}
+		}
 		return &Entry{Patient: patient, Study: study, Series: series, Instance: current}, nil
 	}
 
 	// PS3.3 F.2.1 rule 6: a File of the File-set may be referenced by at most
 	// one Directory Record.
-	fileIDKey := fileID.key()
 	if _, exists := d.fileIDs[fileIDKey]; exists {
 		d.rollbackAdd(patient, study, series, patientCreated, studyCreated, seriesCreated, diagnosticsMark)
 		return nil, fmt.Errorf("file ID %q is already referenced by another directory record", fileID)

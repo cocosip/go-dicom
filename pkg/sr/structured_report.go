@@ -1,4 +1,4 @@
-// Copyright (c) 2025 go-dicom authors.
+// Copyright (c) 2025 go-dicom contributors.
 // Licensed under the MIT License.
 
 package sr
@@ -228,6 +228,9 @@ func (sr *StructuredReport) Write(output io.Writer, options ...writer.WriteOptio
 	if output == nil {
 		return NewError("structured report writer is nil")
 	}
+	if sr == nil || sr.ContentItem == nil {
+		return NewError("structured report is nil")
+	}
 	if err := sr.Dataset().EnsureUTF8CharacterSet(); err != nil {
 		return WrapError("set Specific Character Set", err)
 	}
@@ -242,6 +245,9 @@ func (sr *StructuredReport) Write(output io.Writer, options ...writer.WriteOptio
 
 // Save validates and writes the structured report to a file.
 func (sr *StructuredReport) Save(path string, options ...writer.WriteOption) error {
+	if sr == nil || sr.ContentItem == nil {
+		return NewError("structured report is nil")
+	}
 	if err := sr.Dataset().EnsureUTF8CharacterSet(); err != nil {
 		return WrapError("set Specific Character Set", err)
 	}

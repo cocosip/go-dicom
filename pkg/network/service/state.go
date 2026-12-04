@@ -83,9 +83,10 @@ var validTransitions = []StateTransition{
 	{StateAssociationAccepted, StateAborted, stateEventSendReceiveAbort},
 
 	// From ReleaseRequested
+	// Both "Receive A-RELEASE-RP" and "Timeout waiting for A-RELEASE-RP" lead here,
+	// so the transition is listed once; GetTransitionEvent keeps the first event.
 	{StateReleaseRequested, StateClosed, "Receive A-RELEASE-RP"},
 	{StateReleaseRequested, StateAborted, stateEventSendReceiveAbort},
-	{StateReleaseRequested, StateClosed, "Timeout waiting for A-RELEASE-RP"},
 
 	// Terminal states (can only transition to themselves or stay)
 	{StateClosed, StateClosed, "Already closed"},
