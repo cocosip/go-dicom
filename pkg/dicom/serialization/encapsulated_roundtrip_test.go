@@ -16,11 +16,18 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
+	"github.com/cocosip/go-dicom/pkg/dicom/writer"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
 )
 
 // testSeriesUID is the Series Instance UID shared by the BulkDataURI cases.
 const testSeriesUID = "1.2.3.4.5"
+
+// formatJSON and formatXML name the two round-trip formats under test.
+const (
+	formatJSON = "JSON"
+	formatXML  = "XML"
+)
 
 // TestBulkDataURIPixelDataReplacesPixelData verifies that a metadata response can
 // reference Pixel Data instead of embedding it (PS3.18 F.2.6), so a large series
@@ -269,6 +276,162 @@ func TestEncapsulatedPixelDataSurvivesJSONAndXMLRoundTrip(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestEncapsulatedFragmentSequenceIsWrittenAsOB verifies that a fragment sequence
+// built with OW is written as OB.
+//
+// PS3.5 A.4 requires OB for encapsulated Pixel Data, and the writer normalizes
+// OW to OB on output. Without the same normalization here the reader treats the
+// Item stream as 16-bit values, which silently doubles the length instead of
+// restoring the fragments. The transcoder does build OW fragment sequences.
+func TestEncapsulatedFragmentSequenceIsWrittenAsOB(t *testing.T) {
+	fragmentSequence := element.NewOtherWordFragment(tag.PixelData)
+	fragmentSequence.SetOffsetTable([]uint32{0})
+	fragmentSequence.AddFragment(buffer.NewMemory(make([]byte, 16)))
+
+	ds := dataset.NewWithTransferSyntax(transfer.JPEGBaseline8Bit)
+	if err := ds.Add(fragmentSequence); err != nil {
+		t.Fatalf("Dataset.Add(PixelData) error = %v", err)
+	}
+
+	for name, roundTrip := range map[string]func() ([]byte, *dataset.Dataset, error){
+		formatJSON: func() ([]byte, *dataset.Dataset, error) {
+			encoded, err := ToJSON(ds)
+			if err != nil {
+				return nil, nil, err
+			}
+			back, err := FromJSON(encoded, WithTransferSyntax(transfer.JPEGBaseline8Bit))
+			return encoded, back, err
+		},
+		formatXML: func() ([]byte, *dataset.Dataset, error) {
+			encoded, err := ToXML(ds)
+			if err != nil {
+				return nil, nil, err
+			}
+			back, err := FromXML(encoded)
+			return encoded, back, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			encoded, back, err := roundTrip()
+			if err != nil {
+				t.Fatalf("round trip error = %v", err)
+			}
+			if !bytes.Contains(encoded, []byte(`OB`)) {
+				t.Fatalf("%s output does not declare OB: %s", name, encoded)
+			}
+			elem, ok := back.Get(tag.PixelData)
+			if !ok {
+				t.Fatal("round-tripped dataset has no Pixel Data")
+			}
+			if _, isFragment := fragmentSequenceOf(elem); !isFragment {
+				t.Fatalf("round-tripped Pixel Data = %T, want a fragment sequence", elem)
+			}
+			if got := elem.ValueRepresentation().Code(); got != "OB" {
+				t.Fatalf("round-tripped VR = %s, want OB", got)
+			}
+		})
+	}
+}
+
+// TestEncapsulatedPixelDataIsWritableWithoutExplicitTransferSyntax verifies that a
+// document carrying encapsulated Pixel Data but no File Meta still yields a
+// dataset the writer accepts.
+//
+// PS3.5 A.4 forbids a fragment sequence under a native transfer syntax, so
+// defaulting to Explicit VR Little Endian for such a document left the value
+// unwritable. The reader now picks an encapsulated syntax when it restored
+// fragments.
+func TestEncapsulatedPixelDataIsWritableWithoutExplicitTransferSyntax(t *testing.T) {
+	source, err := parser.ParseFile(filepath.Join("..", "..", "..", "test-data", "HasFragmentSequence.dcm"))
+	if err != nil {
+		t.Fatalf("ParseFile() error = %v", err)
+	}
+
+	for name, roundTrip := range map[string]func() (*dataset.Dataset, error){
+		formatJSON: func() (*dataset.Dataset, error) {
+			encoded, err := ToJSON(source.Dataset)
+			if err != nil {
+				return nil, err
+			}
+			return FromJSON(encoded)
+		},
+		formatXML: func() (*dataset.Dataset, error) {
+			encoded, err := ToXML(source.Dataset)
+			if err != nil {
+				return nil, err
+			}
+			return FromXML(encoded)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			back, err := roundTrip()
+			if err != nil {
+				t.Fatalf("round trip error = %v", err)
+			}
+			syntax := back.InternalTransferSyntax()
+			if syntax == nil {
+				t.Fatal("round-tripped dataset has no transfer syntax")
+			}
+			if !syntax.IsEncapsulated() {
+				t.Fatalf("transfer syntax = %s, want an encapsulated one", syntax.UID().UID())
+			}
+			var out bytes.Buffer
+			if err := writer.Write(&out, back); err != nil {
+				t.Fatalf("writer.Write() error = %v", err)
+			}
+			if out.Len() == 0 {
+				t.Fatal("writer.Write() produced no bytes")
+			}
+		})
+	}
+}
+
+// TestBasicOffsetTableIsEmptyWhenExtendedOffsetTableIsPresent verifies PS3.5 A.4:
+// "a Basic Offset Table Item Value is not permitted when an Extended Offset Table
+// (7FE0,0001) is present". The writer already drops the values; the JSON and XML
+// writers have to agree, otherwise they emit a stream the standard forbids.
+func TestBasicOffsetTableIsEmptyWhenExtendedOffsetTableIsPresent(t *testing.T) {
+	fragmentSequence := element.NewOtherByteFragment(tag.PixelData)
+	fragmentSequence.SetOffsetTable([]uint32{0, 12})
+	fragmentSequence.AddFragment(buffer.NewMemory([]byte("AAAA")))
+	fragmentSequence.AddFragment(buffer.NewMemory([]byte("BBBB")))
+
+	// A Basic Offset Table Item is tag (FFFE,E000) with a 4-byte length; an empty
+	// one has the length 0.
+	emptyTable := []byte{0xFE, 0xFF, 0x00, 0xE0, 0x00, 0x00, 0x00, 0x00}
+
+	withTable, err := encapsulatedInlineBinary(fragmentSequence.FragmentSequence, false)
+	if err != nil {
+		t.Fatalf("encapsulatedInlineBinary(suppressBOT=false) error = %v", err)
+	}
+	if bytes.HasPrefix(withTable, emptyTable) {
+		t.Fatal("Basic Offset Table is empty although no Extended Offset Table is present")
+	}
+
+	suppressed, err := encapsulatedInlineBinary(fragmentSequence.FragmentSequence, true)
+	if err != nil {
+		t.Fatalf("encapsulatedInlineBinary(suppressBOT=true) error = %v", err)
+	}
+	if !bytes.HasPrefix(suppressed, emptyTable) {
+		t.Fatalf("Basic Offset Table is not empty: % x", suppressed[:min(16, len(suppressed))])
+	}
+
+	// The dataset-level helpers must agree.
+	ds := dataset.NewWithTransferSyntax(transfer.JPEGBaseline8Bit)
+	if err := ds.Add(fragmentSequence); err != nil {
+		t.Fatalf("Dataset.Add(PixelData) error = %v", err)
+	}
+	if hasExtendedOffsetTable(ds) {
+		t.Fatal("hasExtendedOffsetTable() = true without 7FE0,0001")
+	}
+	if err := ds.Add(element.NewOtherVeryLong(tag.ExtendedOffsetTable, nil)); err != nil {
+		t.Fatalf("Dataset.Add(ExtendedOffsetTable) error = %v", err)
+	}
+	if !hasExtendedOffsetTable(ds) {
+		t.Fatal("hasExtendedOffsetTable() = false with 7FE0,0001 present")
 	}
 }
 

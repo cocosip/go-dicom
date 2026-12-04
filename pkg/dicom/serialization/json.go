@@ -40,6 +40,7 @@ func ToJSON(ds *dataset.Dataset, opts ...JSONOption) ([]byte, error) {
 		buf:    &bytes.Buffer{},
 	}
 	w.pixelDataURI = buildPixelDataURI(cfg.binaryValueMode, cfg.bulkDataBaseURL, ds)
+	w.hasExtendedOffsetTable = hasExtendedOffsetTable(ds)
 
 	if err := w.writeDataset(ds); err != nil {
 		return nil, err
@@ -64,6 +65,10 @@ type jsonWriter struct {
 
 	// pixelDataURI is the BulkDataURI that replaces top-level Pixel Data.
 	pixelDataURI string
+
+	// hasExtendedOffsetTable reports whether the root dataset carries an Extended
+	// Offset Table, which makes a non-empty Basic Offset Table invalid (PS3.5 A.4).
+	hasExtendedOffsetTable bool
 }
 
 // buildPixelDataURI returns the BulkDataURI that replaces Pixel Data, or "" when
@@ -201,6 +206,20 @@ func (w *jsonWriter) writeTagKey(elem element.Element) error {
 	return nil
 }
 
+// serializedVRCode returns the VR code to write for elem.
+//
+// PS3.5 A.4 requires OB for every encapsulated fragment sequence, and the writer
+// normalizes an OW element to OB on output (walk_writer.fragmentValueRepresentation).
+// The JSON and XML writers have to do the same: emitting OW for an Item stream
+// makes the reader treat those bytes as 16-bit values, which silently doubles the
+// length instead of restoring the fragments.
+func serializedVRCode(elem element.Element) string {
+	if _, isFragment := fragmentSequenceOf(elem); isFragment {
+		return vr.CodeOB
+	}
+	return elem.ValueRepresentation().Code()
+}
+
 // writeElementAt writes a DICOM element as JSON. root reports whether the
 // element belongs to the top-level dataset.
 func (w *jsonWriter) writeElementAt(elem element.Element, root bool) error {
@@ -208,7 +227,7 @@ func (w *jsonWriter) writeElementAt(elem element.Element, root bool) error {
 
 	// Write VR
 	w.buf.WriteString(`"vr":"`)
-	w.buf.WriteString(elem.ValueRepresentation().Code())
+	w.buf.WriteString(serializedVRCode(elem))
 	w.buf.WriteString(`"`)
 
 	// Write value based on VR type
@@ -226,20 +245,9 @@ func (w *jsonWriter) writeElementAt(elem element.Element, root bool) error {
 // writeValueByVRAt writes the element value based on its VR type. root reports
 // whether the element belongs to the top-level dataset.
 func (w *jsonWriter) writeValueByVRAt(elem element.Element, root bool) error {
-	// Top-level Pixel Data can be replaced by a PS3.18 BulkDataURI reference
-	// before any value handling below, which is what keeps a metadata response
-	// small. Pixel Data nested in a sequence item is a different image and stays
-	// inline.
-	if root && w.pixelDataURI != "" && isPixelDataTag(elem.Tag()) {
-		if err := w.writeBulkDataURI(w.pixelDataURI); err != nil {
-			return err
-		}
-		return nil
-	}
-
-	// A lazy BulkDataURI buffer takes precedence for the VRs that PS3.18 F.2.2
-	// allows to reference bulk data, so the reference survives serialization
-	// even when the data has been loaded into memory.
+	// An element that already references bulk data keeps its own reference: the
+	// caller chose that URI, and WithBinaryValueMode documents that such values
+	// are written as they are.
 	if buf := elem.Buffer(); buf != nil {
 		if bulk, ok := buf.(*buffer.BulkDataURIByteBuffer); ok && bulk.BulkDataURI() != "" {
 			// The reader enforces the same list, so emitting a reference for a
@@ -250,6 +258,16 @@ func (w *jsonWriter) writeValueByVRAt(elem element.Element, root bool) error {
 			}
 			return w.writeBulkDataURI(bulk.BulkDataURI())
 		}
+	}
+
+	// Top-level Pixel Data can be replaced by a PS3.18 BulkDataURI reference,
+	// which is what keeps a metadata response small. Pixel Data nested in a
+	// sequence item is a different image and stays inline.
+	if root && w.pixelDataURI != "" && isPixelDataTag(elem.Tag()) {
+		if err := w.writeBulkDataURI(w.pixelDataURI); err != nil {
+			return err
+		}
+		return nil
 	}
 
 	vrCode := elem.ValueRepresentation().Code()
@@ -764,7 +782,7 @@ func (w *jsonWriter) writeOther(elem element.Element) error {
 	// PS3.5 A.4 Item stream (Basic Offset Table item followed by fragment
 	// items), which PS3.18 F.2.7 defines as the InlineBinary value.
 	if sequence, ok := fragmentSequenceOf(elem); ok {
-		data, err := encapsulatedInlineBinary(sequence)
+		data, err := encapsulatedInlineBinary(sequence, w.hasExtendedOffsetTable)
 		if err != nil {
 			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
 		}

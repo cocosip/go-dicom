@@ -31,10 +31,11 @@ func ToXML(ds *dataset.Dataset, opts ...XMLOption) ([]byte, error) {
 	}
 
 	w := &xmlWriter{
-		config:       cfg,
-		buf:          &bytes.Buffer{},
-		pixelDataURI: buildPixelDataURI(cfg.binaryValueMode, cfg.bulkDataBaseURL, ds),
-		root:         true,
+		config:                 cfg,
+		buf:                    &bytes.Buffer{},
+		pixelDataURI:           buildPixelDataURI(cfg.binaryValueMode, cfg.bulkDataBaseURL, ds),
+		hasExtendedOffsetTable: hasExtendedOffsetTable(ds),
+		root:                   true,
 	}
 
 	if err := w.writeDataset(ds); err != nil {
@@ -52,6 +53,10 @@ type xmlWriter struct {
 
 	// pixelDataURI is the BulkData reference that replaces top-level Pixel Data.
 	pixelDataURI string
+
+	// hasExtendedOffsetTable reports whether the root dataset carries an Extended
+	// Offset Table, which makes a non-empty Basic Offset Table invalid (PS3.5 A.4).
+	hasExtendedOffsetTable bool
 
 	// root reports whether the dataset being written is the top-level one.
 	root bool
@@ -130,7 +135,9 @@ func (w *xmlWriter) writeElement(elem element.Element) error {
 	w.writeIndent()
 	w.buf.WriteString(`<DicomAttribute`)
 	w.writeAttribute("tag", tagString)
-	w.writeAttribute("vr", elem.ValueRepresentation().String())
+	// PS3.5 A.4 requires OB for a fragment sequence, matching the writer's
+	// normalization; see serializedVRCode.
+	w.writeAttribute("vr", serializedVRCode(elem))
 
 	// Add keyword if available. Private elements are not part of PS3.6, so no
 	// keyword is emitted for them (PS3.19 A.1.5).
@@ -190,22 +197,8 @@ func isBulkDataVR(code string) bool {
 func (w *xmlWriter) writeElementValue(elem element.Element, vrValue *vr.VR) error {
 	vrCode := vrValue.Code()
 
-	// Top-level Pixel Data can be replaced by a PS3.19 A.1.5 BulkData reference,
-	// matching the JSON writer. Pixel Data nested in a sequence item is a
-	// different image, so it stays inline.
-	if w.root && w.pixelDataURI != "" && isPixelDataTag(elem.Tag()) && isBulkDataVR(vrCode) {
-		w.indent++
-		w.writeIndent()
-		w.buf.WriteString(`<BulkData`)
-		w.writeAttribute("uri", w.pixelDataURI)
-		w.buf.WriteString("/>")
-		if w.config.indent != "" {
-			w.buf.WriteString("\n")
-		}
-		w.indent--
-		return nil
-	}
-
+	// An element that already references bulk data keeps its own reference,
+	// matching the JSON writer and the WithXMLBinaryValueMode documentation.
 	// A lazy BulkDataURI reference is written as <BulkData uri="..."/>
 	// (PS3.19 A.1.5). It is valid for any VR except SQ.
 	if buf := elem.Buffer(); buf != nil {
@@ -224,6 +217,22 @@ func (w *xmlWriter) writeElementValue(elem element.Element, vrValue *vr.VR) erro
 			w.indent--
 			return nil
 		}
+	}
+
+	// Top-level Pixel Data can be replaced by a PS3.19 A.1.5 BulkData reference,
+	// matching the JSON writer. Pixel Data nested in a sequence item is a
+	// different image, so it stays inline.
+	if w.root && w.pixelDataURI != "" && isPixelDataTag(elem.Tag()) && isBulkDataVR(vrCode) {
+		w.indent++
+		w.writeIndent()
+		w.buf.WriteString(`<BulkData`)
+		w.writeAttribute("uri", w.pixelDataURI)
+		w.buf.WriteString("/>")
+		if w.config.indent != "" {
+			w.buf.WriteString("\n")
+		}
+		w.indent--
+		return nil
 	}
 
 	// Binary VRs - write as InlineBinary base64
@@ -247,7 +256,7 @@ func (w *xmlWriter) writeElementValue(elem element.Element, vrValue *vr.VR) erro
 func (w *xmlWriter) writeBinaryValue(elem element.Element) error {
 	var data []byte
 	if sequence, ok := fragmentSequenceOf(elem); ok {
-		encoded, err := encapsulatedInlineBinary(sequence)
+		encoded, err := encapsulatedInlineBinary(sequence, w.hasExtendedOffsetTable)
 		if err != nil {
 			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
 		}
@@ -857,6 +866,12 @@ func (r *xmlReader) readSequence(t *tag.Tag, items []xmlItem, _ map[string]uint1
 			}
 		}
 		if err := addPrivateCreatorElements(itemDS, pending); err != nil {
+			return nil, err
+		}
+		// An encapsulated Pixel Data nested in an item (an Icon Image Sequence)
+		// needs the same reconstruction as the top-level element; the JSON reader
+		// recurses through readDataset, so both have to agree.
+		if err := restoreEncapsulatedPixelData(itemDS); err != nil {
 			return nil, err
 		}
 		itemDS.SetAutoValidate(true)

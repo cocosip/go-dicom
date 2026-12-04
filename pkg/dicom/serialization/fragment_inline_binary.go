@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
@@ -33,6 +34,18 @@ func fragmentSequenceOf(elem element.Element) (*element.FragmentSequence, bool) 
 	return nil, false
 }
 
+// hasExtendedOffsetTable reports whether ds carries an Extended Offset Table.
+//
+// PS3.5 A.4: "a Basic Offset Table Item Value is not permitted when an Extended
+// Offset Table (7FE0,0001) is present", which the writer already enforces.
+func hasExtendedOffsetTable(ds *dataset.Dataset) bool {
+	if ds == nil {
+		return false
+	}
+	_, ok := ds.Get(tag.ExtendedOffsetTable)
+	return ok
+}
+
 // encapsulatedInlineBinary encodes an encapsulated Pixel Data value as the
 // PS3.5 A.4 Value Field quoted by PS3.18 F.2.7.
 //
@@ -41,7 +54,9 @@ func fragmentSequenceOf(elem element.Element) (*element.FragmentSequence, bool) 
 // Item carries its own (FFFE,E000) tag and 4-byte length, and the sequence ends
 // with (FFFE,E0DD). PS3.18 F.2.7 defines InlineBinary as the base64 of exactly
 // that Value Field, so the Item tags and the delimiter are part of the encoding.
-func encapsulatedInlineBinary(sequence *element.FragmentSequence) ([]byte, error) {
+// suppressBOT drops the Basic Offset Table values. PS3.5 A.4 forbids them when an
+// Extended Offset Table (7FE0,0001) is present, which the writer also enforces.
+func encapsulatedInlineBinary(sequence *element.FragmentSequence, suppressBOT bool) ([]byte, error) {
 	if sequence == nil {
 		return nil, fmt.Errorf("element has no value buffer")
 	}
@@ -70,6 +85,9 @@ func encapsulatedInlineBinary(sequence *element.FragmentSequence) ([]byte, error
 	}
 
 	storedOffsets := sequence.OffsetTable()
+	if suppressBOT {
+		storedOffsets = nil
+	}
 	// The table is only meaningful when it has one entry per fragment; a shorter
 	// or empty table means "no offsets", which stays empty.
 	var offsets []uint32
