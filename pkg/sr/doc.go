@@ -1,4 +1,4 @@
-// Copyright (c) 2025 go-dicom authors.
+// Copyright (c) 2025 go-dicom contributors.
 // Licensed under the MIT License.
 
 // Package sr provides support for DICOM Structured Reports (SR).
