@@ -170,7 +170,7 @@ start, end := hist.WindowStart(), hist.WindowEnd()
 The histogram has no dependency on the imaging pipeline, so it lives in its own
 package and can be used without pulling in `pkg/imaging`.
 
-See executable [`ExampleHistogram.ApplyPercentWindow`](histogram_example_test.go).
+See executable [`ExampleHistogram_ApplyPercentWindow`](histogram/example_test.go).
 
 ### Errors and Reconstruction Boundary
 

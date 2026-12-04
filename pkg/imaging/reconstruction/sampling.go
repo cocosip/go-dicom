@@ -26,7 +26,7 @@ type CutSpec struct {
 
 // CutOptions controls deterministic cut materialization.
 type CutOptions struct {
-	// Workers defaults to one. Values above the pixel count are capped.
+	// Workers defaults to one. Values above the row count are capped.
 	Workers int
 }
 
@@ -100,8 +100,11 @@ func (volume *VolumeData) Cut(ctx context.Context, spec CutSpec, options CutOpti
 	if workers <= 0 {
 		workers = 1
 	}
-	if workers > count {
-		workers = count
+	// Workers own whole rows, so more workers than rows only spawn goroutines
+	// that immediately find nothing to do. Cap by rows, not pixels: a 4096x4096
+	// cut (maxCutPixels) would otherwise allow 16.7M goroutines.
+	if workers > normalized.Rows {
+		workers = normalized.Rows
 	}
 	slice := &Slice{
 		Spec:   normalized,

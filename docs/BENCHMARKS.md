@@ -19,7 +19,7 @@ This document contains performance benchmark results for the go-dicom library. B
 - **CPU**: Intel(R) Core(TM) Ultra 9 185H
 - **OS**: Windows
 - **Architecture**: amd64
-- **Go Version**: go1.27.0 (see `go.mod`)
+- **Go Version**: go1.27.0 (benchmarks were collected with the CI toolchain; `go.mod` declares 1.26)
 
 ## Dataset Operations
 

@@ -658,7 +658,7 @@ func (a *Anonymizer) applyAction(ds *dataset.Dataset, elem element.Element, acti
 	case ActionU, ActionC, ActionD:
 		if vrValue.Code() == vr.CodeUI {
 			return a.replaceUID(ds, elem)
-		} else if isStringVR(vrValue) {
+		} else if vrValue.IsString() {
 			return a.replaceString(ds, elem, dummyStringValue(vrValue))
 		}
 		return a.blankItem(ds, elem, true)
@@ -906,7 +906,7 @@ func (a *Anonymizer) blankItem(ds *dataset.Dataset, elem element.Element, nonZer
 	}
 
 	// String types - replace with empty string or dummy
-	if isStringVR(vrValue) {
+	if vrValue.IsString() {
 		if nonZeroLength {
 			return ds.AddOrUpdate(element.NewString(t, vrValue, []string{dummyStringValue(vrValue)}))
 		}
@@ -1025,15 +1025,4 @@ func dummyStringValue(vrValue *vr.VR) string {
 	default:
 		return "ANONYMOUS"
 	}
-}
-
-// isStringVR checks if a VR is a string type
-func isStringVR(vrValue *vr.VR) bool {
-	code := vrValue.Code()
-	return code == vr.CodeAE || code == vr.CodeAS || code == vr.CodeCS ||
-		code == vr.CodeDA || code == vr.CodeDS || code == vr.CodeDT ||
-		code == vr.CodeIS || code == vr.CodeLO || code == vr.CodeLT ||
-		code == vr.CodePN || code == vr.CodeSH || code == vr.CodeST ||
-		code == vr.CodeTM || code == vr.CodeUC || code == vr.CodeUI ||
-		code == vr.CodeUR || code == vr.CodeUT
 }
