@@ -6,6 +6,8 @@ package service
 import (
 	"bytes"
 	"testing"
+
+	"github.com/cocosip/go-dicom/pkg/network/pdu"
 )
 
 // TestHandlePDataTFEnforcesConfiguredMaxMessageSize verifies the optional
@@ -14,14 +16,14 @@ func TestHandlePDataTFEnforcesConfiguredMaxMessageSize(t *testing.T) {
 	svc := NewService(nil, createTestAssociation(), WithMaxMessageSize(8))
 	defer func() { _ = svc.Close() }()
 
-	raw, err := CreatePDataTFPDU([]*PDV{{
+	raw, err := pdu.CreatePDataTFPDU([]*pdu.PDV{{
 		PresentationContextID: 1,
 		IsCommand:             true,
 		IsLastFragment:        false,
 		Data:                  bytes.Repeat([]byte{0}, 32),
 	}})
 	if err != nil {
-		t.Fatalf("CreatePDataTFPDU() error = %v", err)
+		t.Fatalf("pdu.CreatePDataTFPDU() error = %v", err)
 	}
 
 	if err := svc.handlePDataTF(raw, newDIMSEReassembly()); err == nil {
@@ -35,14 +37,14 @@ func TestHandlePDataTFUnlimitedByDefault(t *testing.T) {
 	svc := NewService(nil, createTestAssociation())
 	defer func() { _ = svc.Close() }()
 
-	raw, err := CreatePDataTFPDU([]*PDV{{
+	raw, err := pdu.CreatePDataTFPDU([]*pdu.PDV{{
 		PresentationContextID: 1,
 		IsCommand:             true,
 		IsLastFragment:        false,
 		Data:                  bytes.Repeat([]byte{0}, 32),
 	}})
 	if err != nil {
-		t.Fatalf("CreatePDataTFPDU() error = %v", err)
+		t.Fatalf("pdu.CreatePDataTFPDU() error = %v", err)
 	}
 
 	// A single non-final command PDV is an incomplete message, not an error.
@@ -60,27 +62,27 @@ func TestHandlePDataTFMessageSizeLimitIsPerAssociation(t *testing.T) {
 	defer func() { _ = svc.Close() }()
 
 	reassembly := newDIMSEReassembly()
-	first, err := CreatePDataTFPDU([]*PDV{{
+	first, err := pdu.CreatePDataTFPDU([]*pdu.PDV{{
 		PresentationContextID: 1,
 		IsCommand:             true,
 		IsLastFragment:        false,
 		Data:                  bytes.Repeat([]byte{0}, 60),
 	}})
 	if err != nil {
-		t.Fatalf("CreatePDataTFPDU() error = %v", err)
+		t.Fatalf("pdu.CreatePDataTFPDU() error = %v", err)
 	}
 	if err := svc.handlePDataTF(first, reassembly); err != nil {
 		t.Fatalf("first context handlePDataTF() error = %v, want nil (60 < 100)", err)
 	}
 
-	second, err := CreatePDataTFPDU([]*PDV{{
+	second, err := pdu.CreatePDataTFPDU([]*pdu.PDV{{
 		PresentationContextID: 3,
 		IsCommand:             true,
 		IsLastFragment:        false,
 		Data:                  bytes.Repeat([]byte{0}, 60),
 	}})
 	if err != nil {
-		t.Fatalf("CreatePDataTFPDU() error = %v", err)
+		t.Fatalf("pdu.CreatePDataTFPDU() error = %v", err)
 	}
 	if err := svc.handlePDataTF(second, reassembly); err == nil {
 		t.Fatal("handlePDataTF() error = nil, want the per-association limit to reject 60+60 > 100")

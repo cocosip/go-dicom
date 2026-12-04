@@ -253,7 +253,7 @@ func (s *Service) writePDVFragment(ctx context.Context, data []byte, contextID b
 }
 
 // writePDVGroups packs PDVs into P-DATA-TF PDUs and writes them in order.
-func (s *Service) writePDVGroups(ctx context.Context, pdvs []*PDV) error {
+func (s *Service) writePDVGroups(ctx context.Context, pdvs []*pdu.PDV) error {
 	for _, pdvGroup := range s.groupPDVsIntoPDUs(pdvs) {
 		pduData, err := pdu.CreatePDataTFPDU(pdvGroup)
 		if err != nil {
@@ -311,23 +311,13 @@ const (
 	// pdvHeaderSize is the presentation context ID plus the message control
 	// header that precede every PDV payload (PS3.8 E.2).
 	pdvHeaderSize = 6
-	// pdvUnboundedInitialCapacity sizes the single-PDV buffer used when no
-	// maximum PDU length was negotiated.
-	pdvUnboundedInitialCapacity = 64 * 1024
 )
 
 // newDatasetPDUWriter returns a writer for maxPDULength, or an error when that
 // length cannot hold a single data PDV (PS3.8 E.1).
 func newDatasetPDUWriter(ctx context.Context, service *Service, contextID byte, maxPDULength uint32) (*datasetPDUWriter, error) {
-	if maxPDULength == 0 {
-		// No negotiated limit: buffer the whole data set into one PDV.
-		return &datasetPDUWriter{
-			service:   service,
-			ctx:       ctx,
-			contextID: contextID,
-			buf:       make([]byte, pdvHeaderSize, pdvHeaderSize+pdvUnboundedInitialCapacity),
-		}, nil
-	}
+	// outgoingMaxPDULength substitutes 128 KiB for the "no limit" value 0, so
+	// maxPDULength is always a real negotiated bound here.
 	// The PDV header is part of the negotiated PDU length, and every fragment
 	// holds an even number of bytes (PS3.8 E.1).
 	if maxPDULength < pdvHeaderSize+2 {
@@ -347,20 +337,16 @@ func newDatasetPDUWriter(ctx context.Context, service *Service, contextID byte, 
 func (w *datasetPDUWriter) Write(p []byte) (int, error) {
 	written := 0
 	for len(p) > 0 {
-		if w.maxData > 0 && w.filled == w.maxData {
+		if w.filled == w.maxData {
 			if err := w.flush(false); err != nil {
 				return written, err
 			}
 		}
 		take := len(p)
-		if w.maxData > 0 {
-			if space := w.maxData - w.filled; take > space {
-				take = space
-			}
-			copy(w.buf[pdvHeaderSize+w.filled:], p[:take])
-		} else {
-			w.buf = append(w.buf, p...)
+		if space := w.maxData - w.filled; take > space {
+			take = space
 		}
+		copy(w.buf[pdvHeaderSize+w.filled:], p[:take])
 		w.filled += take
 		written += take
 		p = p[take:]
@@ -498,13 +484,13 @@ func (s *Service) prepareCStoreMessage(ctx context.Context, assoc *association.A
 //
 // Note: This is a simple greedy packing algorithm. A more sophisticated approach
 // could optimize for better packing efficiency.
-func (s *Service) groupPDVsIntoPDUs(pdvs []*PDV) [][]*PDV {
+func (s *Service) groupPDVsIntoPDUs(pdvs []*pdu.PDV) [][]*pdu.PDV {
 	if len(pdvs) == 0 {
 		return nil
 	}
 
-	var groups [][]*PDV
-	var currentGroup []*PDV
+	var groups [][]*pdu.PDV
+	var currentGroup []*pdu.PDV
 	// MaximumLengthReceived applies to the PDU variable field and excludes the
 	// six-byte PDU header (PS3.8).
 	currentSize := 0
@@ -519,7 +505,7 @@ func (s *Service) groupPDVsIntoPDUs(pdvs []*PDV) [][]*PDV {
 		if currentSize+pdvSize > maxPDULength && len(currentGroup) > 0 {
 			// Start a new PDU
 			groups = append(groups, currentGroup)
-			currentGroup = []*PDV{pdv}
+			currentGroup = []*pdu.PDV{pdv}
 			currentSize = pdvSize
 		} else {
 			// Add to current PDU

@@ -26,6 +26,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/uid"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
+	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
 	"github.com/cocosip/go-dicom/pkg/io/endian"
 	"github.com/cocosip/go-dicom/pkg/logging"
@@ -177,7 +178,7 @@ type Writer struct {
 	largeObjectSize             uint32 // Threshold for large objects
 	implementationClassUID      string // Implementation Class UID for File Meta Information
 	implementationVersionName   string // Implementation Version Name for File Meta Information
-	sequenceItemObserver        SequenceItemObserver
+	sequenceItemObserver        walk.SequenceItemObserver
 	positionWriter              *positionWriter
 
 	// Inputs of one Write call that are not encoding options.
@@ -1108,25 +1109,11 @@ func (w *Writer) writeByteSwappedValue(buf buffer.ByteBuffer, valueLength uint32
 	return nil
 }
 
+// padByteForVR returns the pad byte the VR table declares for v. The table is
+// the single source of truth: a hand-written string-VR list here could drift
+// from vrdef.go and silently pad a text value with 0x00.
 func padByteForVR(v *vr.VR) byte {
-	if v == vr.UI {
-		return 0x00
-	}
-	if isStringVR(v) {
-		return ' '
-	}
-	return 0x00
-}
-
-func isStringVR(v *vr.VR) bool {
-	switch v.Code() {
-	case vr.CodeAE, vr.CodeAS, vr.CodeCS, vr.CodeDA, vr.CodeDS, vr.CodeDT,
-		vr.CodeIS, vr.CodeLO, vr.CodeLT, vr.CodePN, vr.CodeSH, vr.CodeST,
-		vr.CodeTM, vr.CodeUC, vr.CodeUI, vr.CodeUR, vr.CodeUT:
-		return true
-	default:
-		return false
-	}
+	return v.PaddingValue()
 }
 
 func writeAll(w io.Writer, data []byte) error {
@@ -1190,19 +1177,6 @@ func (w *Writer) writeUint32(value uint32) error {
 	return writeAll(w.writer, w.header[:4])
 }
 
-// writeSequence writes a sequence element (VR=SQ).
-func (w *Writer) writeSequence(seq *dataset.Sequence) error {
-	if seq == nil {
-		return fmt.Errorf("cannot write nil sequence")
-	}
-	ds := dataset.New()
-	ds.SetAutoValidate(false)
-	if err := ds.Add(seq); err != nil {
-		return err
-	}
-	return w.writeDataset(ds)
-}
-
 func (w *Writer) currentOffset() uint64 {
 	if w.positionWriter == nil {
 		return 0
@@ -1215,7 +1189,7 @@ func (w *Writer) observeSequenceItem(sequenceTag *tag.Tag, item *dataset.Dataset
 		return nil
 	}
 	offset := w.currentOffset()
-	if err := w.sequenceItemObserver(SequenceItemPosition{
+	if err := w.sequenceItemObserver(walk.SequenceItemPosition{
 		SequenceTag: sequenceTag,
 		Item:        item,
 		Offset:      offset,
@@ -1223,26 +1197,6 @@ func (w *Writer) observeSequenceItem(sequenceTag *tag.Tag, item *dataset.Dataset
 		return fmt.Errorf("sequence item observer failed for %s at offset %d: %w", sequenceTag, offset, err)
 	}
 	return nil
-}
-
-// writeFragmentSequence writes a DICOM fragment sequence (encapsulated pixel data).
-// Fragment sequences are used for compressed image formats like JPEG, JPEG 2000, RLE, etc.
-//
-// Structure:
-// - Tag + VR + Undefined Length (FFFFFFFF)
-// - Item (FFFE,E000): Offset Table
-// - Items (FFFE,E000): Fragments
-// - Sequence Delimitation Item (FFFE,E0DD)
-func (w *Writer) writeFragmentSequence(fs *element.FragmentSequence) error {
-	if fs == nil {
-		return fmt.Errorf("cannot write nil fragment sequence")
-	}
-	ds := dataset.New()
-	ds.SetAutoValidate(false)
-	if err := ds.Add(fs); err != nil {
-		return err
-	}
-	return w.writeDataset(ds)
 }
 
 // byteCountingWriter counts the bytes written through it so the Deflate writer

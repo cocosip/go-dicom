@@ -123,15 +123,20 @@ func TestWriteFragmentSequenceStreamsFragments(t *testing.T) {
 	var buf bytes.Buffer
 	w := New(transfer.ExplicitVRLittleEndian)
 	w.writer = &buf
-	if err := w.writeFragmentSequence(fs); err != nil {
-		t.Fatalf("writeFragmentSequence() error = %v", err)
+	ds := dataset.New()
+	ds.SetAutoValidate(false)
+	if err := ds.Add(fs); err != nil {
+		t.Fatalf("Dataset.Add(FragmentSequence) error = %v", err)
+	}
+	if err := w.writeDataset(ds); err != nil {
+		t.Fatalf("writeDataset() error = %v", err)
 	}
 
 	if frag.dataCalled {
-		t.Fatal("writeFragmentSequence() called Data(); want streaming through WriteTo")
+		t.Fatal("writing a fragment sequence called Data(); want streaming through WriteTo")
 	}
 	if !frag.writeToCalled {
-		t.Fatal("writeFragmentSequence() did not call WriteTo")
+		t.Fatal("writing a fragment sequence did not call WriteTo")
 	}
 }
 
@@ -829,8 +834,13 @@ func TestWriteSequence(t *testing.T) {
 	}
 	seq.AddItem(item)
 
-	if err := w.writeSequence(seq); err != nil {
-		t.Fatalf("writeSequence() error = %v", err)
+	ds := dataset.New()
+	ds.SetAutoValidate(false)
+	if err := ds.Add(seq); err != nil {
+		t.Fatalf("Dataset.Add(Sequence) error = %v", err)
+	}
+	if err := w.writeDataset(ds); err != nil {
+		t.Fatalf("writeDataset() error = %v", err)
 	}
 
 	// Sequence should have been written

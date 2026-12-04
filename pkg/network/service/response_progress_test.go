@@ -14,6 +14,7 @@ import (
 
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/network/dimse"
+	"github.com/cocosip/go-dicom/pkg/network/pdu"
 	"github.com/cocosip/go-dicom/pkg/network/transport"
 )
 
@@ -41,7 +42,7 @@ func rawCEchoResponseCommand(messageID, statusCode uint16) []byte {
 // writeRawCEchoResponse writes one C-ECHO-RSP with the given status on
 // presentation context 1.
 func writeRawCEchoResponse(conn net.Conn, messageID, statusCode uint16) error {
-	raw, err := CreatePDataTFPDU([]*PDV{{
+	raw, err := pdu.CreatePDataTFPDU([]*pdu.PDV{{
 		PresentationContextID: 1,
 		IsCommand:             true,
 		IsLastFragment:        true,

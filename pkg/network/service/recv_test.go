@@ -308,17 +308,17 @@ func TestRecvLoop_ReceivePDataTF(t *testing.T) {
 
 	// Create PDVs
 	contextID := byte(1)
-	commandPDVs := FragmentData(commandData, contextID, true, 16384)
+	commandPDVs := pdu.FragmentData(commandData, contextID, true, 16384)
 
-	var allPDVs []*PDV
+	var allPDVs []*pdu.PDV
 	allPDVs = append(allPDVs, commandPDVs...)
 	if len(datasetData) > 0 {
-		datasetPDVs := FragmentData(datasetData, contextID, false, 16384)
+		datasetPDVs := pdu.FragmentData(datasetData, contextID, false, 16384)
 		allPDVs = append(allPDVs, datasetPDVs...)
 	}
 
 	// Create P-DATA-TF PDU
-	pduData, err := CreatePDataTFPDU(allPDVs)
+	pduData, err := pdu.CreatePDataTFPDU(allPDVs)
 	if err != nil {
 		t.Fatalf("CreatePDataTFPDU failed: %v", err)
 	}
@@ -407,14 +407,14 @@ func TestRecvLoop_ContextIDChange(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	// Create PDVs with different context IDs
-	pdv1 := &PDV{
+	pdv1 := &pdu.PDV{
 		PresentationContextID: 1,
 		IsCommand:             true,
 		IsLastFragment:        false,
 		Data:                  []byte{0x00, 0x00, 0x00, 0x00},
 	}
 
-	pdv2 := &PDV{
+	pdv2 := &pdu.PDV{
 		PresentationContextID: 3, // Different context ID!
 		IsCommand:             true,
 		IsLastFragment:        true,
@@ -422,7 +422,7 @@ func TestRecvLoop_ContextIDChange(t *testing.T) {
 	}
 
 	// Create P-DATA-TF PDU with both PDVs
-	pduData, err := CreatePDataTFPDU([]*PDV{pdv1, pdv2})
+	pduData, err := pdu.CreatePDataTFPDU([]*pdu.PDV{pdv1, pdv2})
 	if err != nil {
 		t.Fatalf("CreatePDataTFPDU failed: %v", err)
 	}

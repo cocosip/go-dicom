@@ -23,11 +23,11 @@ func writeDIMSEPDU(conn net.Conn, msg dimse.Message, contextID byte, ts *transfe
 	if err != nil {
 		return fmt.Errorf("encode %T: %w", msg, err)
 	}
-	pdvs := FragmentData(command, contextID, true, 0)
+	pdvs := pdu.FragmentData(command, contextID, true, 0)
 	if len(data) > 0 {
-		pdvs = append(pdvs, FragmentData(data, contextID, false, 0)...)
+		pdvs = append(pdvs, pdu.FragmentData(data, contextID, false, 0)...)
 	}
-	raw, err := CreatePDataTFPDU(pdvs)
+	raw, err := pdu.CreatePDataTFPDU(pdvs)
 	if err != nil {
 		return fmt.Errorf("create P-DATA-TF PDU: %w", err)
 	}
@@ -48,7 +48,7 @@ func readNextDIMSECommand(conn net.Conn, timeout time.Duration) (*dataset.Datase
 	if raw.Type != pdu.TypePDataTF {
 		return nil, fmt.Errorf("PDU type = 0x%02X, want P-DATA-TF", raw.Type)
 	}
-	pdvs, err := ParsePDataTFPDU(raw)
+	pdvs, err := pdu.ParsePDataTFPDU(raw)
 	if err != nil {
 		return nil, fmt.Errorf("parse P-DATA-TF PDU: %w", err)
 	}

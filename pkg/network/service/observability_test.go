@@ -103,7 +103,7 @@ func TestObservationAssociationCapturesNetworkAndNegotiationMetadata(t *testing.
 	assoc.ImplementationClassUID = "1.2.3"
 	assoc.ImplementationVersionName = "PACS_1"
 	assoc.MaxPDULength = 32768
-	assoc.AsynchronousOperations = &association.AsynchronousOperationsWindow{
+	assoc.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
 		MaxInvokedOperations:   4,
 		MaxPerformedOperations: 2,
 	}

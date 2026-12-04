@@ -17,6 +17,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
+	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 	"github.com/cocosip/go-dicom/pkg/dicom/writer"
 )
 
@@ -406,7 +407,7 @@ func observeDirectoryOffsets(t *testing.T, output io.Writer, ds, fileMeta *datas
 	err := writer.Write(output, ds,
 		writer.WithTransferSyntax(transfer.ExplicitVRLittleEndian),
 		writer.WithFileMetaInfo(fileMeta),
-		writer.WithSequenceItemObserver(func(position writer.SequenceItemPosition) error {
+		writer.WithSequenceItemObserver(func(position walk.SequenceItemPosition) error {
 			if position.SequenceTag.Equals(tag.DirectoryRecordSequence) {
 				offsets[names[position.Item]] = uint32(position.Offset)
 			}

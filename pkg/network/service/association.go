@@ -332,19 +332,27 @@ func (s *Service) SendAbort(ctx context.Context, source, reason byte) error {
 		return fmt.Errorf("failed to encode A-ABORT: %w", err)
 	}
 
-	// Write to connection with timeout (ignore errors if connection is broken)
+	// Write to connection with timeout. A broken connection is reported to the
+	// caller rather than swallowed, so an A-ABORT that never reached the peer is
+	// visible; callers that do not care (abort is best effort during teardown)
+	// ignore the result explicitly.
 	var writeErr error
 	if s.conn != nil {
 		writeErr = s.writePDU(ctx, rawPDU)
 		if writeErr == nil {
 			s.emitPDUBytes(ctx, observability.DirectionOutbound, rawPDU)
 		}
+	} else {
+		writeErr = fmt.Errorf("cannot send A-ABORT: no connection")
 	}
 
 	// Transition to Aborted state (ignore errors)
 	_ = s.setState(StateAborted)
 	s.emitAssociationObservation(ctx, observability.EventAssociationAborted, observability.DirectionOutbound, observability.OutcomeAborted, writeErr)
 
+	if writeErr != nil {
+		return fmt.Errorf("failed to send A-ABORT: %w", writeErr)
+	}
 	return nil
 }
 

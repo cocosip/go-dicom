@@ -1536,6 +1536,6 @@ func BenchmarkReadElement(b *testing.B) {
 		ctx.reader = bytes.NewReader(data)
 		ctx.byteOrder = binary.LittleEndian
 		ctx.isExplicitVR = true
-		_, _ = ctx.readElement()
+		_, _ = ctx.readElementWithPrivateCreators(nil)
 	}
 }

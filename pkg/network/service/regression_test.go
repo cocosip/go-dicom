@@ -246,14 +246,14 @@ func TestInboundCCancelDoesNotTouchOutboundPending(t *testing.T) {
 // TestProtocolErrorSendsAbort verifies PS3.8 9.3.8: a P-DATA protocol error is
 // reported with A-ABORT instead of a silent disconnect.
 func TestProtocolErrorSendsAbort(t *testing.T) {
-	raw, err := CreatePDataTFPDU([]*PDV{{
+	raw, err := pdu.CreatePDataTFPDU([]*pdu.PDV{{
 		PresentationContextID: 2, // even context IDs are invalid
 		IsCommand:             true,
 		IsLastFragment:        true,
 		Data:                  []byte{0x00, 0x00},
 	}})
 	if err != nil {
-		t.Fatalf("CreatePDataTFPDU() error = %v", err)
+		t.Fatalf("pdu.CreatePDataTFPDU() error = %v", err)
 	}
 	conn := &mockConn{readData: serializeRawPDUForTest(raw)}
 	svc := NewService(conn, nil)

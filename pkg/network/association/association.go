@@ -74,17 +74,17 @@ type Association struct {
 	ExtendedNegotiations []*ExtendedNegotiation
 
 	// SCP/SCU Role Selection (optional)
-	RoleSelections []*RoleSelection
+	RoleSelections []*pdu.SCPSCURoleSelection
 	// RequestedRoleSelections retains the roles proposed by the requestor.
-	RequestedRoleSelections []*RoleSelection
+	RequestedRoleSelections []*pdu.SCPSCURoleSelection
 
 	// User Identity (optional)
 	UserIdentity *UserIdentity
 
 	// Asynchronous Operations Window (optional)
-	AsynchronousOperations *AsynchronousOperationsWindow
+	AsynchronousOperations *pdu.AsynchronousOperationsWindow
 	// RequestedAsynchronousOperations retains the requestor's proposed values.
-	RequestedAsynchronousOperations *AsynchronousOperationsWindow
+	RequestedAsynchronousOperations *pdu.AsynchronousOperationsWindow
 
 	// Association state
 	IsEstablished bool
@@ -105,8 +105,8 @@ func NewAssociation(callingAE, calledAE string) *Association {
 		ImplementationVersionName: DefaultImplementationVersionName,
 		PresentationContexts:      make([]*PresentationContext, 0),
 		ExtendedNegotiations:      make([]*ExtendedNegotiation, 0),
-		RoleSelections:            make([]*RoleSelection, 0),
-		RequestedRoleSelections:   make([]*RoleSelection, 0),
+		RoleSelections:            make([]*pdu.SCPSCURoleSelection, 0),
+		RequestedRoleSelections:   make([]*pdu.SCPSCURoleSelection, 0),
 		IsEstablished:             false,
 	}
 }
@@ -191,14 +191,14 @@ func (a *Association) FindExtendedNegotiation(sopClassUID string) *ExtendedNegot
 }
 
 // AddRoleSelection adds a role selection item.
-func (a *Association) AddRoleSelection(rs *RoleSelection) {
+func (a *Association) AddRoleSelection(rs *pdu.SCPSCURoleSelection) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.RoleSelections = append(a.RoleSelections, rs)
 }
 
 // FindRoleSelection finds role selection by SOP Class UID.
-func (a *Association) FindRoleSelection(sopClassUID string) *RoleSelection {
+func (a *Association) FindRoleSelection(sopClassUID string) *pdu.SCPSCURoleSelection {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 
@@ -278,10 +278,10 @@ type PresentationContext struct {
 	Result byte
 
 	// RequestedRole is the role selection proposed for this abstract syntax.
-	RequestedRole *RoleSelection
+	RequestedRole *pdu.SCPSCURoleSelection
 
 	// AcceptedRole is the role selection returned by the association acceptor.
-	AcceptedRole *RoleSelection
+	AcceptedRole *pdu.SCPSCURoleSelection
 }
 
 // Acceptance result codes
@@ -681,13 +681,9 @@ func (s *ServiceApplicationInfo) fillGaps() {
 	}
 }
 
-// RoleSelection represents SCP/SCU Role Selection negotiation. The wire format
-// and the negotiated model share one type, so no conversion can drift.
-type RoleSelection = pdu.SCPSCURoleSelection
-
 // NewRoleSelection creates a new role selection item.
-func NewRoleSelection(sopClassUID string, scuRole, scpRole byte) *RoleSelection {
-	return &RoleSelection{
+func NewRoleSelection(sopClassUID string, scuRole, scpRole byte) *pdu.SCPSCURoleSelection {
+	return &pdu.SCPSCURoleSelection{
 		SOPClassUID: sopClassUID,
 		SCURole:     scuRole,
 		SCPRole:     scpRole,
@@ -841,13 +837,9 @@ func (u *UserIdentity) Clone() *UserIdentity {
 	}
 }
 
-// AsynchronousOperationsWindow represents the Asynchronous Operations Window
-// negotiation. The wire format and the negotiated model share one type.
-type AsynchronousOperationsWindow = pdu.AsynchronousOperationsWindow
-
 // NewAsynchronousOperationsWindow creates a new asynchronous operations window.
-func NewAsynchronousOperationsWindow(maxInvoked, maxPerformed uint16) *AsynchronousOperationsWindow {
-	return &AsynchronousOperationsWindow{
+func NewAsynchronousOperationsWindow(maxInvoked, maxPerformed uint16) *pdu.AsynchronousOperationsWindow {
+	return &pdu.AsynchronousOperationsWindow{
 		MaxInvokedOperations:   maxInvoked,
 		MaxPerformedOperations: maxPerformed,
 	}
@@ -872,7 +864,7 @@ func FromAAssociateRQ(rq *pdu.AAssociateRQ, registry *transfer.Registry) *Associ
 
 		// Asynchronous operations
 		if rq.UserInformation.AsynchronousOperations != nil {
-			requested := &AsynchronousOperationsWindow{
+			requested := &pdu.AsynchronousOperationsWindow{
 				MaxInvokedOperations:   rq.UserInformation.AsynchronousOperations.MaxInvokedOperations,
 				MaxPerformedOperations: rq.UserInformation.AsynchronousOperations.MaxPerformedOperations,
 			}
@@ -882,7 +874,7 @@ func FromAAssociateRQ(rq *pdu.AAssociateRQ, registry *transfer.Registry) *Associ
 
 		// Role selections
 		for _, rs := range rq.UserInformation.SCPSCURoleSelections {
-			requested := &RoleSelection{
+			requested := &pdu.SCPSCURoleSelection{
 				SOPClassUID: rs.SOPClassUID,
 				SCURole:     rs.SCURole,
 				SCPRole:     rs.SCPRole,
@@ -1004,7 +996,7 @@ func applyAcceptedRoleSelections(assoc *Association, ac *pdu.AAssociateAC) error
 		if scpRole > requested.SCPRole {
 			scpRole = requested.SCPRole
 		}
-		role := &RoleSelection{SOPClassUID: accepted.SOPClassUID, SCURole: scuRole, SCPRole: scpRole}
+		role := &pdu.SCPSCURoleSelection{SOPClassUID: accepted.SOPClassUID, SCURole: scuRole, SCPRole: scpRole}
 		assoc.RoleSelections = append(assoc.RoleSelections, role)
 		for _, pc := range assoc.PresentationContexts {
 			if pc.AbstractSyntax == accepted.SOPClassUID {
@@ -1037,7 +1029,7 @@ func ApplyAAssociateAC(assoc *Association, ac *pdu.AAssociateAC, registry *trans
 	// PS3.7 D.3.3.3: the Asynchronous Operations Window may only be returned
 	// when the request proposed it, and the accepted values must not exceed the
 	// offered ones. The absent case defaults to one operation in each direction.
-	assoc.AsynchronousOperations = &AsynchronousOperationsWindow{MaxInvokedOperations: 1, MaxPerformedOperations: 1}
+	assoc.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{MaxInvokedOperations: 1, MaxPerformedOperations: 1}
 	if async := ac.UserInformation.AsynchronousOperations; async != nil {
 		requested := assoc.RequestedAsynchronousOperations
 		if requested == nil {
@@ -1050,7 +1042,7 @@ func ApplyAAssociateAC(assoc *Association, ac *pdu.AAssociateAC, registry *trans
 				async.MaxInvokedOperations, async.MaxPerformedOperations,
 				requested.MaxInvokedOperations, requested.MaxPerformedOperations)
 		}
-		assoc.AsynchronousOperations = &AsynchronousOperationsWindow{
+		assoc.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
 			MaxInvokedOperations:   async.MaxInvokedOperations,
 			MaxPerformedOperations: async.MaxPerformedOperations,
 		}
@@ -1090,24 +1082,24 @@ func asyncOperationExceedsOffer(accepted, offered uint16) bool {
 	return accepted == 0 || accepted > offered
 }
 
-func cloneAsynchronousOperationsWindow(value *AsynchronousOperationsWindow) *AsynchronousOperationsWindow {
+func cloneAsynchronousOperationsWindow(value *pdu.AsynchronousOperationsWindow) *pdu.AsynchronousOperationsWindow {
 	if value == nil {
 		return nil
 	}
-	return &AsynchronousOperationsWindow{
+	return &pdu.AsynchronousOperationsWindow{
 		MaxInvokedOperations:   value.MaxInvokedOperations,
 		MaxPerformedOperations: value.MaxPerformedOperations,
 	}
 }
 
-func cloneRoleSelection(value *RoleSelection) *RoleSelection {
+func cloneRoleSelection(value *pdu.SCPSCURoleSelection) *pdu.SCPSCURoleSelection {
 	if value == nil {
 		return nil
 	}
-	return &RoleSelection{SOPClassUID: value.SOPClassUID, SCURole: value.SCURole, SCPRole: value.SCPRole}
+	return &pdu.SCPSCURoleSelection{SOPClassUID: value.SOPClassUID, SCURole: value.SCURole, SCPRole: value.SCPRole}
 }
 
-func findRoleSelection(values []*RoleSelection, sopClassUID string) *RoleSelection {
+func findRoleSelection(values []*pdu.SCPSCURoleSelection, sopClassUID string) *pdu.SCPSCURoleSelection {
 	for _, value := range values {
 		if value != nil && value.SOPClassUID == sopClassUID {
 			return value
@@ -1123,7 +1115,7 @@ func FromAAssociateAC(ac *pdu.AAssociateAC, registry *transfer.Registry) *Associ
 	assoc.ProtocolVersion = ac.ProtocolVersion
 	// PS3.7 D.3.3.3: an omitted Asynchronous Operations Window means one
 	// operation in each direction; keep this consistent with ApplyAAssociateAC.
-	assoc.AsynchronousOperations = &AsynchronousOperationsWindow{MaxInvokedOperations: 1, MaxPerformedOperations: 1}
+	assoc.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{MaxInvokedOperations: 1, MaxPerformedOperations: 1}
 
 	// Set user information
 	if ac.UserInformation != nil {
@@ -1133,7 +1125,7 @@ func FromAAssociateAC(ac *pdu.AAssociateAC, registry *transfer.Registry) *Associ
 
 		// Asynchronous operations
 		if ac.UserInformation.AsynchronousOperations != nil {
-			assoc.AsynchronousOperations = &AsynchronousOperationsWindow{
+			assoc.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
 				MaxInvokedOperations:   ac.UserInformation.AsynchronousOperations.MaxInvokedOperations,
 				MaxPerformedOperations: ac.UserInformation.AsynchronousOperations.MaxPerformedOperations,
 			}
@@ -1141,7 +1133,7 @@ func FromAAssociateAC(ac *pdu.AAssociateAC, registry *transfer.Registry) *Associ
 
 		// Role selections
 		for _, rs := range ac.UserInformation.SCPSCURoleSelections {
-			assoc.AddRoleSelection(&RoleSelection{
+			assoc.AddRoleSelection(&pdu.SCPSCURoleSelection{
 				SOPClassUID: rs.SOPClassUID,
 				SCURole:     rs.SCURole,
 				SCPRole:     rs.SCPRole,
@@ -1266,7 +1258,7 @@ func ToAAssociateACWithMaxPDULength(assoc *Association, maxPDULength uint32) *pd
 		if requested == nil {
 			continue
 		}
-		accepted := &RoleSelection{
+		accepted := &pdu.SCPSCURoleSelection{
 			SOPClassUID: rs.SOPClassUID,
 			SCURole:     rs.SCURole & requested.SCURole,
 			SCPRole:     rs.SCPRole & requested.SCPRole,

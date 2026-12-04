@@ -9,17 +9,10 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 )
 
-// SequenceItemPosition describes the physical location of a written sequence item.
-// Offset is the absolute byte position of the item's (FFFE,E000) tag.
-type SequenceItemPosition = walk.SequenceItemPosition
-
-// SequenceItemObserver receives sequence item positions as items are written.
-type SequenceItemObserver = walk.SequenceItemObserver
-
 // WithSequenceItemObserver reports the absolute position of each written sequence item.
 // Deflated transfer syntaxes are not supported because compressed stream positions do
 // not identify item offsets in the decoded dataset.
-func WithSequenceItemObserver(observer SequenceItemObserver) WriteOption {
+func WithSequenceItemObserver(observer walk.SequenceItemObserver) WriteOption {
 	return func(w *Writer) {
 		w.sequenceItemObserver = observer
 	}

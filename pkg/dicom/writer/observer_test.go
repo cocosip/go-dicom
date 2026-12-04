@@ -12,6 +12,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
+	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 )
 
 func TestWriteSequenceItemObserverReportsAbsoluteItemOffset(t *testing.T) {
@@ -32,11 +33,11 @@ func TestWriteSequenceItemObserverReportsAbsoluteItemOffset(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var positions []SequenceItemPosition
+			var positions []walk.SequenceItemPosition
 			options := append([]WriteOption{}, tt.options...)
 			options = append(options,
 				WithoutPreamble(),
-				WithSequenceItemObserver(func(position SequenceItemPosition) error {
+				WithSequenceItemObserver(func(position walk.SequenceItemPosition) error {
 					positions = append(positions, position)
 					return nil
 				}),
@@ -75,7 +76,7 @@ func TestWriteSequenceItemObserverDoesNotChangeEncodedBytes(t *testing.T) {
 	var observed bytes.Buffer
 	if err := Write(&observed, ds,
 		WithoutPreamble(),
-		WithSequenceItemObserver(func(SequenceItemPosition) error { return nil }),
+		WithSequenceItemObserver(func(walk.SequenceItemPosition) error { return nil }),
 	); err != nil {
 		t.Fatalf("observed Write() error = %v", err)
 	}

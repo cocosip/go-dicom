@@ -15,6 +15,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
+	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 	"github.com/cocosip/go-dicom/pkg/dicom/writer"
 )
 
@@ -136,7 +137,7 @@ func TestObserverOffsetsAfterLazyElement(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "observer_lazy.dcm")
 	var written []uint64
-	if err := writer.WriteFile(path, ds, writer.WithSequenceItemObserver(func(position writer.SequenceItemPosition) error {
+	if err := writer.WriteFile(path, ds, writer.WithSequenceItemObserver(func(position walk.SequenceItemPosition) error {
 		written = append(written, position.Offset)
 		return nil
 	})); err != nil {
@@ -150,7 +151,7 @@ func TestObserverOffsetsAfterLazyElement(t *testing.T) {
 	defer func() { _ = file.Close() }()
 
 	var parsed []uint64
-	if _, err := Parse(file, WithSequenceItemObserver(func(position SequenceItemPosition) error {
+	if _, err := Parse(file, WithSequenceItemObserver(func(position walk.SequenceItemPosition) error {
 		parsed = append(parsed, position.Offset)
 		return nil
 	})); err != nil {

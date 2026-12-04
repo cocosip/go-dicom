@@ -14,6 +14,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
+	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 	"github.com/cocosip/go-dicom/pkg/dicom/writer"
 )
 
@@ -134,8 +135,11 @@ func (d *Directory) Save(path string, options ...WriteOption) error {
 		removeTemp()
 		return fmt.Errorf("close DICOMDIR %s: %w", cleanPath, closeErr)
 	}
-	// CreateTemp creates the file 0600; match the permissions os.Create used.
-	if err := os.Chmod(tempPath, 0o644); err != nil {
+	// CreateTemp creates the file 0600. 0o666 is what os.Create uses, so the
+	// process umask still decides the result; a literal 0o644 would silently
+	// widen a DICOMDIR (which carries Patient Name, ID, birth date and sex) to
+	// world-readable on a hardened host.
+	if err := os.Chmod(tempPath, 0o666); err != nil {
 		removeTemp()
 		return fmt.Errorf("set DICOMDIR permissions %s: %w", cleanPath, err)
 	}
@@ -242,7 +246,7 @@ func (d *Directory) writePass(output io.Writer, records []*Record, observe bool)
 		writer.WithFileMetaInfo(d.fileMeta),
 	}
 	if observe {
-		writeOptions = append(writeOptions, writer.WithSequenceItemObserver(func(position writer.SequenceItemPosition) error {
+		writeOptions = append(writeOptions, writer.WithSequenceItemObserver(func(position walk.SequenceItemPosition) error {
 			if !position.SequenceTag.Equals(tag.DirectoryRecordSequence) {
 				return nil
 			}

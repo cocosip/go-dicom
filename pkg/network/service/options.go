@@ -13,6 +13,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/network/association"
 	"github.com/cocosip/go-dicom/pkg/network/dimse"
 	"github.com/cocosip/go-dicom/pkg/network/observability"
+	"github.com/cocosip/go-dicom/pkg/network/pdu"
 )
 
 // DefaultReadTimeout is the idle bound applied to each PDU read on an
@@ -43,7 +44,7 @@ type Settings struct {
 	ReadTimeout               time.Duration
 	WriteTimeout              time.Duration
 	SupportedSOPClasses       []string
-	AsynchronousOperations    *association.AsynchronousOperationsWindow
+	AsynchronousOperations    *pdu.AsynchronousOperationsWindow
 	AssociationRequestor      bool
 }
 
@@ -120,7 +121,7 @@ type serviceConfig struct {
 	maxConcurrentRequests int
 
 	// asynchronousOperations is the local AE's negotiated operation window.
-	asynchronousOperations *association.AsynchronousOperationsWindow
+	asynchronousOperations *pdu.AsynchronousOperationsWindow
 
 	// readTimeout is the idle timeout for reading one PDU from the connection.
 	// Default: DefaultReadTimeout (5 minutes)

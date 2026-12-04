@@ -80,7 +80,7 @@ func TestEncodeDIMSEMessage(t *testing.T) {
 func TestGroupPDVsIntoPDUsUsesVariableFieldMaximum(t *testing.T) {
 	service := NewService(nil, nil, WithMaxPDULength(16))
 	t.Cleanup(func() { _ = service.Close() })
-	groups := service.groupPDVsIntoPDUs([]*PDV{
+	groups := service.groupPDVsIntoPDUs([]*pdu.PDV{
 		{PresentationContextID: 1, IsCommand: true, Data: []byte{1, 2}},
 		{PresentationContextID: 1, IsCommand: true, Data: []byte{3, 4}},
 	})
@@ -753,20 +753,20 @@ func newCStorePixelDataset(t *testing.T, ts *transfer.Syntax, pixelData []byte) 
 	return ds
 }
 
-func readRecordedPDVs(t *testing.T, conn *recordingConn) []*PDV {
+func readRecordedPDVs(t *testing.T, conn *recordingConn) []*pdu.PDV {
 	t.Helper()
 	var stream bytes.Buffer
 	for _, write := range conn.writes {
 		_, _ = stream.Write(write)
 	}
 
-	var result []*PDV
+	var result []*pdu.PDV
 	for i := 0; stream.Len() > 0; i++ {
 		raw, err := pdu.ReadPDU(&stream)
 		if err != nil {
 			t.Fatalf("read recorded PDU %d: %v", i, err)
 		}
-		pdvs, err := ParsePDataTFPDU(raw)
+		pdvs, err := pdu.ParsePDataTFPDU(raw)
 		if err != nil {
 			t.Fatalf("parse recorded PDU %d: %v", i, err)
 		}
@@ -967,9 +967,9 @@ func TestGroupPDVsIntoPDUs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Create PDVs with specified data sizes
-			var pdvs []*PDV
+			var pdvs []*pdu.PDV
 			for _, size := range tt.pdvDataSizes {
-				pdv := &PDV{
+				pdv := &pdu.PDV{
 					PresentationContextID: 1,
 					IsCommand:             false,
 					IsLastFragment:        false,

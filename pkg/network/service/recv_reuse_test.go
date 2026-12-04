@@ -180,13 +180,13 @@ func echoRequestPDU(t *testing.T, messageID uint16) *pdu.RawPDU {
 	if err != nil {
 		t.Fatalf("EncodeDIMSEMessage() error = %v", err)
 	}
-	pdvs := FragmentData(commandData, 1, true, 16384)
+	pdvs := pdu.FragmentData(commandData, 1, true, 16384)
 	if len(datasetData) > 0 {
-		pdvs = append(pdvs, FragmentData(datasetData, 1, false, 16384)...)
+		pdvs = append(pdvs, pdu.FragmentData(datasetData, 1, false, 16384)...)
 	}
-	raw, err := CreatePDataTFPDU(pdvs)
+	raw, err := pdu.CreatePDataTFPDU(pdvs)
 	if err != nil {
-		t.Fatalf("CreatePDataTFPDU() error = %v", err)
+		t.Fatalf("pdu.CreatePDataTFPDU() error = %v", err)
 	}
 	return raw
 }

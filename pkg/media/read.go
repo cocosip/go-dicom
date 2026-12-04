@@ -15,6 +15,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/parser"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/uid"
+	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 )
 
 // OffsetPolicy controls whether stale directory record offsets may be repaired.
@@ -76,7 +77,7 @@ func Read(r io.Reader, options ...OpenOption) (*Directory, error) {
 	positions := make(map[*dataset.Dataset]uint64)
 	result, err := parser.Parse(r,
 		parser.WithReadOption(parser.ReadAll),
-		parser.WithSequenceItemObserver(func(position parser.SequenceItemPosition) error {
+		parser.WithSequenceItemObserver(func(position walk.SequenceItemPosition) error {
 			if position.SequenceTag.Equals(tag.DirectoryRecordSequence) {
 				positions[position.Item] = position.Offset
 			}

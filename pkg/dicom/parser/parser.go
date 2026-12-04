@@ -28,6 +28,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
+	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
 	"github.com/cocosip/go-dicom/pkg/io/endian"
 	"github.com/cocosip/go-dicom/pkg/logging"
@@ -185,7 +186,7 @@ type parseContext struct {
 	largeObjectSize        uint32           // Size threshold for "large" objects (default 64KB)
 	assumedTransferSyntax  *transfer.Syntax // Transfer syntax to use for raw datasets without file meta
 	transferSyntaxRegistry *transfer.Registry
-	sequenceItemObserver   SequenceItemObserver
+	sequenceItemObserver   walk.SequenceItemObserver
 	position               *readerPosition
 
 	// Recursion guard for nested sequences (SQ and undefined-length UN items).
@@ -1392,11 +1393,8 @@ func (p *parseContext) readElementData(t *tag.Tag, _ *vr.VR, length uint32) (buf
 	return buffer.NewMemory(data), nil
 }
 
-// readElement reads a single DICOM element.
-func (p *parseContext) readElement() (element.Element, error) {
-	return p.readElementWithPrivateCreators(nil)
-}
-
+// readElementWithPrivateCreators reads one element, resolving private tags
+// against the given creator scope.
 func (p *parseContext) readElementWithPrivateCreators(privateCreators privateCreatorScope) (element.Element, error) {
 	// Read tag (4 bytes: group + element)
 	t, err := p.readTag()
@@ -1755,7 +1753,7 @@ func (p *parseContext) observeSequenceItem(sequenceTag *tag.Tag, item *dataset.D
 	if p.sequenceItemObserver == nil {
 		return nil
 	}
-	if err := p.sequenceItemObserver(SequenceItemPosition{
+	if err := p.sequenceItemObserver(walk.SequenceItemPosition{
 		SequenceTag: sequenceTag,
 		Item:        item,
 		Offset:      offset,

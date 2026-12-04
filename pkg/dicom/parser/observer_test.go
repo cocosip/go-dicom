@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
+	"github.com/cocosip/go-dicom/pkg/dicom/walk"
 )
 
 func TestParseSequenceItemObserverReportsAbsoluteItemOffset(t *testing.T) {
@@ -26,8 +27,8 @@ func TestParseSequenceItemObserverReportsAbsoluteItemOffset(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var positions []SequenceItemPosition
-			result, err := Parse(tt.reader, WithSequenceItemObserver(func(position SequenceItemPosition) error {
+			var positions []walk.SequenceItemPosition
+			result, err := Parse(tt.reader, WithSequenceItemObserver(func(position walk.SequenceItemPosition) error {
 				positions = append(positions, position)
 				return nil
 			}))

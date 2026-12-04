@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+
+	"github.com/cocosip/go-dicom/pkg/network/pdu"
 )
 
 func TestCommandHasDataset(t *testing.T) {
@@ -59,7 +61,7 @@ func TestCommandHasDataset(t *testing.T) {
 }
 
 func TestHandlePDataTFReturnsErrorForMalformedCommandFragments(t *testing.T) {
-	rawPDU, err := CreatePDataTFPDU([]*PDV{
+	rawPDU, err := pdu.CreatePDataTFPDU([]*pdu.PDV{
 		{
 			PresentationContextID: 1,
 			IsCommand:             true,
@@ -84,7 +86,7 @@ func TestHandlePDataTFReturnsErrorForMalformedCommandFragments(t *testing.T) {
 }
 
 func TestHandlePDataTFKeepsFragmentsPerPresentationContext(t *testing.T) {
-	rawPDU, err := CreatePDataTFPDU([]*PDV{
+	rawPDU, err := pdu.CreatePDataTFPDU([]*pdu.PDV{
 		{PresentationContextID: 1, IsCommand: true, Data: []byte{1, 2}},
 		{PresentationContextID: 3, IsCommand: true, Data: []byte{3, 4}},
 	})
@@ -105,7 +107,7 @@ func TestHandlePDataTFKeepsFragmentsPerPresentationContext(t *testing.T) {
 }
 
 func TestHandlePDataTFRejectsUnknownPresentationContext(t *testing.T) {
-	rawPDU, err := CreatePDataTFPDU([]*PDV{{
+	rawPDU, err := pdu.CreatePDataTFPDU([]*pdu.PDV{{
 		PresentationContextID: 5,
 		IsCommand:             true,
 		IsLastFragment:        false,

@@ -290,8 +290,8 @@ func TestToAAssociateACBindsAcceptedRoleToPresentationContext(t *testing.T) {
 	if err := assoc.AddPresentationContext(pc); err != nil {
 		t.Fatalf("AddPresentationContext failed: %v", err)
 	}
-	assoc.RequestedRoleSelections = []*RoleSelection{NewRoleSelection(storageSOPClassUID, 1, 1)}
-	assoc.RoleSelections = []*RoleSelection{NewRoleSelection(storageSOPClassUID, 1, 1)}
+	assoc.RequestedRoleSelections = []*pdu.SCPSCURoleSelection{NewRoleSelection(storageSOPClassUID, 1, 1)}
+	assoc.RoleSelections = []*pdu.SCPSCURoleSelection{NewRoleSelection(storageSOPClassUID, 1, 1)}
 
 	ac := ToAAssociateACWithMaxPDULength(assoc, assoc.MaxPDULength)
 	if len(ac.UserInformation.SCPSCURoleSelections) != 1 {

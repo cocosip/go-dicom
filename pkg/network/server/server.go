@@ -152,7 +152,7 @@ type Config struct {
 
 	// AsynchronousOperations is the local SCP operation window.
 	// A value of zero means unlimited operations in that direction.
-	AsynchronousOperations *association.AsynchronousOperationsWindow
+	AsynchronousOperations *pdu.AsynchronousOperationsWindow
 
 	// AcceptTimeout is the timeout for accepting new connections
 	// Default: no timeout

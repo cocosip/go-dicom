@@ -152,10 +152,10 @@ type Config struct {
 	CStoreHandler func(context.Context, *dimse.CStoreRequest) (*dimse.CStoreResponse, error)
 
 	// AsynchronousOperations requests the DIMSE asynchronous operations window.
-	AsynchronousOperations *association.AsynchronousOperationsWindow
+	AsynchronousOperations *pdu.AsynchronousOperationsWindow
 
 	// RoleSelections requests SCU/SCP roles by SOP Class UID.
-	RoleSelections []*association.RoleSelection
+	RoleSelections []*pdu.SCPSCURoleSelection
 
 	// ExtendedNegotiations contains requested SOP Class application information
 	// and optional SOP Class Common Extended Negotiation values.
@@ -329,7 +329,7 @@ func WithAsynchronousOperations(maxInvoked, maxPerformed uint16) Option {
 }
 
 // WithRoleSelection adds or replaces the requested roles for a SOP Class UID.
-func WithRoleSelection(selection *association.RoleSelection) Option {
+func WithRoleSelection(selection *pdu.SCPSCURoleSelection) Option {
 	return func(o *Config) {
 		o.RoleSelections = upsertRoleSelection(o.RoleSelections, selection)
 	}
@@ -376,7 +376,7 @@ func defaultClientConfig() *Config {
 		ImplementationClassUID:                   association.DefaultImplementationClassUID,
 		ImplementationVersionName:                association.DefaultImplementationVersionName,
 		AsynchronousOperations:                   association.NewAsynchronousOperationsWindow(1, 1),
-		RoleSelections:                           make([]*association.RoleSelection, 0),
+		RoleSelections:                           make([]*pdu.SCPSCURoleSelection, 0),
 		ExtendedNegotiations:                     make([]*association.ExtendedNegotiation, 0),
 		RequireSuccessfulUserIdentityNegotiation: true,
 		TranscodeManager:                         manager,
@@ -697,7 +697,7 @@ func (c *Client) proposedAssociation() (*association.Association, error) {
 	return assoc, nil
 }
 
-func cloneRoleSelection(value *association.RoleSelection) *association.RoleSelection {
+func cloneRoleSelection(value *pdu.SCPSCURoleSelection) *pdu.SCPSCURoleSelection {
 	if value == nil {
 		return nil
 	}
@@ -726,7 +726,7 @@ func boolByte(value bool) byte {
 	return 0
 }
 
-func upsertRoleSelection(values []*association.RoleSelection, selection *association.RoleSelection) []*association.RoleSelection {
+func upsertRoleSelection(values []*pdu.SCPSCURoleSelection, selection *pdu.SCPSCURoleSelection) []*pdu.SCPSCURoleSelection {
 	if selection == nil {
 		return values
 	}

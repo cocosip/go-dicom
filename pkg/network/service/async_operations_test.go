@@ -14,6 +14,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/network/association"
 	"github.com/cocosip/go-dicom/pkg/network/dimse"
+	"github.com/cocosip/go-dicom/pkg/network/pdu"
 	"github.com/cocosip/go-dicom/pkg/network/status"
 )
 
@@ -568,7 +569,7 @@ func assertResponseEvent[T testProgressResponse](t *testing.T, event ResponseEve
 func newAsyncOperationsTestService(t *testing.T, maxInvoked uint16) *Service {
 	t.Helper()
 	assoc := createTestAssociation()
-	assoc.AsynchronousOperations = &association.AsynchronousOperationsWindow{
+	assoc.AsynchronousOperations = &pdu.AsynchronousOperationsWindow{
 		MaxInvokedOperations:   maxInvoked,
 		MaxPerformedOperations: 1,
 	}
