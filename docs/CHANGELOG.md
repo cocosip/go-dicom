@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **dicom/dataset**: adding an element validates that element only instead of walking the whole subtree, matching `DicomItem.Validate` in fo-dicom.
 - **dicom/dict**: `LookupKeyword` searches the private dictionaries under the read lock instead of copying and sorting their creator names on every miss.
 - **network/service**: the receive loop hands responses to a per-request queue drained by a single goroutine, so a slow application grows that queue instead of blocking `A-RELEASE`, `A-ABORT` and other operations (the same trade-off as fo-dicom's unbounded per-request channel).
+- **network/service, network/association, imaging**: the `service.PDV` helpers now live in `pkg/network/pdu`; `imaging.Histogram`, `imaging.NewHistogram`, `imaging.DicomOverlayData`, `imaging.NewDicomOverlayData`, `imaging.OverlayType`, `imaging.OverlayGraphics`, `imaging.OverlayROI` and `imaging.OverlayGroupNumbers` now live in `pkg/imaging/histogram` and `pkg/imaging/render`. `association.RoleSelection` and `association.AsynchronousOperationsWindow` were aliases of the PDU sub-items and are now spelled `pdu.SCPSCURoleSelection` and `pdu.AsynchronousOperationsWindow`. Likewise `parser.SequenceItemPosition`, `parser.SequenceItemObserver`, `writer.SequenceItemPosition` and `writer.SequenceItemObserver` were aliases of the shared `pkg/dicom/walk` contract and are now spelled `walk.*`. The aliases are gone rather than deprecated: the moved names live in their own packages, so there is one name per type.
 
 ### Fixed
 
@@ -74,9 +75,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **dicom/dataset/rules**: the package has no caller inside this module and duplicates behaviour that `anonymizer` and `dataset` now provide directly. It is kept unchanged so existing importers keep building and is removed in the next major version.
 - **io/buffer**: `NewSwap` and `SwapByteBuffer`. `EndianByteBuffer` covers every conversion this module performs, including the GE private syntax that motivated the type. Kept for existing importers and removed in the next major version.
 - **imaging**: `PaletteColorLUT` and its constructors. Palette conversion inside `pixeldata` reads the LUT descriptors and data straight from the dataset, so the standalone copy has no caller. Kept for existing importers and removed in the next major version.
-### Changed
-
-- **network/service, network/association, imaging**: the `service.PDV` helpers now live in `pkg/network/pdu`; `imaging.Histogram`, `imaging.NewHistogram`, `imaging.DicomOverlayData`, `imaging.NewDicomOverlayData`, `imaging.OverlayType`, `imaging.OverlayGraphics`, `imaging.OverlayROI` and `imaging.OverlayGroupNumbers` now live in `pkg/imaging/histogram` and `pkg/imaging/render`. `association.RoleSelection` and `association.AsynchronousOperationsWindow` were aliases of the PDU sub-items and are now spelled `pdu.SCPSCURoleSelection` and `pdu.AsynchronousOperationsWindow`. Likewise `parser.SequenceItemPosition`, `parser.SequenceItemObserver`, `writer.SequenceItemPosition` and `writer.SequenceItemObserver` were aliases of the shared `pkg/dicom/walk` contract and are now spelled `walk.*`. The aliases are gone rather than deprecated: the moved names live in their own packages, so there is one name per type.
 
 ## [v0.9.0] - 2026-11-09
 
