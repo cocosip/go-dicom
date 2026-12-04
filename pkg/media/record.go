@@ -43,6 +43,15 @@ func recordKey(recordType RecordType, ds *dataset.Dataset) string {
 		return key
 	default:
 		key, _ := stringValue(ds, tag.SOPInstanceUID)
+		if key == "" {
+			// An instance record read back from a DICOMDIR carries no
+			// SOPInstanceUID: PS3.3 F.3.2.2 stores it as
+			// ReferencedSOPInstanceUIDInFile, and addInstanceReferenceElements
+			// writes only that. Without this fallback the key is empty, which
+			// makes childByKey report "no such instance" and defeats the
+			// duplicate File ID check in AddFile.
+			key, _ = stringValue(ds, tag.ReferencedSOPInstanceUIDInFile)
+		}
 		return key
 	}
 }

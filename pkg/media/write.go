@@ -135,11 +135,11 @@ func (d *Directory) Save(path string, options ...WriteOption) error {
 		removeTemp()
 		return fmt.Errorf("close DICOMDIR %s: %w", cleanPath, closeErr)
 	}
-	// CreateTemp creates the file 0600. 0o666 is what os.Create uses, so the
-	// process umask still decides the result; a literal 0o644 would silently
-	// widen a DICOMDIR (which carries Patient Name, ID, birth date and sex) to
-	// world-readable on a hardened host.
-	if err := os.Chmod(tempPath, 0o666); err != nil {
+	// CreateTemp creates the file 0600, and chmod ignores the umask, so this is
+	// the final mode. 0o644 keeps the read access a DICOMDIR had through
+	// os.Create while never granting write access to group or others; the file
+	// carries Patient Name, ID, birth date and sex.
+	if err := os.Chmod(tempPath, 0o644); err != nil {
 		removeTemp()
 		return fmt.Errorf("set DICOMDIR permissions %s: %w", cleanPath, err)
 	}
