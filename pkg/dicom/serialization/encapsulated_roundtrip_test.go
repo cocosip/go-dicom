@@ -16,6 +16,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
+	"github.com/cocosip/go-dicom/pkg/io/buffer"
 )
 
 // testSeriesUID is the Series Instance UID shared by the BulkDataURI cases.
@@ -278,4 +279,44 @@ func mustGet(t *testing.T, ds *dataset.Dataset, target *tag.Tag) element.Element
 		t.Fatalf("dataset has no %s", target)
 	}
 	return elem
+}
+
+// TestEncapsulatedInlineBinaryRecomputesOffsetTable verifies that the offset
+// table describes the encoded Item lengths rather than the stored values.
+//
+// PS3.5 A.4 requires an even Item length, so an odd-length fragment grows by one
+// padding byte. Copying the stored offsets would leave every following frame
+// pointing one byte early, which encapsulated.OpenDataset rejects.
+func TestEncapsulatedInlineBinaryRecomputesOffsetTable(t *testing.T) {
+	fragmentSequence := element.NewOtherByteFragment(tag.PixelData)
+	// Fragment 1 is 3 bytes, so it is padded to 4 and the next Item starts at 12.
+	fragmentSequence.SetOffsetTable([]uint32{0, 11})
+	fragmentSequence.AddFragment(buffer.NewMemory([]byte("AAA")))
+	fragmentSequence.AddFragment(buffer.NewMemory([]byte("BBBB")))
+
+	ds := dataset.NewWithTransferSyntax(transfer.JPEGBaseline8Bit)
+	if err := ds.Add(fragmentSequence); err != nil {
+		t.Fatalf("Dataset.Add(PixelData) error = %v", err)
+	}
+
+	encoded, err := ToJSON(ds)
+	if err != nil {
+		t.Fatalf("ToJSON() error = %v", err)
+	}
+	back, err := FromJSON(encoded, WithTransferSyntax(transfer.JPEGBaseline8Bit))
+	if err != nil {
+		t.Fatalf("FromJSON() error = %v", err)
+	}
+
+	pixel, err := encapsulated.OpenDataset(back)
+	if err != nil {
+		t.Fatalf("OpenDataset() error = %v", err)
+	}
+	second, err := pixel.Frame(2, 1)
+	if err != nil {
+		t.Fatalf("Frame(2, 1) error = %v", err)
+	}
+	if string(second) != "BBBB" {
+		t.Fatalf("frame 1 = %q, want %q", second, "BBBB")
+	}
 }

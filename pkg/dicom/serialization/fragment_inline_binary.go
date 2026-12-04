@@ -46,21 +46,10 @@ func encapsulatedInlineBinary(sequence *element.FragmentSequence) ([]byte, error
 		return nil, fmt.Errorf("element has no value buffer")
 	}
 
-	offsets := sequence.OffsetTable()
-	// Size the destination in the same pass that writes it: each fragment costs
-	// an 8-byte Item header plus its own even-padded length, and
-	// FragmentSequence.Length() omits that padding (PS3.5 A.4).
-	capacity := 8 + 4*len(offsets) + 8
-	out := make([]byte, 0, capacity)
-
-	// Basic Offset Table Item (FFFE,E000).
-	out = binary.LittleEndian.AppendUint16(out, 0xFFFE)
-	out = binary.LittleEndian.AppendUint16(out, 0xE000)
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(offsets)*4)) //nolint:gosec // BOT length is bounded by fragment count
-	for _, offset := range offsets {
-		out = binary.LittleEndian.AppendUint32(out, offset)
-	}
-
+	// Read every fragment first: the offset table has to describe the encoded
+	// Item lengths, and an odd-length fragment grows by its padding byte. Copying
+	// the stored offsets would leave every later frame pointing one byte early.
+	fragments := make([][]byte, 0, sequence.FragmentCount())
 	for index := 0; index < sequence.FragmentCount(); index++ {
 		fragment, err := sequence.GetFragment(index)
 		if err != nil {
@@ -77,6 +66,37 @@ func encapsulatedInlineBinary(sequence *element.FragmentSequence) ([]byte, error
 			// of an even number of bytes greater or equal to two."
 			data = append(data[:len(data):len(data)], 0)
 		}
+		fragments = append(fragments, data)
+	}
+
+	storedOffsets := sequence.OffsetTable()
+	// The table is only meaningful when it has one entry per fragment; a shorter
+	// or empty table means "no offsets", which stays empty.
+	var offsets []uint32
+	if len(storedOffsets) == len(fragments) && len(fragments) > 0 {
+		offsets = make([]uint32, 0, len(fragments))
+		var running uint32
+		for index, data := range fragments {
+			offsets = append(offsets, running)
+			if index < len(fragments)-1 {
+				// Each Item contributes an 8-byte header plus its padded value.
+				running += uint32(len(data)) + 8 //nolint:gosec // bounded by the buffer sizes
+			}
+		}
+	}
+
+	capacity := 8 + 4*len(offsets) + 8*len(fragments) + 8
+	out := make([]byte, 0, capacity)
+
+	// Basic Offset Table Item (FFFE,E000).
+	out = binary.LittleEndian.AppendUint16(out, 0xFFFE)
+	out = binary.LittleEndian.AppendUint16(out, 0xE000)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(offsets)*4)) //nolint:gosec // BOT length is bounded by fragment count
+	for _, offset := range offsets {
+		out = binary.LittleEndian.AppendUint32(out, offset)
+	}
+
+	for _, data := range fragments {
 		out = binary.LittleEndian.AppendUint16(out, 0xFFFE)
 		out = binary.LittleEndian.AppendUint16(out, 0xE000)
 		out = binary.LittleEndian.AppendUint32(out, uint32(len(data))) //nolint:gosec // Item length is bounded by the buffer size
