@@ -605,7 +605,7 @@ func (r *xmlReader) readDataset(xmlData []byte) (*dataset.Dataset, error) {
 
 	// Pixel Data whose InlineBinary is an encapsulated PS3.5 A.4 Value Field has
 	// to become a fragment sequence again, exactly as the JSON reader does.
-	valueLeftInline, err := restoreEncapsulatedPixelData(ds)
+	valueLeftInline, err := restoreEncapsulatedPixelData(ds, r.config.transferSyntax)
 	if err != nil {
 		return nil, err
 	}
@@ -889,7 +889,7 @@ func (r *xmlReader) readSequence(t *tag.Tag, items []xmlItem, _ map[string]uint1
 		// An encapsulated Pixel Data nested in an item (an Icon Image Sequence)
 		// needs the same reconstruction as the top-level element; the JSON reader
 		// recurses through readDataset, so both have to agree.
-		valueLeftInline, err := restoreEncapsulatedPixelData(itemDS)
+		valueLeftInline, err := restoreEncapsulatedPixelData(itemDS, r.config.transferSyntax)
 		if err != nil {
 			return nil, err
 		}

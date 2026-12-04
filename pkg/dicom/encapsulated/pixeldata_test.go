@@ -321,6 +321,50 @@ func TestPixelDataFrameLayoutCacheFollowsFragmentMutation(t *testing.T) {
 	}
 }
 
+// TestPixelDataFrameLayoutCacheFollowsOffsetTableMutation pins the frame-layout
+// cache for SetOffsetTable: a Basic Offset Table changed after OpenDataset must
+// be used on the next rebuild instead of the snapshot taken when it was opened.
+func TestPixelDataFrameLayoutCacheFollowsOffsetTableMutation(t *testing.T) {
+	ds := dataset.NewWithTransferSyntax(transfer.JPEGBaseline8Bit)
+	fragments := element.NewOtherByteFragment(tag.PixelData)
+	fragments.SetOffsetTable([]uint32{0, 10})
+	for _, data := range [][]byte{[]byte("AA"), []byte("BB"), []byte("CC")} {
+		fragments.AddFragment(buffer.NewMemory(data))
+	}
+	if err := ds.Add(fragments); err != nil {
+		t.Fatal(err)
+	}
+	pixelData, err := OpenDataset(ds)
+	if err != nil {
+		t.Fatalf("OpenDataset() error = %v", err)
+	}
+	first, err := pixelData.Frame(2, 0)
+	if err != nil {
+		t.Fatalf("Frame() error = %v", err)
+	}
+	if want := []byte("AA"); !bytes.Equal(first, want) {
+		t.Fatalf("Frame() = %q, want %q", first, want)
+	}
+
+	// Move the second frame's start from fragment 1 to fragment 2, which widens
+	// the first frame to fragments 0 and 1.
+	fragments.SetOffsetTable([]uint32{0, 20})
+	got, err := pixelData.Frame(2, 0)
+	if err != nil {
+		t.Fatalf("Frame() after SetOffsetTable error = %v", err)
+	}
+	if want := []byte("AABB"); !bytes.Equal(got, want) {
+		t.Fatalf("Frame() after SetOffsetTable = %q, want %q", got, want)
+	}
+
+	// OffsetTable returns a copy, so an in-place edit cannot bypass Version.
+	table := fragments.OffsetTable()
+	table[1] = 99
+	if probe := fragments.OffsetTable(); probe[1] != 20 {
+		t.Fatalf("OffsetTable() = %v after mutating the returned slice, want the stored table", probe)
+	}
+}
+
 // TestPixelDataWithoutOffsetsStillRejectsNonCodestreamSyntax keeps the
 // indeterminate-boundaries error for syntaxes whose frames have no common end
 // marker.

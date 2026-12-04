@@ -49,7 +49,10 @@ func TestDeepCloneRecursivelyCopiesElementsAndFragments(t *testing.T) {
 	clone.GetOrNil(privateOB).(*element.OtherByte).GetData()[0] = 0xff
 	clone.GetOrNil(privateOW).(*element.OtherWord).GetData()[0] = 0xff
 	clonedFragments := clone.GetOrNil(tag.PixelData).(*element.OtherByteFragment)
-	clonedFragments.OffsetTable()[0] = 99
+	clonedFragments.SetOffsetTable([]uint32{99})
+	if clonedFragments.OffsetTable()[0] != 99 {
+		t.Fatal("SetOffsetTable() did not update the clone")
+	}
 	clonedFragment, _ := clonedFragments.GetFragment(0)
 	clonedFragment.Data()[0] = 0xff
 

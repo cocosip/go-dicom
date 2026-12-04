@@ -76,7 +76,7 @@ func OpenDataset(ds *dataset.Dataset) (*PixelData, error) {
 		return nil, fmt.Errorf("pixel data is %T, want encapsulated OB or OW", pixelDataElement)
 	}
 
-	offsets, err := readFrameOffsets(ds, sequence.OffsetTable())
+	offsets, err := readFrameOffsets(ds)
 	if err != nil {
 		return nil, err
 	}
@@ -142,32 +142,36 @@ func (p *PixelData) frameRanges(frameCount int) ([]fragmentRange, error) {
 	if p == nil || p.sequence == nil {
 		return nil, fmt.Errorf("encapsulated Pixel Data cannot be nil")
 	}
-	if p.offsets.source != noOffsets && frameCount < 1 {
-		frameCount = len(p.offsets.offsets)
-	}
 
 	version := p.sequence.Version()
+	// Cache by the requested count: 0 means "infer", and the inferred layout can
+	// differ from a layout explicitly requested for another count.
+	requested := frameCount
 	p.cacheMu.Lock()
-	if p.cacheValid && p.cacheVersion == version && p.cacheFrames == frameCount {
+	if p.cacheValid && p.cacheVersion == version && p.cacheFrames == requested {
 		ranges := p.cachedRanges
 		p.cacheMu.Unlock()
 		return ranges, nil
 	}
 	p.cacheMu.Unlock()
 
-	ranges, err := p.buildFrameRanges(frameCount)
+	source, offsets := p.currentOffsets()
+	if source != noOffsets && frameCount < 1 {
+		frameCount = len(offsets)
+	}
+	ranges, err := p.buildFrameRanges(frameCount, source, offsets)
 	if err != nil {
 		return nil, err
 	}
 	p.cacheMu.Lock()
-	p.cachedRanges, p.cacheVersion, p.cacheFrames, p.cacheValid = ranges, version, frameCount, true
+	p.cachedRanges, p.cacheVersion, p.cacheFrames, p.cacheValid = ranges, version, requested, true
 	p.cacheMu.Unlock()
 	return ranges, nil
 }
 
 // buildFrameRanges derives the fragment range of every frame from the offset
 // table and the fragment list.
-func (p *PixelData) buildFrameRanges(frameCount int) ([]fragmentRange, error) {
+func (p *PixelData) buildFrameRanges(frameCount int, source offsetSource, offsets []uint64) ([]fragmentRange, error) {
 	fragments := p.sequence.Fragments()
 	if len(fragments) == 0 {
 		return nil, fmt.Errorf("no fragments available")
@@ -177,17 +181,17 @@ func (p *PixelData) buildFrameRanges(frameCount int) ([]fragmentRange, error) {
 			return nil, fmt.Errorf("fragment %d is nil", i)
 		}
 	}
-	// Zero-length fragment items carry no data; the parser and writer tolerate
-	// them (PS3.5 A.4 permits empty fragment items), so they contribute no bytes
-	// to a frame instead of failing the whole read.
+	// Zero-length fragment items are non-conformant (PS3.5 A.4 requires at least
+	// two bytes) but the parser tolerates them, so they contribute no bytes to a
+	// frame instead of failing the whole read.
 
-	if p.offsets.source == noOffsets {
+	if source == noOffsets {
 		return rangesWithoutOffsets(fragments, frameCount, p.syntax)
 	}
-	if frameCount != len(p.offsets.offsets) {
-		return nil, fmt.Errorf("offset table frames mismatch: expected %d, got %d entries", frameCount, len(p.offsets.offsets))
+	if frameCount != len(offsets) {
+		return nil, fmt.Errorf("offset table frames mismatch: expected %d, got %d entries", frameCount, len(offsets))
 	}
-	if len(p.offsets.offsets) == 0 || p.offsets.offsets[0] != 0 {
+	if len(offsets) == 0 || offsets[0] != 0 {
 		return nil, fmt.Errorf("offset table must start at zero")
 	}
 
@@ -207,14 +211,14 @@ func (p *PixelData) buildFrameRanges(frameCount int) ([]fragmentRange, error) {
 	}
 
 	ranges := make([]fragmentRange, frameCount)
-	for frameIndex, startOffset := range p.offsets.offsets {
+	for frameIndex, startOffset := range offsets {
 		start, ok := fragmentByOffset[startOffset]
 		if !ok {
 			return nil, fmt.Errorf("offset %d for frame %d does not align with a Fragment Item", startOffset, frameIndex)
 		}
 		endOffset := encodedLength
-		if frameIndex+1 < len(p.offsets.offsets) {
-			endOffset = p.offsets.offsets[frameIndex+1]
+		if frameIndex+1 < len(offsets) {
+			endOffset = offsets[frameIndex+1]
 		}
 		end := len(fragments)
 		if endOffset != encodedLength {
@@ -228,7 +232,7 @@ func (p *PixelData) buildFrameRanges(frameCount int) ([]fragmentRange, error) {
 			return nil, fmt.Errorf("frame %d derived from offset table is empty", frameIndex)
 		}
 		var frameLength uint64
-		if p.offsets.source == extendedOffsets {
+		if source == extendedOffsets {
 			length := p.offsets.lengths[frameIndex]
 			var payloadLength uint64
 			for fragmentIndex := start; fragmentIndex < end; fragmentIndex++ {
@@ -251,6 +255,25 @@ func (p *PixelData) buildFrameRanges(frameCount int) ([]fragmentRange, error) {
 		ranges[frameIndex] = fragmentRange{start: start, end: end, length: frameLength}
 	}
 	return ranges, nil
+}
+
+// currentOffsets returns the offset table to lay frames out with. A Basic Offset
+// Table belongs to the Fragment Sequence and can be replaced after OpenDataset,
+// so it is read fresh; EOT is a Dataset element, so it is a snapshot for the
+// lifetime of this PixelData.
+func (p *PixelData) currentOffsets() (offsetSource, []uint64) {
+	if p.offsets.source == extendedOffsets {
+		return extendedOffsets, p.offsets.offsets
+	}
+	basic := p.sequence.OffsetTable()
+	if len(basic) == 0 {
+		return noOffsets, nil
+	}
+	offsets := make([]uint64, len(basic))
+	for i, value := range basic {
+		offsets[i] = uint64(value)
+	}
+	return basicOffsets, offsets
 }
 
 func rangesWithoutOffsets(fragments []buffer.ByteBuffer, frameCount int, syntax *transfer.Syntax) ([]fragmentRange, error) {
@@ -438,7 +461,7 @@ func (p *PixelData) assembleFrame(frameRange fragmentRange, frameIndex int) ([]b
 	return frame, nil
 }
 
-func readFrameOffsets(ds *dataset.Dataset, basic []uint32) (frameOffsets, error) {
+func readFrameOffsets(ds *dataset.Dataset) (frameOffsets, error) {
 	offsetsElement, hasOffsets := ds.Get(tag.ExtendedOffsetTable)
 	lengthsElement, hasLengths := ds.Get(tag.ExtendedOffsetTableLengths)
 	if hasOffsets || hasLengths {
@@ -462,14 +485,7 @@ func readFrameOffsets(ds *dataset.Dataset, basic []uint32) (frameOffsets, error)
 		}
 		return frameOffsets{source: extendedOffsets, offsets: offsets, lengths: lengths}, nil
 	}
-	if len(basic) == 0 {
-		return frameOffsets{source: noOffsets}, nil
-	}
-	offsets := make([]uint64, len(basic))
-	for i, offset := range basic {
-		offsets[i] = uint64(offset)
-	}
-	return frameOffsets{source: basicOffsets, offsets: offsets}, nil
+	return frameOffsets{source: noOffsets}, nil
 }
 
 func readUint64Values(ds *dataset.Dataset, valueElement element.Element, name string) ([]uint64, error) {

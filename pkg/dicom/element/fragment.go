@@ -94,16 +94,21 @@ func (f *FragmentSequence) Validate() error {
 	return nil
 }
 
-// OffsetTable returns the offset table.
+// OffsetTable returns a copy of the offset table.
+//
 // The offset table contains byte offsets to the first fragment of each frame.
-// For single-frame images, this may be empty.
+// For single-frame images, this may be empty. A copy keeps an in-place edit from
+// changing the encoded layout without bumping Version; use SetOffsetTable.
 func (f *FragmentSequence) OffsetTable() []uint32 {
-	return f.offsetTable
+	offsets := make([]uint32, len(f.offsetTable))
+	copy(offsets, f.offsetTable)
+	return offsets
 }
 
 // SetOffsetTable sets the offset table.
 func (f *FragmentSequence) SetOffsetTable(offsets []uint32) {
-	f.offsetTable = offsets
+	f.offsetTable = make([]uint32, len(offsets))
+	copy(f.offsetTable, offsets)
 	f.version.Add(1)
 }
 

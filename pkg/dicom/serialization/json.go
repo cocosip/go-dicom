@@ -73,12 +73,13 @@ type jsonWriter struct {
 // buildPixelDataURI returns the BulkDataURI that replaces Pixel Data, or "" when
 // Pixel Data must be written inline.
 //
-// PS3.18 F.2.6 defines the frame resource as
-// "<baseURL>/studies/<Study>/series/<Series>/instances/<Instance>/frames/<frameList>".
-// The element's Value Field is the whole Pixel Data, so a multi-frame instance
-// references the WADO-RS frame list ("1-N") rather than only frame 1. A dataset
-// without the instance UIDs cannot address its frames, so it falls back to
-// InlineBinary rather than emitting a reference that resolves to nothing.
+// PS3.18 10.4.1.1.6.1 defines the Pixel Data Resource, and names it as the
+// BulkDataURI target for Pixel Data (7FE0,0010):
+// "<baseURL>/studies/<Study>/series/<Series>/instances/<Instance>/pixeldata".
+// It returns the whole Value Field, so it covers every frame; the frame resource
+// takes a comma-separated frame list and is not the attribute's bulk data. A
+// dataset without the instance UIDs cannot address its Pixel Data, so it falls
+// back to InlineBinary rather than emitting a reference that resolves to nothing.
 func buildPixelDataURI(mode BinaryValueMode, baseURL string, ds *dataset.Dataset) string {
 	if mode != BulkDataURIPixelData || baseURL == "" || ds == nil {
 		return ""
@@ -95,19 +96,13 @@ func buildPixelDataURI(mode BinaryValueMode, baseURL string, ds *dataset.Dataset
 	if !ok || instance == "" {
 		return ""
 	}
-	frameList := "1"
-	if value, ok := ds.GetString(tag.NumberOfFrames); ok {
-		if count, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && count > 1 {
-			frameList = "1-" + strconv.Itoa(count)
-		}
-	}
 	return baseURL + "/studies/" + study + "/series/" + series +
-		"/instances/" + instance + "/frames/" + frameList
+		"/instances/" + instance + "/pixeldata"
 }
 
 // isPixelDataTag reports whether t is Pixel Data (7FE0,0010).
 //
-// Only Pixel Data has a DICOMweb frame resource. Float Pixel Data (7FE0,0008)
+// Only Pixel Data has a DICOMweb Pixel Data resource. Float Pixel Data (7FE0,0008)
 // and Double Float Pixel Data (7FE0,0009) stay inline because no standard URI
 // addresses them (PS3.18 10.4).
 func isPixelDataTag(t *tag.Tag) bool {

@@ -98,7 +98,7 @@ func (r *jsonReader) readDataset(data []byte) (*dataset.Dataset, error) {
 	// the Value Field itself, so the Item tags are present and identify the
 	// encoding without consulting the transfer syntax. A native value that only
 	// starts with the same bytes stays flat and is reported as left inline.
-	valueLeftInline, err := restoreEncapsulatedPixelData(ds)
+	valueLeftInline, err := restoreEncapsulatedPixelData(ds, r.config.transferSyntax)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,11 @@ func holdsEncapsulatedPixelData(ds *dataset.Dataset) bool {
 // starts with the Basic Offset Table Item tag but does not parse as an Item
 // stream: a native value can begin with those bytes by coincidence, so the bytes
 // are kept and the caller must not assume an encoding for them.
-func restoreEncapsulatedPixelData(ds *dataset.Dataset) (leftInline bool, err error) {
+//
+// The v1.1.0 tagless layout is rejected because it cannot be told apart from
+// native bytes, but an explicit or declared native transfer syntax is the
+// caller's assertion that the value is native and bypasses that rejection.
+func restoreEncapsulatedPixelData(ds *dataset.Dataset, explicit *transfer.Syntax) (leftInline bool, err error) {
 	for _, pixelTag := range []*tag.Tag{tag.PixelData, tag.FloatPixelData, tag.DoubleFloatPixelData} {
 		elem, ok := ds.Get(pixelTag)
 		if !ok {
@@ -183,16 +187,16 @@ func restoreEncapsulatedPixelData(ds *dataset.Dataset) (leftInline bool, err err
 			continue
 		}
 		if !isEncapsulatedInlineBinary(raw) {
-			if looksLikeLegacyEncapsulatedInlineBinary(raw) {
+			if !nativePixelDataConfirmed(ds, explicit) && looksLikeLegacyEncapsulatedInlineBinary(raw) {
 				return false, fmt.Errorf("pixel data %s uses the tagless Item stream written by go-dicom v1.1.0; "+
 					"re-export it from the source DICOM with this version", pixelTag)
 			}
 			continue
 		}
 		// The writer normalizes a fragment sequence to OB (PS3.5 A.4), so an Item
-		// stream can arrive under either VR. Rebuilding it is always right here:
-		// flat native data that happens to start with the Item tag is rejected by
-		// parseEncapsulatedInlineBinary instead of being silently flattened.
+		// stream can arrive under either VR. A value that starts with the Item tag
+		// but does not parse as one is kept inline by the branch below, never
+		// flattened.
 		sequence, err := parseEncapsulatedInlineBinary(pixelTag, raw)
 		if err != nil {
 			// Bytes win over shape: keep the value exactly as it arrived instead
@@ -206,6 +210,21 @@ func restoreEncapsulatedPixelData(ds *dataset.Dataset) (leftInline bool, err err
 		}
 	}
 	return leftInline, nil
+}
+
+// nativePixelDataConfirmed reports whether the caller or the document states
+// that the Pixel Data is native. The v1.1.0 layout heuristic is only a guess
+// from bytes, so a native transfer syntax overrides it.
+func nativePixelDataConfirmed(ds *dataset.Dataset, explicit *transfer.Syntax) bool {
+	if explicit != nil && !explicit.IsEncapsulated() {
+		return true
+	}
+	if uidValue, ok := ds.GetString(tag.TransferSyntaxUID); ok && uidValue != "" {
+		if syntax, err := transfer.Parse(uidValue); err == nil && !syntax.IsEncapsulated() {
+			return true
+		}
+	}
+	return false
 }
 
 // relinkPrivateCreators attaches the Private Creator of every block to the

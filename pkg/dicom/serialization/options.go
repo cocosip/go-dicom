@@ -48,10 +48,10 @@ const (
 	// Float Pixel Data (7FE0,0008) and Double Float Pixel Data (7FE0,0009) stay
 	// inline because no standard URI addresses them.
 	//
-	// The reference follows PS3.18 F.2.6: "<baseURL>/studies/<uid>/series/<uid>/
-	// instances/<uid>/frames/<frameList>", where the frame list covers every
-	// frame of a multi-frame instance ("1-N"). Element values that are already a
-	// BulkDataURI are written as they are.
+	// The reference follows PS3.18 10.4.1.1.6.1: "<baseURL>/studies/<uid>/series/
+	// <uid>/instances/<uid>/pixeldata", the Pixel Data Resource that returns the
+	// whole Value Field. Element values that are already a BulkDataURI are
+	// written as they are.
 	BulkDataURIPixelData
 )
 

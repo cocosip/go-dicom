@@ -75,7 +75,7 @@ func TestBulkDataURIPixelDataReplacesPixelData(t *testing.T) {
 		t.Fatalf("Pixel Data kept an InlineBinary of %d chars, want a BulkDataURI", len(pixel.InlineBinary))
 	}
 	want := "https://pacs.example/dicomweb/studies/" + testStudyUID + "/series/" + testSeriesUID +
-		"/instances/" + testInstanceUID + "/frames/1"
+		"/instances/" + testInstanceUID + "/pixeldata"
 	if pixel.BulkDataURI != want {
 		t.Fatalf("BulkDataURI = %q, want %q", pixel.BulkDataURI, want)
 	}
@@ -148,7 +148,7 @@ func TestBulkDataURIPixelDataInXML(t *testing.T) {
 	}
 
 	want := "https://pacs.example/dicomweb/studies/" + testStudyUID + "/series/" + testSeriesUID +
-		"/instances/" + testInstanceUID + "/frames/1"
+		"/instances/" + testInstanceUID + "/pixeldata"
 	if !bytes.Contains(encoded, []byte(`<BulkData uri="`+want+`"/>`)) {
 		t.Fatalf("ToXML() = %s, want a BulkData reference to %q", encoded, want)
 	}
@@ -508,10 +508,11 @@ func encodeInlineBinaryValue(t *testing.T, sequence *element.FragmentSequence, s
 	return out.Bytes()
 }
 
-// TestBulkDataURIPixelDataUsesFrameListForMultiFrame verifies that a multi-frame
-// instance references every frame. PS3.18 F.2.6 addresses frames through the
-// WADO-RS frame list, so "/frames/1" would silently drop all but the first one.
-func TestBulkDataURIPixelDataUsesFrameListForMultiFrame(t *testing.T) {
+// TestBulkDataURIPixelDataUsesPixelDataResource verifies that a multi-frame
+// instance references the Pixel Data Resource (PS3.18 10.4.1.1.6.1), which
+// returns the whole Value Field. The frame resource takes a comma-separated frame
+// list, so neither "/frames/1" nor a range belongs in a BulkDataURI.
+func TestBulkDataURIPixelDataUsesPixelDataResource(t *testing.T) {
 	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
 	for _, elem := range []element.Element{
 		element.NewString(tag.StudyInstanceUID, vr.UI, []string{testStudyUID}),
@@ -539,7 +540,7 @@ func TestBulkDataURIPixelDataUsesFrameListForMultiFrame(t *testing.T) {
 		t.Fatalf("ToJSON() produced invalid JSON: %v", err)
 	}
 	want := "https://pacs.example/dicomweb/studies/" + testStudyUID + "/series/" + testSeriesUID +
-		"/instances/" + testInstanceUID + "/frames/1-7"
+		"/instances/" + testInstanceUID + "/pixeldata"
 	if got := document["7FE00010"].BulkDataURI; got != want {
 		t.Fatalf("BulkDataURI = %q, want %q", got, want)
 	}
@@ -631,16 +632,28 @@ func TestNativePixelDataStartingWithItemTagIsPreserved(t *testing.T) {
 // that stream identifies it, so it must not be flattened into native pixels and
 // written back as a Part 10 file.
 func TestLegacyTaglessInlineBinaryIsRejected(t *testing.T) {
-	legacy := []byte{
-		0, 0, 0, 0, // empty Basic Offset Table
-		2, 0, 0, 0, 'A', 'A', // one fragment, no (FFFE,E000) Item tag
+	cases := map[string][]byte{
+		"empty offset table": {
+			0, 0, 0, 0, // empty Basic Offset Table
+			2, 0, 0, 0, 'A', 'A', // one fragment, no (FFFE,E000) Item tag
+		},
+		"single offset": {
+			4, 0, 0, 0, // Basic Offset Table length
+			0, 0, 0, 0, // one offset, relative to the first Item
+			2, 0, 0, 0, 'A', 'A',
+		},
 	}
-	document := `{"7FE00010":{"vr":"OB","InlineBinary":"` +
-		base64.StdEncoding.EncodeToString(legacy) + `"}}`
 
-	_, err := FromJSON([]byte(document))
-	if err == nil || !strings.Contains(err.Error(), "v1.1.0") {
-		t.Fatalf("FromJSON() error = %v, want a v1.1.0 migration error", err)
+	for name, legacy := range cases {
+		t.Run(name, func(t *testing.T) {
+			document := `{"7FE00010":{"vr":"OB","InlineBinary":"` +
+				base64.StdEncoding.EncodeToString(legacy) + `"}}`
+
+			_, err := FromJSON([]byte(document))
+			if err == nil || !strings.Contains(err.Error(), "v1.1.0") {
+				t.Fatalf("FromJSON() error = %v, want a v1.1.0 migration error", err)
+			}
+		})
 	}
 }
 
@@ -662,6 +675,215 @@ func TestZeroFilledNativePixelDataIsNotMistakenForLegacy(t *testing.T) {
 	}
 	if _, isFragment := fragmentSequenceOf(elem); isFragment {
 		t.Fatal("zero-filled native Pixel Data was treated as encapsulated")
+	}
+}
+
+// TestOversizedOffsetTableLengthIsNotLegacy keeps the layout check from wrapping
+// an offset-table length below zero: on a 32-bit platform that used to loop
+// forever or index before the start of the value.
+func TestOversizedOffsetTableLengthIsNotLegacy(t *testing.T) {
+	pixels := []byte{0xFC, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0}
+	document := `{"7FE00010":{"vr":"OB","InlineBinary":"` +
+		base64.StdEncoding.EncodeToString(pixels) + `"}}`
+
+	ds, err := FromJSON([]byte(document))
+	if err != nil {
+		t.Fatalf("FromJSON() error = %v", err)
+	}
+	elem, ok := ds.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("round-tripped dataset has no Pixel Data")
+	}
+	if got := elem.Buffer().Data(); !bytes.Equal(got, pixels) {
+		t.Fatalf("Pixel Data = %x, want %x", got, pixels)
+	}
+
+	// A document that declares a native transfer syntax is the same assertion.
+	declared := `{"00020010":{"vr":"UI","Value":["1.2.840.10008.1.2.1"]},"7FE00010":` +
+		`{"vr":"OB","InlineBinary":"` + base64.StdEncoding.EncodeToString(pixels) + `"}}`
+	fromDocument, err := FromJSON([]byte(declared))
+	if err != nil {
+		t.Fatalf("FromJSON(document transfer syntax) error = %v", err)
+	}
+	if syntax := fromDocument.InternalTransferSyntax(); syntax == nil ||
+		syntax.UID().UID() != transfer.ExplicitVRLittleEndian.UID().UID() {
+		t.Fatalf("document transfer syntax = %v, want Explicit VR Little Endian", syntax)
+	}
+}
+
+// TestNativePixelDataMatchingLegacyLayoutNeedsNativeSyntax pins the escape hatch:
+// the v1.1.0 layout check is only a guess from bytes, so an explicit native
+// transfer syntax keeps a value that happens to match it readable.
+func TestNativePixelDataMatchingLegacyLayoutNeedsNativeSyntax(t *testing.T) {
+	pixels := []byte{0, 0, 0, 0, 4, 0, 0, 0, 0xAA, 0xBB, 0xCC, 0xDD}
+	document := `{"7FE00010":{"vr":"OB","InlineBinary":"` +
+		base64.StdEncoding.EncodeToString(pixels) + `"}}`
+
+	if _, err := FromJSON([]byte(document)); err == nil || !strings.Contains(err.Error(), "v1.1.0") {
+		t.Fatalf("FromJSON() error = %v, want a v1.1.0 migration error", err)
+	}
+
+	ds, err := FromJSON([]byte(document), WithTransferSyntax(transfer.ExplicitVRLittleEndian))
+	if err != nil {
+		t.Fatalf("FromJSON(WithTransferSyntax) error = %v", err)
+	}
+	elem, ok := ds.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("round-tripped dataset has no Pixel Data")
+	}
+	if _, isFragment := fragmentSequenceOf(elem); isFragment {
+		t.Fatal("native Pixel Data was turned into a fragment sequence")
+	}
+	if got := elem.Buffer().Data(); !bytes.Equal(got, pixels) {
+		t.Fatalf("Pixel Data = %x, want %x", got, pixels)
+	}
+}
+
+// TestEmptyFragmentsAreOmitted verifies that a zero-length fragment from an input
+// file is not encoded as an Item of length 0 (PS3.5 A.4 requires at least two
+// bytes), matching the DICOM writer.
+func TestEmptyFragmentsAreOmitted(t *testing.T) {
+	fragments := element.NewOtherByteFragment(tag.PixelData)
+	fragments.SetOffsetTable([]uint32{0})
+	fragments.AddFragment(buffer.NewMemory(nil))
+	fragments.AddFragment(buffer.NewMemory([]byte{1, 2, 3, 4}))
+	ds := dataset.NewWithTransferSyntax(transfer.JPEGBaseline8Bit)
+	if err := ds.Add(fragments); err != nil {
+		t.Fatalf("Dataset.Add() error = %v", err)
+	}
+
+	encoded, err := ToJSON(ds)
+	if err != nil {
+		t.Fatalf("ToJSON() error = %v", err)
+	}
+	want := []byte{
+		0xFE, 0xFF, 0x00, 0xE0, 4, 0, 0, 0, 0, 0, 0, 0, // BOT item, offset 0
+		0xFE, 0xFF, 0x00, 0xE0, 4, 0, 0, 0, 1, 2, 3, 4, // the non-empty fragment
+		0xFE, 0xFF, 0xDD, 0xE0, 0, 0, 0, 0, // delimiter (FFFE,E0DD)
+	}
+	if got := jsonInlineBinary(t, encoded, tag.PixelData); !bytes.Equal(got, want) {
+		t.Fatalf("InlineBinary = %x, want %x", got, want)
+	}
+
+	roundTripped, err := FromJSON(encoded, WithTransferSyntax(transfer.JPEGBaseline8Bit))
+	if err != nil {
+		t.Fatalf("FromJSON() error = %v", err)
+	}
+	elem, _ := roundTripped.Get(tag.PixelData)
+	sequence, ok := fragmentSequenceOf(elem)
+	if !ok {
+		t.Fatalf("round-tripped Pixel Data = %T, want a fragment sequence", elem)
+	}
+	if sequence.FragmentCount() != 1 {
+		t.Fatalf("round-tripped Pixel Data has %d fragments, want one", sequence.FragmentCount())
+	}
+}
+
+// TestNilFragmentIsReported verifies that a nil fragment produces an error from
+// the JSON and XML writers instead of panicking on fragment.Size().
+func TestNilFragmentIsReported(t *testing.T) {
+	fragments := element.NewOtherByteFragment(tag.PixelData)
+	fragments.SetOffsetTable([]uint32{0})
+	fragments.AddFragment(nil)
+	ds := dataset.NewWithTransferSyntax(transfer.JPEGBaseline8Bit)
+	if err := ds.Add(fragments); err != nil {
+		t.Fatalf("Dataset.Add() error = %v", err)
+	}
+
+	if _, err := ToJSON(ds); err == nil || !strings.Contains(err.Error(), "no value buffer") {
+		t.Fatalf("ToJSON() error = %v, want no value buffer", err)
+	}
+	if _, err := ToXML(ds); err == nil || !strings.Contains(err.Error(), "no value buffer") {
+		t.Fatalf("ToXML() error = %v, want no value buffer", err)
+	}
+}
+
+// TestExtendedOffsetTableSuppressesBOTPerDataset verifies that the Extended
+// Offset Table flag is scoped to the dataset that carries it: the root Pixel
+// Data keeps its Basic Offset Table while an Icon Image Sequence item that has
+// its own EOT writes an empty one. Both encoders must agree.
+func TestExtendedOffsetTableSuppressesBOTPerDataset(t *testing.T) {
+	newPixelData := func() *element.OtherByteFragment {
+		fragments := element.NewOtherByteFragment(tag.PixelData)
+		fragments.SetOffsetTable([]uint32{0})
+		fragments.AddFragment(buffer.NewMemory([]byte{1, 2, 3, 4}))
+		return fragments
+	}
+	newDataset := func() *dataset.Dataset {
+		root := dataset.NewWithTransferSyntax(transfer.JPEGBaseline8Bit)
+		if err := root.Add(newPixelData()); err != nil {
+			t.Fatalf("Dataset.Add() error = %v", err)
+		}
+		icon := dataset.New()
+		if err := icon.Add(newPixelData()); err != nil {
+			t.Fatalf("icon.Add() error = %v", err)
+		}
+		if err := icon.Add(element.NewOtherVeryLong(tag.ExtendedOffsetTable, make([]byte, 8))); err != nil {
+			t.Fatalf("icon.Add(EOT) error = %v", err)
+		}
+		if err := root.Add(dataset.NewSequenceWithItems(tag.IconImageSequence, []*dataset.Dataset{icon})); err != nil {
+			t.Fatalf("root.Add(icon sequence) error = %v", err)
+		}
+		return root
+	}
+
+	cases := map[string]struct {
+		encode func(*dataset.Dataset) ([]byte, error)
+		decode func([]byte) (*dataset.Dataset, error)
+	}{
+		"json": {
+			encode: func(ds *dataset.Dataset) ([]byte, error) { return ToJSON(ds) },
+			decode: func(data []byte) (*dataset.Dataset, error) {
+				return FromJSON(data, WithTransferSyntax(transfer.JPEGBaseline8Bit))
+			},
+		},
+		"xml": {
+			encode: func(ds *dataset.Dataset) ([]byte, error) { return ToXML(ds) },
+			decode: func(data []byte) (*dataset.Dataset, error) {
+				return FromXML(data, WithXMLTransferSyntax(transfer.JPEGBaseline8Bit))
+			},
+		},
+	}
+
+	for name, codec := range cases {
+		t.Run(name, func(t *testing.T) {
+			encoded, err := codec.encode(newDataset())
+			if err != nil {
+				t.Fatalf("encode error = %v", err)
+			}
+			decoded, err := codec.decode(encoded)
+			if err != nil {
+				t.Fatalf("decode error = %v", err)
+			}
+
+			rootElem, _ := decoded.Get(tag.PixelData)
+			rootSequence, ok := fragmentSequenceOf(rootElem)
+			if !ok {
+				t.Fatalf("root Pixel Data = %T, want a fragment sequence", rootElem)
+			}
+			if len(rootSequence.OffsetTable()) != 1 {
+				t.Fatalf("root OffsetTable = %v, want one entry (no EOT at the root)",
+					rootSequence.OffsetTable())
+			}
+
+			iconSequence, err := decoded.GetSequence(tag.IconImageSequence)
+			if err != nil || iconSequence == nil || iconSequence.Count() != 1 {
+				t.Fatal("decoded dataset has no Icon Image Sequence item")
+			}
+			icon := iconSequence.GetItem(0)
+			iconElem, _ := icon.Get(tag.PixelData)
+			iconPixelData, ok := fragmentSequenceOf(iconElem)
+			if !ok {
+				t.Fatalf("icon Pixel Data = %T, want a fragment sequence", iconElem)
+			}
+			if len(iconPixelData.OffsetTable()) != 0 {
+				t.Fatalf("icon OffsetTable = %v, want an empty table (the item carries EOT)",
+					iconPixelData.OffsetTable())
+			}
+			if !icon.Contains(tag.ExtendedOffsetTable) {
+				t.Fatal("icon item lost its Extended Offset Table")
+			}
+		})
 	}
 }
 

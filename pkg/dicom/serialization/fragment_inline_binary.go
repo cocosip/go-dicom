@@ -59,7 +59,9 @@ func hasExtendedOffsetTable(ds *dataset.Dataset) bool {
 //
 // The Basic Offset Table is derived from the fragment sizes before any fragment
 // is read, so the value is written one fragment at a time instead of buffering a
-// second copy of the whole Pixel Data.
+// second copy of the whole Pixel Data. Empty fragments are omitted, matching the
+// DICOM writer: PS3.5 A.4 requires an encoded fragment Item to hold at least two
+// bytes, and the parser tolerates zero-length Items that it reads.
 func writeEncapsulatedInlineBinary(out io.Writer, sequence *element.FragmentSequence, suppressBOT bool) error {
 	if sequence == nil {
 		return fmt.Errorf("element has no value buffer")
@@ -92,6 +94,11 @@ func writeEncapsulatedInlineBinary(out io.Writer, sequence *element.FragmentSequ
 		if size := fragment.Size(); uint32(len(data)) != size { //nolint:gosec // buffer sizes are bounded by uint32
 			return fmt.Errorf("fragment %d: buffer reports %d bytes but returned %d", index+1, size, len(data))
 		}
+		if len(data) == 0 {
+			// The parser tolerates zero-length fragment Items; skip them so a file
+			// the library can read can also be written back (PS3.5 A.4).
+			continue
+		}
 		if len(data)%2 != 0 {
 			// PS3.5 A.4: "All items containing an encoded fragment shall be made
 			// of an even number of bytes greater or equal to two."
@@ -114,16 +121,27 @@ func encapsulatedValueLength(sequence *element.FragmentSequence, suppressBOT boo
 	if err != nil {
 		return 0, err
 	}
-	total := 8 + 4*len(offsets) + 8
+	total := uint64(8+8) + 4*uint64(len(offsets))
 	for index := 0; index < sequence.FragmentCount(); index++ {
 		fragment, err := sequence.GetFragment(index)
 		if err != nil {
 			return 0, fmt.Errorf("fragment %d: %w", index+1, err)
 		}
-		size := int(fragment.Size())
+		if fragment == nil {
+			return 0, fmt.Errorf("fragment %d: element has no value buffer", index+1)
+		}
+		size := uint64(fragment.Size())
+		if size == 0 {
+			// Empty fragments are not encoded, so they contribute no Item.
+			continue
+		}
 		total += 8 + size + size%2
 	}
-	return total, nil
+	// The caller reserves an int-sized buffer, and base64.EncodedLen takes an int.
+	if total > uint64(math.MaxInt) {
+		return 0, fmt.Errorf("encapsulated Pixel Data is too large to encode: %d bytes", total)
+	}
+	return int(total), nil
 }
 
 // encodedOffsets returns the Basic Offset Table values for the encoded Item
@@ -135,28 +153,49 @@ func encapsulatedValueLength(sequence *element.FragmentSequence, suppressBOT boo
 // copying the stored offsets would leave every later frame pointing one byte
 // early.
 func encodedOffsets(sequence *element.FragmentSequence, suppressBOT bool) ([]uint32, error) {
-	count := sequence.FragmentCount()
-	if suppressBOT || count == 0 || len(sequence.OffsetTable()) != count {
+	if suppressBOT || sequence.FragmentCount() == 0 {
 		return nil, nil
 	}
 
-	offsets := make([]uint32, 0, count)
+	// Empty fragments are not encoded, so a stored table that describes the encoded
+	// Items has one entry per non-empty fragment.
+	encodedCount := 0
+	for index := 0; index < sequence.FragmentCount(); index++ {
+		fragment, err := sequence.GetFragment(index)
+		if err != nil {
+			return nil, fmt.Errorf("fragment %d: %w", index+1, err)
+		}
+		if fragment == nil {
+			return nil, fmt.Errorf("fragment %d: element has no value buffer", index+1)
+		}
+		if fragment.Size() != 0 {
+			encodedCount++
+		}
+	}
+	if encodedCount == 0 || len(sequence.OffsetTable()) != encodedCount {
+		return nil, nil
+	}
+
+	offsets := make([]uint32, 0, encodedCount)
 	var running uint64
-	for index := 0; index < count; index++ {
+	for index := 0; index < sequence.FragmentCount(); index++ {
+		fragment, err := sequence.GetFragment(index)
+		if err != nil {
+			return nil, fmt.Errorf("fragment %d: %w", index+1, err)
+		}
+		if fragment == nil {
+			return nil, fmt.Errorf("fragment %d: element has no value buffer", index+1)
+		}
+		size := uint64(fragment.Size())
+		if size == 0 {
+			continue
+		}
 		if running > math.MaxUint32 {
 			return nil, fmt.Errorf(
 				"encapsulated Pixel Data exceeds the 4 GiB a Basic Offset Table can address " +
 					"(PS3.5 A.4); use an Extended Offset Table")
 		}
 		offsets = append(offsets, uint32(running))
-		if index == count-1 {
-			break
-		}
-		fragment, err := sequence.GetFragment(index)
-		if err != nil {
-			return nil, fmt.Errorf("fragment %d: %w", index+1, err)
-		}
-		size := uint64(fragment.Size())
 		// Each Item contributes an 8-byte header plus an even-length value.
 		running += 8 + size + size%2
 	}
@@ -190,10 +229,10 @@ func writeItem(out io.Writer, elementNumber uint16, value []byte) error {
 // (FFFE,E000), while a native value is an arbitrary octet stream.
 //
 // ponytail: a native value whose first four bytes happen to be FE FF 00 E0 is
-// misdetected. It then fails the Item-stream parse and produces an error rather
-// than silent corruption, so the failure is loud; the alternative is requiring
-// the caller to pass a transfer syntax. Add that option if such a dataset shows
-// up, since guessing is otherwise unwinnable from bytes alone.
+// misdetected. It then fails the Item-stream parse, is kept inline, and leaves
+// the dataset without a transfer syntax, so a write cannot silently flatten it.
+// Add a caller option if such a dataset shows up, since guessing is otherwise
+// unwinnable from bytes alone.
 func isEncapsulatedInlineBinary(data []byte) bool {
 	return len(data) >= 4 &&
 		binary.LittleEndian.Uint16(data[0:2]) == 0xFFFE &&
@@ -213,29 +252,31 @@ func looksLikeLegacyEncapsulatedInlineBinary(data []byte) bool {
 	if len(data) < 8 {
 		return false
 	}
-	botLength := int(binary.LittleEndian.Uint32(data))
-	if botLength%4 != 0 || botLength > len(data)-4 {
+	// Compare in uint64: on a 32-bit platform int(uint32) can be negative, which
+	// would index before the start of data below.
+	botLength := uint64(binary.LittleEndian.Uint32(data))
+	if botLength%4 != 0 || botLength > uint64(len(data)-4) {
 		return false
 	}
-	offset := 4 + botLength
+	offset := 4 + int(botLength)
 	fragments := 0
 	for offset < len(data) {
 		if len(data)-offset < 4 {
 			return false
 		}
-		length := int(binary.LittleEndian.Uint32(data[offset:]))
+		length := uint64(binary.LittleEndian.Uint32(data[offset:]))
 		offset += 4
 		// v1.1.0 padded every fragment to an even length and never wrote an empty
 		// Item; requiring both keeps zero-filled native values out.
-		if length == 0 || length%2 != 0 || length > len(data)-offset {
+		if length == 0 || length%2 != 0 || length > uint64(len(data)-offset) {
 			return false
 		}
-		offset += length
+		offset += int(length)
 		fragments++
 	}
 	// A Basic Offset Table holds one entry per frame, and every frame has at least
 	// one fragment, so more entries than fragments cannot be a real table.
-	return offset == len(data) && fragments > 0 && botLength/4 <= fragments
+	return offset == len(data) && fragments > 0 && botLength/4 <= uint64(fragments)
 }
 
 // parseEncapsulatedInlineBinary rebuilds a fragment sequence from the PS3.5 A.4
