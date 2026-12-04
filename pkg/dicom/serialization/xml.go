@@ -31,8 +31,10 @@ func ToXML(ds *dataset.Dataset, opts ...XMLOption) ([]byte, error) {
 	}
 
 	w := &xmlWriter{
-		config: cfg,
-		buf:    &bytes.Buffer{},
+		config:       cfg,
+		buf:          &bytes.Buffer{},
+		pixelDataURI: buildPixelDataURI(cfg.binaryValueMode, cfg.bulkDataBaseURL, ds),
+		root:         true,
 	}
 
 	if err := w.writeDataset(ds); err != nil {
@@ -47,6 +49,12 @@ type xmlWriter struct {
 	config xmlConfig
 	buf    *bytes.Buffer
 	indent int // current indentation level
+
+	// pixelDataURI is the BulkData reference that replaces top-level Pixel Data.
+	pixelDataURI string
+
+	// root reports whether the dataset being written is the top-level one.
+	root bool
 }
 
 // writeDataset writes a DICOM dataset as XML
@@ -64,6 +72,16 @@ func (w *xmlWriter) writeDataset(ds *dataset.Dataset) error {
 	w.indent--
 	w.writeLine(`</NativeDicomModel>`)
 	return nil
+}
+
+// writeSequenceItem writes one sequence item dataset, clearing root so a nested
+// Pixel Data element is never replaced by a reference to the instance frames.
+func (w *xmlWriter) writeSequenceItem(item *dataset.Dataset) error {
+	root := w.root
+	w.root = false
+	err := w.writeElements(item)
+	w.root = root
+	return err
 }
 
 // writeElements writes all elements in a dataset
@@ -171,6 +189,22 @@ func isBulkDataVR(code string) bool {
 // writeElementValue writes the value of an element based on its VR
 func (w *xmlWriter) writeElementValue(elem element.Element, vrValue *vr.VR) error {
 	vrCode := vrValue.Code()
+
+	// Top-level Pixel Data can be replaced by a PS3.19 A.1.5 BulkData reference,
+	// matching the JSON writer. Pixel Data nested in a sequence item is a
+	// different image, so it stays inline.
+	if w.root && w.pixelDataURI != "" && isPixelDataTag(elem.Tag()) && isBulkDataVR(vrCode) {
+		w.indent++
+		w.writeIndent()
+		w.buf.WriteString(`<BulkData`)
+		w.writeAttribute("uri", w.pixelDataURI)
+		w.buf.WriteString("/>")
+		if w.config.indent != "" {
+			w.buf.WriteString("\n")
+		}
+		w.indent--
+		return nil
+	}
 
 	// A lazy BulkDataURI reference is written as <BulkData uri="..."/>
 	// (PS3.19 A.1.5). It is valid for any VR except SQ.
@@ -408,7 +442,7 @@ func (w *xmlWriter) writeSequence(seq *dataset.Sequence) error {
 		}
 
 		w.indent++
-		if err := w.writeElements(item); err != nil {
+		if err := w.writeSequenceItem(item); err != nil {
 			return err
 		}
 		w.indent--
@@ -542,6 +576,14 @@ func (r *xmlReader) readDataset(xmlData []byte) (*dataset.Dataset, error) {
 			return nil, fmt.Errorf("set Specific Character Set: %w", err)
 		}
 	}
+
+	// Pixel Data whose InlineBinary is an encapsulated PS3.5 A.4 Value Field has
+	// to become a fragment sequence again, exactly as the JSON reader does.
+	if err := restoreEncapsulatedPixelData(ds); err != nil {
+		return nil, err
+	}
+
+	ds.SetInternalTransferSyntax(assignTransferSyntax(r.config.transferSyntax, ds))
 
 	return ds, nil
 }
@@ -847,6 +889,9 @@ func (r *xmlReader) readBinary(t *tag.Tag, vrCode *vr.VR, data string) (element.
 		return nil, fmt.Errorf("failed to decode base64: %w", err)
 	}
 
+	// Pixel Data is read as a flat value here; FromXML rebuilds an encapsulated
+	// Item stream once the transfer syntax is known (restoreEncapsulatedPixelData),
+	// because the bytes alone cannot distinguish the two forms.
 	var elem element.Element
 	switch vrCode {
 	case vr.OB:

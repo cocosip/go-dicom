@@ -130,16 +130,19 @@ func TestToJSONAndXMLSurfaceLazyNumericReadFailures(t *testing.T) {
 }
 
 // TestToJSONAndXMLSerializeFragmentSequencesAsInlineBinary verifies that
-// encapsulated Pixel Data is serialized as the PS3.5 A.4 Item stream that
+// encapsulated Pixel Data is serialized as the PS3.5 A.4 Value Field that
 // PS3.18 F.2.7 and PS3.19 A.1.5 define as InlineBinary, for every fragment
 // sequence representation and with identical bytes from both writers.
 func TestToJSONAndXMLSerializeFragmentSequencesAsInlineBinary(t *testing.T) {
-	// Basic Offset Table: 8-byte length, offsets 0 and 10.
-	// Fragment "AA": Item length 2. Fragment "BBB": Item length 4 (padded).
+	// Basic Offset Table Item (FFFE,E000) with length 8 and offsets 0, 10.
+	// Fragment "AA": Item (FFFE,E000) length 2.
+	// Fragment "BB": Item (FFFE,E000) length 4 (padded).
+	// Sequence Delimitation Item (FFFE,E0DD) length 0.
 	want := []byte{
-		0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00,
-		0x02, 0x00, 0x00, 0x00, 'A', 'A',
-		0x04, 0x00, 0x00, 0x00, 'B', 'B', 'B', 0x00,
+		0xFE, 0xFF, 0x00, 0xE0, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00,
+		0xFE, 0xFF, 0x00, 0xE0, 0x02, 0x00, 0x00, 0x00, 'A', 'A',
+		0xFE, 0xFF, 0x00, 0xE0, 0x04, 0x00, 0x00, 0x00, 'B', 'B', 'B', 0x00,
+		0xFE, 0xFF, 0xDD, 0xE0, 0x00, 0x00, 0x00, 0x00,
 	}
 
 	elements := map[string]func() (element.Element, *element.FragmentSequence){
@@ -220,8 +223,12 @@ func TestToJSONAndXMLSerializeParsedFragmentSequence(t *testing.T) {
 		t.Fatalf("ToJSON() error = %v", err)
 	}
 	jsonBinary := jsonInlineBinary(t, jsonData, tag.PixelData)
-	if len(jsonBinary) < 4 || binary.LittleEndian.Uint32(jsonBinary[:4]) != uint32(len(sequence.OffsetTable())*4) {
-		t.Fatalf("ToJSON() InlineBinary = %x, want a leading BOT length", jsonBinary)
+	// PS3.5 A.4: the Value Field begins with the Basic Offset Table Item tag.
+	if len(jsonBinary) < 8 ||
+		binary.LittleEndian.Uint16(jsonBinary[0:2]) != 0xFFFE ||
+		binary.LittleEndian.Uint16(jsonBinary[2:4]) != 0xE000 ||
+		binary.LittleEndian.Uint32(jsonBinary[4:8]) != uint32(len(sequence.OffsetTable())*4) {
+		t.Fatalf("ToJSON() InlineBinary = %x, want a leading Basic Offset Table Item", jsonBinary)
 	}
 
 	xmlData, err := ToXML(result.Dataset)

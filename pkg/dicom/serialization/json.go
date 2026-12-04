@@ -39,6 +39,7 @@ func ToJSON(ds *dataset.Dataset, opts ...JSONOption) ([]byte, error) {
 		config: cfg,
 		buf:    &bytes.Buffer{},
 	}
+	w.pixelDataURI = buildPixelDataURI(cfg.binaryValueMode, cfg.bulkDataBaseURL, ds)
 
 	if err := w.writeDataset(ds); err != nil {
 		return nil, err
@@ -60,6 +61,42 @@ func ToJSON(ds *dataset.Dataset, opts ...JSONOption) ([]byte, error) {
 type jsonWriter struct {
 	config jsonConfig
 	buf    *bytes.Buffer
+
+	// pixelDataURI is the BulkDataURI that replaces top-level Pixel Data.
+	pixelDataURI string
+}
+
+// buildPixelDataURI returns the BulkDataURI that replaces Pixel Data, or "" when
+// Pixel Data must be written inline.
+//
+// PS3.18 F.2.6 defines the frame resource as
+// "<baseURL>/studies/<Study>/series/<Series>/instances/<Instance>/frames/1".
+// A dataset without those UIDs cannot address its frames, so it falls back to
+// InlineBinary rather than emitting a reference that resolves to nothing.
+func buildPixelDataURI(mode BinaryValueMode, baseURL string, ds *dataset.Dataset) string {
+	if mode != BulkDataURIPixelData || baseURL == "" || ds == nil {
+		return ""
+	}
+	study, ok := ds.GetString(tag.StudyInstanceUID)
+	if !ok || study == "" {
+		return ""
+	}
+	series, ok := ds.GetString(tag.SeriesInstanceUID)
+	if !ok || series == "" {
+		return ""
+	}
+	instance, ok := ds.GetString(tag.SOPInstanceUID)
+	if !ok || instance == "" {
+		return ""
+	}
+	return baseURL + "/studies/" + study + "/series/" + series +
+		"/instances/" + instance + "/frames/1"
+}
+
+// isPixelDataTag reports whether t is Pixel Data, Float Pixel Data or Double
+// Float Pixel Data (PS3.3 C.7.6.3).
+func isPixelDataTag(t *tag.Tag) bool {
+	return t.Group() == 0x7FE0 && (t.Element() == 0x0010 || t.Element() == 0x0008 || t.Element() == 0x0009)
 }
 
 type stringValuesProvider interface {
@@ -97,6 +134,16 @@ func elementStringValues(elem element.Element) ([]string, bool, error) {
 
 // writeDataset writes a DICOM dataset as JSON
 func (w *jsonWriter) writeDataset(ds *dataset.Dataset) error {
+	return w.writeDatasetAt(ds, true)
+}
+
+// writeDatasetAt writes ds, substituting top Pixel Data with a BulkDataURI only
+// for the root dataset.
+//
+// The frame resource only addresses the instance's top-level Pixel Data. Pixel
+// Data inside a sequence item, such as an Icon Image Sequence, is a different
+// image, so referencing the instance frames for it would be wrong.
+func (w *jsonWriter) writeDatasetAt(ds *dataset.Dataset, root bool) error {
 	// Start object
 	w.buf.WriteString("{")
 	first := true
@@ -120,7 +167,7 @@ func (w *jsonWriter) writeDataset(ds *dataset.Dataset) error {
 		w.buf.WriteString(":")
 
 		// Write element as value
-		if err := w.writeElement(elem); err != nil {
+		if err := w.writeElementAt(elem, root); err != nil {
 			return err
 		}
 	}
@@ -154,8 +201,9 @@ func (w *jsonWriter) writeTagKey(elem element.Element) error {
 	return nil
 }
 
-// writeElement writes a DICOM element as JSON
-func (w *jsonWriter) writeElement(elem element.Element) error {
+// writeElementAt writes a DICOM element as JSON. root reports whether the
+// element belongs to the top-level dataset.
+func (w *jsonWriter) writeElementAt(elem element.Element, root bool) error {
 	w.buf.WriteString("{")
 
 	// Write VR
@@ -164,7 +212,7 @@ func (w *jsonWriter) writeElement(elem element.Element) error {
 	w.buf.WriteString(`"`)
 
 	// Write value based on VR type
-	if err := w.writeValueByVR(elem); err != nil {
+	if err := w.writeValueByVRAt(elem, root); err != nil {
 		return err
 	}
 
@@ -175,8 +223,20 @@ func (w *jsonWriter) writeElement(elem element.Element) error {
 	return nil
 }
 
-// writeValueByVR writes the element value based on its VR type
-func (w *jsonWriter) writeValueByVR(elem element.Element) error {
+// writeValueByVRAt writes the element value based on its VR type. root reports
+// whether the element belongs to the top-level dataset.
+func (w *jsonWriter) writeValueByVRAt(elem element.Element, root bool) error {
+	// Top-level Pixel Data can be replaced by a PS3.18 BulkDataURI reference
+	// before any value handling below, which is what keeps a metadata response
+	// small. Pixel Data nested in a sequence item is a different image and stays
+	// inline.
+	if root && w.pixelDataURI != "" && isPixelDataTag(elem.Tag()) {
+		if err := w.writeBulkDataURI(w.pixelDataURI); err != nil {
+			return err
+		}
+		return nil
+	}
+
 	// A lazy BulkDataURI buffer takes precedence for the VRs that PS3.18 F.2.2
 	// allows to reference bulk data, so the reference survives serialization
 	// even when the data has been loaded into memory.
@@ -188,13 +248,7 @@ func (w *jsonWriter) writeValueByVR(elem element.Element) error {
 				return fmt.Errorf("BulkDataURI is not allowed for VR %s (PS3.18 F.2.2)",
 					elem.ValueRepresentation().Code())
 			}
-			w.buf.WriteString(`,"BulkDataURI":`)
-			encoded, err := json.Marshal(bulk.BulkDataURI())
-			if err != nil {
-				return fmt.Errorf("failed to encode BulkDataURI: %w", err)
-			}
-			w.buf.Write(encoded)
-			return nil
+			return w.writeBulkDataURI(bulk.BulkDataURI())
 		}
 	}
 
@@ -693,6 +747,17 @@ func littleEndianBinary(elem element.Element, data []byte) []byte {
 	return out
 }
 
+// writeBulkDataURI writes a BulkDataURI reference.
+func (w *jsonWriter) writeBulkDataURI(uri string) error {
+	w.buf.WriteString(`,"BulkDataURI":`)
+	encoded, err := json.Marshal(uri)
+	if err != nil {
+		return fmt.Errorf("failed to encode BulkDataURI: %w", err)
+	}
+	w.buf.Write(encoded)
+	return nil
+}
+
 // writeOther writes binary data (OB, OW, etc.) as InlineBinary (Base64) or BulkDataURI
 func (w *jsonWriter) writeOther(elem element.Element) error {
 	// Encapsulated Pixel Data has no single value buffer: its Value Field is the
@@ -799,7 +864,7 @@ func (w *jsonWriter) writeSequence(elem element.Element) error {
 		if i > 0 {
 			w.buf.WriteString(",")
 		}
-		if err := w.writeDataset(item); err != nil {
+		if err := w.writeDatasetAt(item, false); err != nil {
 			return err
 		}
 	}

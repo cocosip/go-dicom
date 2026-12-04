@@ -16,6 +16,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
+	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
 )
@@ -92,7 +93,81 @@ func (r *jsonReader) readDataset(data []byte) (*dataset.Dataset, error) {
 	// dictionaries, anonymization rules and XML export keep working.
 	relinkPrivateCreators(ds)
 
+	ds.SetInternalTransferSyntax(assignTransferSyntax(r.config.transferSyntax, ds))
+
+	// Pixel Data whose InlineBinary is an encapsulated PS3.5 A.4 Value Field has
+	// to become a fragment sequence again. PS3.18 F.2.7 defines InlineBinary as
+	// the Value Field itself, so the Item tags are present and identify the
+	// encoding without consulting the transfer syntax.
+	if err := restoreEncapsulatedPixelData(ds); err != nil {
+		return nil, err
+	}
+
 	return ds, nil
+}
+
+// assignTransferSyntax returns the transfer syntax a dataset read from a document
+// should carry.
+//
+// A dataset read back without one cannot be written: InternalTransferSyntax()
+// returns nil and the writer rejects Pixel Data whose representation does not
+// match the syntax. An explicit option wins; otherwise the Transfer Syntax UID
+// the document carried is honoured; otherwise Explicit VR Little Endian is
+// assumed, which PS3.5 A.1 defines as the default.
+func assignTransferSyntax(explicit *transfer.Syntax, ds *dataset.Dataset) *transfer.Syntax {
+	if explicit != nil {
+		return explicit
+	}
+	if uidValue, ok := ds.GetString(tag.TransferSyntaxUID); ok && uidValue != "" {
+		if syntax, err := transfer.Parse(uidValue); err == nil {
+			return syntax
+		}
+	}
+	return transfer.ExplicitVRLittleEndian
+}
+
+// restoreEncapsulatedPixelData rebuilds an encapsulated Pixel Data element from
+// the flat value readInlineBinary produced.
+//
+// Only Pixel Data (7FE0,0010) for a VR of OB/OW can be encapsulated (PS3.5 A.4);
+// native values are left with their exact bytes.
+func restoreEncapsulatedPixelData(ds *dataset.Dataset) error {
+	for _, pixelTag := range []*tag.Tag{tag.PixelData, tag.FloatPixelData, tag.DoubleFloatPixelData} {
+		elem, ok := ds.Get(pixelTag)
+		if !ok {
+			continue
+		}
+		// Already a fragment sequence, so nothing to rebuild.
+		if _, isFragment := fragmentSequenceOf(elem); isFragment {
+			continue
+		}
+		var raw []byte
+		switch value := elem.(type) {
+		case *element.OtherByte:
+			raw = value.GetData()
+		case *element.OtherWord:
+			raw = value.GetData()
+		default:
+			continue
+		}
+		if !isEncapsulatedInlineBinary(raw) {
+			continue
+		}
+		// PS3.5 A.4: "If encapsulated, it has the Value Representation OB."
+		// An OW Pixel Data is therefore native, so only OB can be rebuilt.
+		if elem.ValueRepresentation().Code() != vr.CodeOB {
+			continue
+		}
+		sequence, err := parseEncapsulatedInlineBinary(pixelTag, raw)
+		if err != nil {
+			return fmt.Errorf("encapsulated Pixel Data: %w", err)
+		}
+		ds.Remove(pixelTag)
+		if err := ds.Add(sequence); err != nil {
+			return fmt.Errorf("add reconstructed encapsulated Pixel Data: %w", err)
+		}
+	}
+	return nil
 }
 
 // relinkPrivateCreators attaches the Private Creator of every block to the
@@ -670,6 +745,9 @@ func (r *jsonReader) readInlineBinary(t *tag.Tag, vrObj *vr.VR, data json.RawMes
 		return nil, fmt.Errorf("failed to decode base64: %w", err)
 	}
 
+	// Pixel Data is read as a flat value here. An encapsulated Value Field is
+	// self-describing (it starts with the Basic Offset Table Item tag), so
+	// readDataset converts it without needing the transfer syntax.
 	buf := buffer.NewMemory(decoded)
 
 	// Create element based on VR

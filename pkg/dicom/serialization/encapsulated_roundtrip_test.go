@@ -1,0 +1,281 @@
+// Copyright (c) 2026 go-dicom contributors.
+// Licensed under the MIT License.
+
+package serialization
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+
+	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
+	"github.com/cocosip/go-dicom/pkg/dicom/element"
+	"github.com/cocosip/go-dicom/pkg/dicom/encapsulated"
+	"github.com/cocosip/go-dicom/pkg/dicom/parser"
+	"github.com/cocosip/go-dicom/pkg/dicom/tag"
+	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
+	"github.com/cocosip/go-dicom/pkg/dicom/vr"
+)
+
+// testSeriesUID is the Series Instance UID shared by the BulkDataURI cases.
+const testSeriesUID = "1.2.3.4.5"
+
+// TestBulkDataURIPixelDataReplacesPixelData verifies that a metadata response can
+// reference Pixel Data instead of embedding it (PS3.18 F.2.6), so a large series
+// does not turn into hundreds of megabytes of base64.
+func TestBulkDataURIPixelDataReplacesPixelData(t *testing.T) {
+	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
+	for _, elem := range []element.Element{
+		element.NewString(tag.StudyInstanceUID, vr.UI, []string{"1.2.3"}),
+		element.NewString(tag.SeriesInstanceUID, vr.UI, []string{testSeriesUID}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{"1.2.3.4.5"}),
+		element.NewUnsignedShort(tag.Rows, []uint16{2}),
+		element.NewUnsignedShort(tag.Columns, []uint16{2}),
+		element.NewUnsignedShort(tag.BitsAllocated, []uint16{8}),
+		element.NewOtherByte(tag.PixelData, []byte{1, 2, 3, 4}),
+	} {
+		if err := ds.Add(elem); err != nil {
+			t.Fatalf("Dataset.Add(%s) error = %v", elem.Tag(), err)
+		}
+	}
+
+	encoded, err := ToJSON(ds,
+		WithBinaryValueMode(BulkDataURIPixelData),
+		WithBulkDataBaseURL("https://pacs.example/dicomweb/"),
+	)
+	if err != nil {
+		t.Fatalf("ToJSON() error = %v", err)
+	}
+
+	var document map[string]struct {
+		InlineBinary string `json:"InlineBinary"`
+		BulkDataURI  string `json:"BulkDataURI"`
+	}
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatalf("ToJSON() produced invalid JSON: %v", err)
+	}
+
+	pixel := document["7FE00010"]
+	if pixel.InlineBinary != "" {
+		t.Fatalf("Pixel Data kept an InlineBinary of %d chars, want a BulkDataURI", len(pixel.InlineBinary))
+	}
+	want := "https://pacs.example/dicomweb/studies/1.2.3/series/" + testSeriesUID + "/instances/1.2.3.4.5/frames/1"
+	if pixel.BulkDataURI != want {
+		t.Fatalf("BulkDataURI = %q, want %q", pixel.BulkDataURI, want)
+	}
+
+	// Metadata that is not Pixel Data must stay inline.
+	if document["00280010"].InlineBinary != "" || document["00280010"].BulkDataURI != "" {
+		t.Fatal("Rows was not written as a plain Value")
+	}
+
+	// The reference must survive a read, so a client can fetch the frames.
+	back, err := FromJSON(encoded, WithTransferSyntax(transfer.ExplicitVRLittleEndian))
+	if err != nil {
+		t.Fatalf("FromJSON() error = %v", err)
+	}
+	uriElement, ok := back.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("round-tripped dataset has no Pixel Data")
+	}
+	bulk, ok := uriElement.Buffer().(interface{ BulkDataURI() string })
+	if !ok {
+		t.Fatalf("round-tripped Pixel Data buffer = %T, want a BulkDataURI buffer", uriElement.Buffer())
+	}
+	if got := bulk.BulkDataURI(); got != want {
+		t.Fatalf("round-tripped BulkDataURI = %q, want %q", got, want)
+	}
+}
+
+// TestBulkDataURIPixelDataFallsBackToInlineBinary verifies that a dataset without
+// the UIDs a BulkDataURI addresses keeps its Pixel Data, rather than emitting a
+// reference that resolves to nothing.
+func TestBulkDataURIPixelDataFallsBackToInlineBinary(t *testing.T) {
+	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
+	if err := ds.Add(element.NewOtherByte(tag.PixelData, []byte{1, 2, 3, 4})); err != nil {
+		t.Fatalf("Dataset.Add(PixelData) error = %v", err)
+	}
+
+	encoded, err := ToJSON(ds,
+		WithBinaryValueMode(BulkDataURIPixelData),
+		WithBulkDataBaseURL("https://pacs.example/dicomweb"),
+	)
+	if err != nil {
+		t.Fatalf("ToJSON() error = %v", err)
+	}
+	if !bytes.Contains(encoded, []byte(`"InlineBinary"`)) {
+		t.Fatalf("ToJSON() = %s, want InlineBinary when the dataset has no UIDs", encoded)
+	}
+}
+
+// TestBulkDataURIPixelDataInXML verifies the XML writer offers the same
+// metadata-only mode as the JSON one, using the PS3.19 A.1.5 BulkData element.
+func TestBulkDataURIPixelDataInXML(t *testing.T) {
+	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
+	for _, elem := range []element.Element{
+		element.NewString(tag.StudyInstanceUID, vr.UI, []string{"1.2.3"}),
+		element.NewString(tag.SeriesInstanceUID, vr.UI, []string{testSeriesUID}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{"1.2.3.4.5"}),
+		element.NewOtherByte(tag.PixelData, []byte{1, 2, 3, 4}),
+	} {
+		if err := ds.Add(elem); err != nil {
+			t.Fatalf("Dataset.Add(%s) error = %v", elem.Tag(), err)
+		}
+	}
+
+	encoded, err := ToXML(ds,
+		WithXMLBinaryValueMode(BulkDataURIPixelData),
+		WithXMLBulkDataBaseURL("https://pacs.example/dicomweb"),
+	)
+	if err != nil {
+		t.Fatalf("ToXML() error = %v", err)
+	}
+
+	want := "https://pacs.example/dicomweb/studies/1.2.3/series/" + testSeriesUID + "/instances/1.2.3.4.5/frames/1"
+	if !bytes.Contains(encoded, []byte(`<BulkData uri="`+want+`"/>`)) {
+		t.Fatalf("ToXML() = %s, want a BulkData reference to %q", encoded, want)
+	}
+	if bytes.Contains(encoded, []byte(`<InlineBinary>`)) {
+		t.Fatal("ToXML() kept Pixel Data inline, want the BulkData reference only")
+	}
+}
+
+// TestFromJSONAndFromXMLAssignDefaultTransferSyntax verifies that a document
+// without File Meta still yields a dataset that can be written back, because
+// InternalTransferSyntax() would otherwise return nil.
+func TestFromJSONAndFromXMLAssignDefaultTransferSyntax(t *testing.T) {
+	const document = `{"00280010":{"vr":"US","Value":[2]}}`
+	fromJSON, err := FromJSON([]byte(document))
+	if err != nil {
+		t.Fatalf("FromJSON() error = %v", err)
+	}
+	if got := fromJSON.InternalTransferSyntax(); got == nil {
+		t.Fatal("FromJSON() left the transfer syntax nil")
+	} else if got.UID().UID() != transfer.ExplicitVRLittleEndian.UID().UID() {
+		t.Fatalf("FromJSON() transfer syntax = %s, want Explicit VR Little Endian", got.UID().UID())
+	}
+
+	const xmlDocument = `<?xml version="1.0" encoding="utf-8"?><NativeDicomModel xmlns="http://dicom.nema.org/PS3.19/models/NativeDicomModel"><DicomAttribute tag="00280010" vr="US" keyword="Rows"><Value number="1">2</Value></DicomAttribute></NativeDicomModel>`
+	fromXML, err := FromXML([]byte(xmlDocument))
+	if err != nil {
+		t.Fatalf("FromXML() error = %v", err)
+	}
+	if got := fromXML.InternalTransferSyntax(); got == nil {
+		t.Fatal("FromXML() left the transfer syntax nil")
+	} else if got.UID().UID() != transfer.ExplicitVRLittleEndian.UID().UID() {
+		t.Fatalf("FromXML() transfer syntax = %s, want Explicit VR Little Endian", got.UID().UID())
+	}
+}
+
+// TestEncapsulatedPixelDataSurvivesJSONAndXMLRoundTrip verifies that an
+// encapsulated Value Field keeps its frame boundaries through both encodings.
+//
+// PS3.18 F.2.7 defines InlineBinary as the attribute's Value Field, and PS3.5 A.4
+// makes that field a Sequence of Items. Reading it back as a flat value would
+// lose the fragmentation, so this locks the reconstruction.
+func TestEncapsulatedPixelDataSurvivesJSONAndXMLRoundTrip(t *testing.T) {
+	result, err := parser.ParseFile(filepath.Join("..", "..", "..", "test-data", "HasFragmentSequence.dcm"))
+	if err != nil {
+		t.Fatalf("ParseFile() error = %v", err)
+	}
+	source := result.Dataset
+	sourceFrames, err := encapsulated.OpenDataset(source)
+	if err != nil {
+		t.Fatalf("OpenDataset(source) error = %v", err)
+	}
+	frameCount := sourceFrames.FragmentSequence().FragmentCount()
+
+	cases := map[string]struct {
+		encode func(*testing.T, *dataset.Dataset) []byte
+		decode func(*testing.T, []byte) *dataset.Dataset
+	}{
+		"JSON": {
+			encode: func(t *testing.T, ds *dataset.Dataset) []byte {
+				t.Helper()
+				data, err := ToJSON(ds)
+				if err != nil {
+					t.Fatalf("ToJSON() error = %v", err)
+				}
+				return data
+			},
+			decode: func(t *testing.T, data []byte) *dataset.Dataset {
+				t.Helper()
+				ds, err := FromJSON(data, WithTransferSyntax(transfer.JPEGBaseline8Bit))
+				if err != nil {
+					t.Fatalf("FromJSON() error = %v", err)
+				}
+				return ds
+			},
+		},
+		"XML": {
+			encode: func(t *testing.T, ds *dataset.Dataset) []byte {
+				t.Helper()
+				data, err := ToXML(ds)
+				if err != nil {
+					t.Fatalf("ToXML() error = %v", err)
+				}
+				return data
+			},
+			decode: func(t *testing.T, data []byte) *dataset.Dataset {
+				t.Helper()
+				ds, err := FromXML(data)
+				if err != nil {
+					t.Fatalf("FromXML() error = %v", err)
+				}
+				return ds
+			},
+		},
+	}
+
+	for name, codec := range cases {
+		t.Run(name, func(t *testing.T) {
+			back := codec.decode(t, codec.encode(t, source))
+
+			if _, isFragment := fragmentSequenceOf(mustGet(t, back, tag.PixelData)); !isFragment {
+				t.Fatalf("round-tripped Pixel Data = %T, want a fragment sequence",
+					mustGet(t, back, tag.PixelData))
+			}
+
+			roundTripped, err := encapsulated.OpenDataset(back)
+			if err != nil {
+				t.Fatalf("OpenDataset(round trip) error = %v", err)
+			}
+			wantOffsets := sourceFrames.FragmentSequence().OffsetTable()
+			gotOffsets := roundTripped.FragmentSequence().OffsetTable()
+			if len(gotOffsets) != len(wantOffsets) {
+				t.Fatalf("offset table has %d entries, want %d", len(gotOffsets), len(wantOffsets))
+			}
+			for i := range wantOffsets {
+				if gotOffsets[i] != wantOffsets[i] {
+					t.Fatalf("offset table[%d] = %d, want %d", i, gotOffsets[i], wantOffsets[i])
+				}
+			}
+
+			// Every frame must decode to the same bytes as the source.
+			for index := 0; index < frameCount; index++ {
+				wantFrame, err := sourceFrames.Frame(frameCount, index)
+				if err != nil {
+					t.Fatalf("source frame %d: %v", index, err)
+				}
+				gotFrame, err := roundTripped.Frame(frameCount, index)
+				if err != nil {
+					t.Fatalf("round-trip frame %d: %v", index, err)
+				}
+				if !bytes.Equal(wantFrame, gotFrame) {
+					t.Fatalf("frame %d differs after round trip (%d vs %d bytes)",
+						index, len(wantFrame), len(gotFrame))
+				}
+			}
+		})
+	}
+}
+
+func mustGet(t *testing.T, ds *dataset.Dataset, target *tag.Tag) element.Element {
+	t.Helper()
+	elem, ok := ds.Get(target)
+	if !ok {
+		t.Fatalf("dataset has no %s", target)
+	}
+	return elem
+}

@@ -219,7 +219,7 @@ func TestToXML_NestedSequence(t *testing.T) {
 	// Create inner sequence
 	innerSeq := dataset.NewSequence(tag.ReferencedSeriesSequence)
 	innerItem := dataset.New()
-	_ = innerItem.Add(element.NewString(tag.SeriesInstanceUID, vr.UI, []string{"1.2.3.4.5"}))
+	_ = innerItem.Add(element.NewString(tag.SeriesInstanceUID, vr.UI, []string{testSeriesUID}))
 	innerSeq.AddItem(innerItem)
 
 	_ = outerItem.Add(innerSeq)
@@ -467,7 +467,7 @@ func TestToXML_ComplexDataset(t *testing.T) {
 	// String elements
 	_ = ds.Add(element.NewString(tag.PatientName, vr.PN, []string{"Test^Patient"}))
 	_ = ds.Add(element.NewString(tag.PatientID, vr.LO, []string{"TEST001"}))
-	_ = ds.Add(element.NewString(tag.StudyInstanceUID, vr.UI, []string{"1.2.3.4.5"}))
+	_ = ds.Add(element.NewString(tag.StudyInstanceUID, vr.UI, []string{testSeriesUID}))
 
 	// Numeric elements
 	_ = ds.Add(element.NewUnsignedShort(tag.Rows, []uint16{256}))

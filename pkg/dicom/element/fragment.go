@@ -5,6 +5,7 @@ package element
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
@@ -58,13 +59,22 @@ func (f *FragmentSequence) Buffer() buffer.ByteBuffer {
 	return nil
 }
 
-// Length returns the total length of all fragments.
+// Length returns the encoded length of all fragments, including the padding byte
+// that PS3.5 A.4 requires for every odd-length Item, saturated at MaxUint32.
+//
+// The padding is part of the Value Field, so omitting it understates the length
+// this element contributes to a data set. Saturation keeps an aggregate above
+// 4 GiB from wrapping to a small, misleading number.
 func (f *FragmentSequence) Length() uint32 {
-	var total uint32
+	var total uint64
 	for _, frag := range f.fragments {
-		total += frag.Size()
+		size := uint64(frag.Size())
+		total += size + size%2
 	}
-	return total
+	if total > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(total)
 }
 
 // Validate checks if the fragment sequence is valid.
