@@ -5,8 +5,10 @@ package serialization
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
@@ -20,8 +22,12 @@ import (
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
 )
 
-// testSeriesUID is the Series Instance UID shared by the BulkDataURI cases.
-const testSeriesUID = "1.2.3.4.5"
+// The BulkDataURI cases share these instance identifiers.
+const (
+	testStudyUID    = "1.2.3"
+	testSeriesUID   = "1.2.3.4.5"
+	testInstanceUID = "1.2.3.4.5.6"
+)
 
 // formatJSON and formatXML name the two round-trip formats under test.
 const (
@@ -35,9 +41,9 @@ const (
 func TestBulkDataURIPixelDataReplacesPixelData(t *testing.T) {
 	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
 	for _, elem := range []element.Element{
-		element.NewString(tag.StudyInstanceUID, vr.UI, []string{"1.2.3"}),
+		element.NewString(tag.StudyInstanceUID, vr.UI, []string{testStudyUID}),
 		element.NewString(tag.SeriesInstanceUID, vr.UI, []string{testSeriesUID}),
-		element.NewString(tag.SOPInstanceUID, vr.UI, []string{"1.2.3.4.5"}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{testInstanceUID}),
 		element.NewUnsignedShort(tag.Rows, []uint16{2}),
 		element.NewUnsignedShort(tag.Columns, []uint16{2}),
 		element.NewUnsignedShort(tag.BitsAllocated, []uint16{8}),
@@ -68,7 +74,8 @@ func TestBulkDataURIPixelDataReplacesPixelData(t *testing.T) {
 	if pixel.InlineBinary != "" {
 		t.Fatalf("Pixel Data kept an InlineBinary of %d chars, want a BulkDataURI", len(pixel.InlineBinary))
 	}
-	want := "https://pacs.example/dicomweb/studies/1.2.3/series/" + testSeriesUID + "/instances/1.2.3.4.5/frames/1"
+	want := "https://pacs.example/dicomweb/studies/" + testStudyUID + "/series/" + testSeriesUID +
+		"/instances/" + testInstanceUID + "/frames/1"
 	if pixel.BulkDataURI != want {
 		t.Fatalf("BulkDataURI = %q, want %q", pixel.BulkDataURI, want)
 	}
@@ -122,9 +129,9 @@ func TestBulkDataURIPixelDataFallsBackToInlineBinary(t *testing.T) {
 func TestBulkDataURIPixelDataInXML(t *testing.T) {
 	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
 	for _, elem := range []element.Element{
-		element.NewString(tag.StudyInstanceUID, vr.UI, []string{"1.2.3"}),
+		element.NewString(tag.StudyInstanceUID, vr.UI, []string{testStudyUID}),
 		element.NewString(tag.SeriesInstanceUID, vr.UI, []string{testSeriesUID}),
-		element.NewString(tag.SOPInstanceUID, vr.UI, []string{"1.2.3.4.5"}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{testInstanceUID}),
 		element.NewOtherByte(tag.PixelData, []byte{1, 2, 3, 4}),
 	} {
 		if err := ds.Add(elem); err != nil {
@@ -140,7 +147,8 @@ func TestBulkDataURIPixelDataInXML(t *testing.T) {
 		t.Fatalf("ToXML() error = %v", err)
 	}
 
-	want := "https://pacs.example/dicomweb/studies/1.2.3/series/" + testSeriesUID + "/instances/1.2.3.4.5/frames/1"
+	want := "https://pacs.example/dicomweb/studies/" + testStudyUID + "/series/" + testSeriesUID +
+		"/instances/" + testInstanceUID + "/frames/1"
 	if !bytes.Contains(encoded, []byte(`<BulkData uri="`+want+`"/>`)) {
 		t.Fatalf("ToXML() = %s, want a BulkData reference to %q", encoded, want)
 	}
@@ -227,7 +235,7 @@ func TestEncapsulatedPixelDataSurvivesJSONAndXMLRoundTrip(t *testing.T) {
 			},
 			decode: func(t *testing.T, data []byte) *dataset.Dataset {
 				t.Helper()
-				ds, err := FromXML(data)
+				ds, err := FromXML(data, WithXMLTransferSyntax(transfer.JPEGBaseline8Bit))
 				if err != nil {
 					t.Fatalf("FromXML() error = %v", err)
 				}
@@ -336,51 +344,102 @@ func TestEncapsulatedFragmentSequenceIsWrittenAsOB(t *testing.T) {
 	}
 }
 
-// TestEncapsulatedPixelDataIsWritableWithoutExplicitTransferSyntax verifies that a
-// document carrying encapsulated Pixel Data but no File Meta still yields a
-// dataset the writer accepts.
+// TestEncapsulatedPixelDataRequiresExplicitTransferSyntax verifies that a document
+// carrying encapsulated Pixel Data but no File Meta does not get a guessed
+// compression.
 //
-// PS3.5 A.4 forbids a fragment sequence under a native transfer syntax, so
-// defaulting to Explicit VR Little Endian for such a document left the value
-// unwritable. The reader now picks an encapsulated syntax when it restored
-// fragments.
-func TestEncapsulatedPixelDataIsWritableWithoutExplicitTransferSyntax(t *testing.T) {
+// The document does not identify the codestream, and writing a TransferSyntaxUID
+// that does not describe the bytes violates PS3.10 Table 7.1-1, so the reader
+// leaves the syntax unset and the writer asks for it.
+func TestEncapsulatedPixelDataRequiresExplicitTransferSyntax(t *testing.T) {
 	source, err := parser.ParseFile(filepath.Join("..", "..", "..", "test-data", "HasFragmentSequence.dcm"))
 	if err != nil {
 		t.Fatalf("ParseFile() error = %v", err)
 	}
 
-	for name, roundTrip := range map[string]func() (*dataset.Dataset, error){
-		formatJSON: func() (*dataset.Dataset, error) {
-			encoded, err := ToJSON(source.Dataset)
-			if err != nil {
-				return nil, err
-			}
-			return FromJSON(encoded)
+	for name, codec := range map[string]struct {
+		encode   func(*testing.T) []byte
+		decode   func(*testing.T, []byte) *dataset.Dataset
+		explicit func(*testing.T, []byte) *dataset.Dataset
+	}{
+		formatJSON: {
+			encode: func(t *testing.T) []byte {
+				t.Helper()
+				encoded, err := ToJSON(source.Dataset)
+				if err != nil {
+					t.Fatalf("ToJSON() error = %v", err)
+				}
+				return encoded
+			},
+			decode: func(t *testing.T, encoded []byte) *dataset.Dataset {
+				t.Helper()
+				back, err := FromJSON(encoded)
+				if err != nil {
+					t.Fatalf("FromJSON() error = %v", err)
+				}
+				return back
+			},
+			explicit: func(t *testing.T, encoded []byte) *dataset.Dataset {
+				t.Helper()
+				back, err := FromJSON(encoded, WithTransferSyntax(transfer.JPEGBaseline8Bit))
+				if err != nil {
+					t.Fatalf("FromJSON(WithTransferSyntax) error = %v", err)
+				}
+				return back
+			},
 		},
-		formatXML: func() (*dataset.Dataset, error) {
-			encoded, err := ToXML(source.Dataset)
-			if err != nil {
-				return nil, err
-			}
-			return FromXML(encoded)
+		formatXML: {
+			encode: func(t *testing.T) []byte {
+				t.Helper()
+				encoded, err := ToXML(source.Dataset)
+				if err != nil {
+					t.Fatalf("ToXML() error = %v", err)
+				}
+				return encoded
+			},
+			decode: func(t *testing.T, encoded []byte) *dataset.Dataset {
+				t.Helper()
+				back, err := FromXML(encoded)
+				if err != nil {
+					t.Fatalf("FromXML() error = %v", err)
+				}
+				return back
+			},
+			explicit: func(t *testing.T, encoded []byte) *dataset.Dataset {
+				t.Helper()
+				back, err := FromXML(encoded, WithXMLTransferSyntax(transfer.JPEGBaseline8Bit))
+				if err != nil {
+					t.Fatalf("FromXML(WithXMLTransferSyntax) error = %v", err)
+				}
+				return back
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			back, err := roundTrip()
-			if err != nil {
-				t.Fatalf("round trip error = %v", err)
+			encoded := codec.encode(t)
+			back := codec.decode(t, encoded)
+			if syntax := back.InternalTransferSyntax(); syntax != nil {
+				t.Fatalf("transfer syntax = %s, want nil instead of a guessed compression", syntax.UID().UID())
 			}
-			syntax := back.InternalTransferSyntax()
-			if syntax == nil {
-				t.Fatal("round-tripped dataset has no transfer syntax")
-			}
-			if !syntax.IsEncapsulated() {
-				t.Fatalf("transfer syntax = %s, want an encapsulated one", syntax.UID().UID())
-			}
+
 			var out bytes.Buffer
-			if err := writer.Write(&out, back); err != nil {
-				t.Fatalf("writer.Write() error = %v", err)
+			err := writer.Write(&out, back)
+			if err == nil {
+				t.Fatal("writer.Write() accepted encapsulated Pixel Data without a transfer syntax")
+			}
+			if !strings.Contains(err.Error(), "encapsulated transfer syntax") {
+				t.Fatalf("writer.Write() error = %v, want it to ask for an encapsulated transfer syntax", err)
+			}
+
+			// Supplying the encoding makes the same document writable.
+			explicit := codec.explicit(t, encoded)
+			syntax := explicit.InternalTransferSyntax()
+			if syntax == nil || !syntax.IsEncapsulated() {
+				t.Fatalf("explicit transfer syntax = %v, want an encapsulated one", syntax)
+			}
+			out.Reset()
+			if err := writer.Write(&out, explicit); err != nil {
+				t.Fatalf("writer.Write() with an explicit transfer syntax error = %v", err)
 			}
 			if out.Len() == 0 {
 				t.Fatal("writer.Write() produced no bytes")
@@ -403,18 +462,12 @@ func TestBasicOffsetTableIsEmptyWhenExtendedOffsetTableIsPresent(t *testing.T) {
 	// one has the length 0.
 	emptyTable := []byte{0xFE, 0xFF, 0x00, 0xE0, 0x00, 0x00, 0x00, 0x00}
 
-	withTable, err := encapsulatedInlineBinary(fragmentSequence.FragmentSequence, false)
-	if err != nil {
-		t.Fatalf("encapsulatedInlineBinary(suppressBOT=false) error = %v", err)
-	}
+	withTable := encodeInlineBinaryValue(t, fragmentSequence.FragmentSequence, false)
 	if bytes.HasPrefix(withTable, emptyTable) {
 		t.Fatal("Basic Offset Table is empty although no Extended Offset Table is present")
 	}
 
-	suppressed, err := encapsulatedInlineBinary(fragmentSequence.FragmentSequence, true)
-	if err != nil {
-		t.Fatalf("encapsulatedInlineBinary(suppressBOT=true) error = %v", err)
-	}
+	suppressed := encodeInlineBinaryValue(t, fragmentSequence.FragmentSequence, true)
 	if !bytes.HasPrefix(suppressed, emptyTable) {
 		t.Fatalf("Basic Offset Table is not empty: % x", suppressed[:min(16, len(suppressed))])
 	}
@@ -442,6 +495,134 @@ func mustGet(t *testing.T, ds *dataset.Dataset, target *tag.Tag) element.Element
 		t.Fatalf("dataset has no %s", target)
 	}
 	return elem
+}
+
+// encodeInlineBinaryValue returns the PS3.5 A.4 Value Field that a document
+// carries, using the same streaming writer as the JSON and XML encoders.
+func encodeInlineBinaryValue(t *testing.T, sequence *element.FragmentSequence, suppressBOT bool) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	if err := writeEncapsulatedInlineBinary(&out, sequence, suppressBOT); err != nil {
+		t.Fatalf("writeEncapsulatedInlineBinary(suppressBOT=%v) error = %v", suppressBOT, err)
+	}
+	return out.Bytes()
+}
+
+// TestBulkDataURIPixelDataUsesFrameListForMultiFrame verifies that a multi-frame
+// instance references every frame. PS3.18 F.2.6 addresses frames through the
+// WADO-RS frame list, so "/frames/1" would silently drop all but the first one.
+func TestBulkDataURIPixelDataUsesFrameListForMultiFrame(t *testing.T) {
+	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
+	for _, elem := range []element.Element{
+		element.NewString(tag.StudyInstanceUID, vr.UI, []string{testStudyUID}),
+		element.NewString(tag.SeriesInstanceUID, vr.UI, []string{testSeriesUID}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{testInstanceUID}),
+		element.NewIntegerStringFromInt(tag.NumberOfFrames, []int{7}),
+		element.NewOtherByte(tag.PixelData, []byte{1, 2, 3, 4}),
+	} {
+		if err := ds.Add(elem); err != nil {
+			t.Fatalf("Dataset.Add(%s) error = %v", elem.Tag(), err)
+		}
+	}
+
+	encoded, err := ToJSON(ds,
+		WithBinaryValueMode(BulkDataURIPixelData),
+		WithBulkDataBaseURL("https://pacs.example/dicomweb"),
+	)
+	if err != nil {
+		t.Fatalf("ToJSON() error = %v", err)
+	}
+	var document map[string]struct {
+		BulkDataURI string `json:"BulkDataURI"`
+	}
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatalf("ToJSON() produced invalid JSON: %v", err)
+	}
+	want := "https://pacs.example/dicomweb/studies/" + testStudyUID + "/series/" + testSeriesUID +
+		"/instances/" + testInstanceUID + "/frames/1-7"
+	if got := document["7FE00010"].BulkDataURI; got != want {
+		t.Fatalf("BulkDataURI = %q, want %q", got, want)
+	}
+}
+
+// TestBulkDataURIPixelDataLeavesFloatPixelDataInline verifies that the mode only
+// replaces Pixel Data (7FE0,0010). WADO-RS defines no frame resource for Float
+// Pixel Data or Double Float Pixel Data, so a reference to one would not resolve.
+func TestBulkDataURIPixelDataLeavesFloatPixelDataInline(t *testing.T) {
+	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
+	for _, elem := range []element.Element{
+		element.NewString(tag.StudyInstanceUID, vr.UI, []string{testStudyUID}),
+		element.NewString(tag.SeriesInstanceUID, vr.UI, []string{testSeriesUID}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{testInstanceUID}),
+		element.NewOtherFloat(tag.FloatPixelData, []byte{0, 0, 0x80, 0x3F, 0, 0, 0, 0x40}),
+	} {
+		if err := ds.Add(elem); err != nil {
+			t.Fatalf("Dataset.Add(%s) error = %v", elem.Tag(), err)
+		}
+	}
+
+	encoded, err := ToJSON(ds,
+		WithBinaryValueMode(BulkDataURIPixelData),
+		WithBulkDataBaseURL("https://pacs.example/dicomweb"),
+	)
+	if err != nil {
+		t.Fatalf("ToJSON() error = %v", err)
+	}
+	var document map[string]struct {
+		InlineBinary string `json:"InlineBinary"`
+		BulkDataURI  string `json:"BulkDataURI"`
+	}
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatalf("ToJSON() produced invalid JSON: %v", err)
+	}
+	floatPixelData := document["7FE00008"]
+	if floatPixelData.BulkDataURI != "" {
+		t.Fatalf("Float Pixel Data BulkDataURI = %q, want it left inline", floatPixelData.BulkDataURI)
+	}
+	if floatPixelData.InlineBinary == "" {
+		t.Fatal("Float Pixel Data was dropped instead of written inline")
+	}
+}
+
+// TestNativePixelDataStartingWithItemTagIsPreserved verifies that a native value
+// whose first bytes happen to be the Basic Offset Table Item tag is not turned
+// into a fragment sequence or rejected.
+//
+// The bytes are kept, and because nothing proves they are native the dataset is
+// left without a transfer syntax unless the document or the caller provides one;
+// a write can therefore never flatten a corrupt Item stream silently.
+func TestNativePixelDataStartingWithItemTagIsPreserved(t *testing.T) {
+	pixels := []byte{0xFE, 0xFF, 0x00, 0xE0, 0x01, 0x02}
+	document := `{"7FE00010":{"vr":"OB","InlineBinary":"` +
+		base64.StdEncoding.EncodeToString(pixels) + `"}}`
+
+	ds, err := FromJSON([]byte(document))
+	if err != nil {
+		t.Fatalf("FromJSON() error = %v", err)
+	}
+	elem, ok := ds.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("round-tripped dataset has no Pixel Data")
+	}
+	if _, isFragment := fragmentSequenceOf(elem); isFragment {
+		t.Fatal("native Pixel Data was turned into a fragment sequence")
+	}
+	if got := elem.Buffer().Data(); !bytes.Equal(got, pixels) {
+		t.Fatalf("Pixel Data = %x, want %x", got, pixels)
+	}
+	if syntax := ds.InternalTransferSyntax(); syntax != nil {
+		t.Fatalf("transfer syntax = %s, want nil for a value with an ambiguous prefix", syntax.UID().UID())
+	}
+
+	// The caller can assert the encoding and get the default back.
+	native, err := FromJSON([]byte(document), WithTransferSyntax(transfer.ExplicitVRLittleEndian))
+	if err != nil {
+		t.Fatalf("FromJSON(WithTransferSyntax) error = %v", err)
+	}
+	syntax := native.InternalTransferSyntax()
+	if syntax == nil || syntax.UID().UID() != transfer.ExplicitVRLittleEndian.UID().UID() {
+		t.Fatalf("explicit transfer syntax = %v, want Explicit VR Little Endian", syntax)
+	}
 }
 
 // TestEncapsulatedInlineBinaryRecomputesOffsetTable verifies that the offset

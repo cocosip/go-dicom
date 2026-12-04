@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -216,4 +217,37 @@ func (w *errorAfterWriter) Write(p []byte) (int, error) {
 	}
 	w.remaining -= len(p)
 	return len(p), nil
+}
+
+// TestSaveDICOMDIRMode verifies that the DICOMDIR is private by default and that
+// a wider mode is an explicit choice. chmod does not apply the process umask, and
+// the file carries Patient Name, ID, birth date and sex.
+func TestSaveDICOMDIRMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not expose POSIX permission bits")
+	}
+	dir, _ := roundTripDirectory(t)
+	path := filepath.Join(t.TempDir(), "DICOMDIR")
+
+	if err := dir.Save(path); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat() error = %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("default DICOMDIR mode = %04o, want 0600", got)
+	}
+
+	if err := dir.Save(path, WithDICOMDIRMode(0o640)); err != nil {
+		t.Fatalf("Save(WithDICOMDIRMode) error = %v", err)
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat() error = %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Fatalf("DICOMDIR mode = %04o, want 0640", got)
+	}
 }

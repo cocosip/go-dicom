@@ -20,6 +20,7 @@ import (
 
 type writeConfig struct {
 	verifyPositions bool
+	dicomDirMode    os.FileMode
 }
 
 // WriteOption configures DICOMDIR writing.
@@ -29,6 +30,18 @@ type WriteOption func(*writeConfig)
 func WithWriteVerification(enabled bool) WriteOption {
 	return func(config *writeConfig) {
 		config.verifyPositions = enabled
+	}
+}
+
+// WithDICOMDIRMode sets the file mode Save gives the DICOMDIR.
+//
+// The default is 0o600: a DICOMDIR carries Patient Name, ID, birth date and sex,
+// and os.Chmod does not apply the process umask, so a wider mode is a deliberate
+// choice rather than a side effect of the caller's umask. Widen it (for example
+// 0o640) when the File-set must be readable by a group.
+func WithDICOMDIRMode(mode os.FileMode) WriteOption {
+	return func(config *writeConfig) {
+		config.dicomDirMode = mode
 	}
 }
 
@@ -108,6 +121,12 @@ func (d *Directory) Write(output io.Writer, options ...WriteOption) error {
 // validation or write failure leaves an existing DICOMDIR intact.
 func (d *Directory) Save(path string, options ...WriteOption) error {
 	cleanPath := filepath.Clean(path)
+	config := writeConfig{verifyPositions: true, dicomDirMode: 0o600}
+	for _, option := range options {
+		if option != nil {
+			option(&config)
+		}
+	}
 	file, err := os.CreateTemp(filepath.Dir(cleanPath), filepath.Base(cleanPath)+".tmp*")
 	if err != nil {
 		return fmt.Errorf("create DICOMDIR %s: %w", cleanPath, err)
@@ -136,10 +155,9 @@ func (d *Directory) Save(path string, options ...WriteOption) error {
 		return fmt.Errorf("close DICOMDIR %s: %w", cleanPath, closeErr)
 	}
 	// CreateTemp creates the file 0600, and chmod ignores the umask, so this is
-	// the final mode. 0o644 keeps the read access a DICOMDIR had through
-	// os.Create while never granting write access to group or others; the file
-	// carries Patient Name, ID, birth date and sex.
-	if err := os.Chmod(tempPath, 0o644); err != nil {
+	// the final mode. The default keeps a PHI-bearing DICOMDIR private; a wider
+	// mode is opt-in through WithDICOMDIRMode.
+	if err := os.Chmod(tempPath, config.dicomDirMode); err != nil {
 		removeTemp()
 		return fmt.Errorf("set DICOMDIR permissions %s: %w", cleanPath, err)
 	}

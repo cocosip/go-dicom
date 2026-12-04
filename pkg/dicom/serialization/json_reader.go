@@ -96,12 +96,14 @@ func (r *jsonReader) readDataset(data []byte) (*dataset.Dataset, error) {
 	// Pixel Data whose InlineBinary is an encapsulated PS3.5 A.4 Value Field has
 	// to become a fragment sequence again. PS3.18 F.2.7 defines InlineBinary as
 	// the Value Field itself, so the Item tags are present and identify the
-	// encoding without consulting the transfer syntax.
-	if err := restoreEncapsulatedPixelData(ds); err != nil {
+	// encoding without consulting the transfer syntax. A native value that only
+	// starts with the same bytes stays flat and is reported as left inline.
+	valueLeftInline, err := restoreEncapsulatedPixelData(ds)
+	if err != nil {
 		return nil, err
 	}
 
-	ds.SetInternalTransferSyntax(assignTransferSyntax(r.config.transferSyntax, ds))
+	ds.SetInternalTransferSyntax(assignTransferSyntax(r.config.transferSyntax, ds, valueLeftInline))
 
 	return ds, nil
 }
@@ -109,17 +111,24 @@ func (r *jsonReader) readDataset(data []byte) (*dataset.Dataset, error) {
 // assignTransferSyntax returns the transfer syntax a dataset read from a document
 // should carry.
 //
-// A dataset read back without one cannot be written: InternalTransferSyntax()
-// returns nil and the writer rejects Pixel Data whose representation does not
-// match the syntax. An explicit option wins; otherwise the Transfer Syntax UID
-// the document carried is honoured; otherwise a dataset that holds an
-// encapsulated fragment sequence gets JPEG Baseline, because PS3.5 A.4 forbids a
-// fragment sequence under any native syntax and the writer would reject the
-// value; otherwise Explicit VR Little Endian, the default of PS3.5 A.1.
+// An explicit option wins; otherwise the Transfer Syntax UID the document
+// carried is honoured; otherwise a dataset without fragments gets Explicit VR
+// Little Endian, the default of PS3.5 A.1, so it can be written back.
+//
+// A dataset that holds encapsulated fragments is left without a transfer syntax:
+// no attribute in the document identifies the compression, and guessing one
+// would write a TransferSyntaxUID into File Meta (PS3.10 Table 7.1-1) that does
+// not describe the codestream. The caller passes WithTransferSyntax (or
+// WithXMLTransferSyntax) once it knows the encoding, and the writer reports the
+// missing syntax otherwise.
+//
+// valueLeftInline reports a Pixel Data value that starts with the Item tag but is
+// not an Item stream. Its bytes were preserved, so nothing proves they are native
+// and the same rule applies: the caller supplies the encoding.
 //
 // It must run after restoreEncapsulatedPixelData so the fragments are already
 // visible.
-func assignTransferSyntax(explicit *transfer.Syntax, ds *dataset.Dataset) *transfer.Syntax {
+func assignTransferSyntax(explicit *transfer.Syntax, ds *dataset.Dataset, valueLeftInline bool) *transfer.Syntax {
 	if explicit != nil {
 		return explicit
 	}
@@ -128,8 +137,8 @@ func assignTransferSyntax(explicit *transfer.Syntax, ds *dataset.Dataset) *trans
 			return syntax
 		}
 	}
-	if holdsEncapsulatedPixelData(ds) {
-		return transfer.JPEGBaseline8Bit
+	if valueLeftInline || holdsEncapsulatedPixelData(ds) {
+		return nil
 	}
 	return transfer.ExplicitVRLittleEndian
 }
@@ -150,8 +159,11 @@ func holdsEncapsulatedPixelData(ds *dataset.Dataset) bool {
 // the flat value readInlineBinary produced.
 //
 // Only Pixel Data (7FE0,0010) for a VR of OB/OW can be encapsulated (PS3.5 A.4);
-// native values are left with their exact bytes.
-func restoreEncapsulatedPixelData(ds *dataset.Dataset) error {
+// native values are left with their exact bytes. leftInline reports a value that
+// starts with the Basic Offset Table Item tag but does not parse as an Item
+// stream: a native value can begin with those bytes by coincidence, so the bytes
+// are kept and the caller must not assume an encoding for them.
+func restoreEncapsulatedPixelData(ds *dataset.Dataset) (leftInline bool, err error) {
 	for _, pixelTag := range []*tag.Tag{tag.PixelData, tag.FloatPixelData, tag.DoubleFloatPixelData} {
 		elem, ok := ds.Get(pixelTag)
 		if !ok {
@@ -179,19 +191,17 @@ func restoreEncapsulatedPixelData(ds *dataset.Dataset) error {
 		// parseEncapsulatedInlineBinary instead of being silently flattened.
 		sequence, err := parseEncapsulatedInlineBinary(pixelTag, raw)
 		if err != nil {
-			// A native value can begin with the (FFFE,E000) bytes by coincidence,
-			// in which case it is not an Item stream at all. Say so instead of
-			// reporting a malformed Item, so the caller knows the bytes were
-			// preserved and only the shape was unexpected.
-			return fmt.Errorf("pixel data starts with the Basic Offset Table Item tag but is not a "+
-				"PS3.5 A.4 Item stream (a native value may begin with these bytes): %w", err)
+			// Bytes win over shape: keep the value exactly as it arrived instead
+			// of failing the document, and remember that its encoding is unknown.
+			leftInline = true
+			continue
 		}
 		ds.Remove(pixelTag)
 		if err := ds.Add(sequence); err != nil {
-			return fmt.Errorf("add reconstructed encapsulated Pixel Data: %w", err)
+			return leftInline, fmt.Errorf("add reconstructed encapsulated Pixel Data: %w", err)
 		}
 	}
-	return nil
+	return leftInline, nil
 }
 
 // relinkPrivateCreators attaches the Private Creator of every block to the

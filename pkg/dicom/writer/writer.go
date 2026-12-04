@@ -607,7 +607,12 @@ func validatePixelDataTransferSyntax(ds *dataset.Dataset, ts *transfer.Syntax) e
 			encapsulated = true
 		}
 		if encapsulated != ts.IsEncapsulated() {
-			return fmt.Errorf("pixel data representation for tag %s is incompatible with transfer syntax %s", pixelTag, ts.UID().String())
+			if encapsulated {
+				return fmt.Errorf("pixel data for tag %s is encapsulated but transfer syntax %s is native; "+
+					"an encapsulated transfer syntax is required (PS3.5 A.4)", pixelTag, ts.UID().String())
+			}
+			return fmt.Errorf("pixel data for tag %s is native but transfer syntax %s is encapsulated",
+				pixelTag, ts.UID().String())
 		}
 		if encapsulated && ts.IsEncapsulated() {
 			valueRepresentation := pixelData.ValueRepresentation()

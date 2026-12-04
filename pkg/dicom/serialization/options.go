@@ -43,12 +43,14 @@ const (
 	// document, such as the fo-dicom interop fixtures used in this module.
 	InlineBinaryBase64 BinaryValueMode = iota
 
-	// BulkDataURIPixelData writes Pixel Data (7FE0,0010), Float Pixel Data
-	// (7FE0,0008) and Double Float Pixel Data (7FE0,0009) as a BulkDataURI
-	// reference instead of embedding them. Every other element is unaffected.
+	// BulkDataURIPixelData writes Pixel Data (7FE0,0010) as a BulkDataURI
+	// reference instead of embedding it. Every other element is unaffected;
+	// Float Pixel Data (7FE0,0008) and Double Float Pixel Data (7FE0,0009) stay
+	// inline because no standard URI addresses them.
 	//
 	// The reference follows PS3.18 F.2.6: "<baseURL>/studies/<uid>/series/<uid>/
-	// instances/<uid>/frames/1". Element values that are already a
+	// instances/<uid>/frames/<frameList>", where the frame list covers every
+	// frame of a multi-frame instance ("1-N"). Element values that are already a
 	// BulkDataURI are written as they are.
 	BulkDataURIPixelData
 )
@@ -189,6 +191,11 @@ func WithBulkDataBaseURL(baseURL string) JSONOption {
 // WithTransferSyntax sets the transfer syntax assigned to a dataset produced by
 // FromJSON or FromXML. Without it the reader uses the document's Transfer
 // Syntax UID when present and Explicit VR Little Endian otherwise.
+//
+// A document whose Pixel Data is encapsulated needs this option: the document
+// does not identify the compression, and the reader refuses to guess one for
+// the File Meta Information (PS3.10 Table 7.1-1). Without it the dataset has no
+// transfer syntax and the writer rejects the encapsulated value.
 func WithTransferSyntax(syntax *transfer.Syntax) JSONOption {
 	return func(c *jsonConfig) {
 		c.transferSyntax = syntax

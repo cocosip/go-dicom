@@ -31,11 +31,10 @@ func ToXML(ds *dataset.Dataset, opts ...XMLOption) ([]byte, error) {
 	}
 
 	w := &xmlWriter{
-		config:                 cfg,
-		buf:                    &bytes.Buffer{},
-		pixelDataURI:           buildPixelDataURI(cfg.binaryValueMode, cfg.bulkDataBaseURL, ds),
-		hasExtendedOffsetTable: hasExtendedOffsetTable(ds),
-		root:                   true,
+		config:       cfg,
+		buf:          &bytes.Buffer{},
+		pixelDataURI: buildPixelDataURI(cfg.binaryValueMode, cfg.bulkDataBaseURL, ds),
+		root:         true,
 	}
 
 	if err := w.writeDataset(ds); err != nil {
@@ -54,8 +53,10 @@ type xmlWriter struct {
 	// pixelDataURI is the BulkData reference that replaces top-level Pixel Data.
 	pixelDataURI string
 
-	// hasExtendedOffsetTable reports whether the root dataset carries an Extended
-	// Offset Table, which makes a non-empty Basic Offset Table invalid (PS3.5 A.4).
+	// hasExtendedOffsetTable reports whether the dataset currently being written
+	// carries an Extended Offset Table, which makes a non-empty Basic Offset
+	// Table invalid (PS3.5 A.4). It is set per dataset because an item may have
+	// its own Pixel Data and offset table.
 	hasExtendedOffsetTable bool
 
 	// root reports whether the dataset being written is the top-level one.
@@ -91,6 +92,10 @@ func (w *xmlWriter) writeSequenceItem(item *dataset.Dataset) error {
 
 // writeElements writes all elements in a dataset
 func (w *xmlWriter) writeElements(ds *dataset.Dataset) error {
+	previousExtendedOffsetTable := w.hasExtendedOffsetTable
+	w.hasExtendedOffsetTable = hasExtendedOffsetTable(ds)
+	defer func() { w.hasExtendedOffsetTable = previousExtendedOffsetTable }()
+
 	for _, elem := range ds.Elements() {
 		// Group length elements (gggg,0000) shall not be included in a
 		// Native DICOM Model instance (PS3.19 A.1.5).
@@ -254,30 +259,42 @@ func (w *xmlWriter) writeElementValue(elem element.Element, vrValue *vr.VR) erro
 // encapsulated Pixel Data element has no single value buffer, so its PS3.5 A.4
 // Item stream is emitted verbatim as the value PS3.19 A.1.5 defines.
 func (w *xmlWriter) writeBinaryValue(elem element.Element) error {
+	sequence, isFragment := fragmentSequenceOf(elem)
 	var data []byte
-	if sequence, ok := fragmentSequenceOf(elem); ok {
-		encoded, err := encapsulatedInlineBinary(sequence, w.hasExtendedOffsetTable)
-		if err != nil {
-			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
-		}
-		data = encoded
-	} else {
+	if !isFragment {
 		raw, err := readBufferData(elem.Buffer())
 		if err != nil {
 			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
 		}
 		data = littleEndianBinary(elem, raw)
+		if len(data) == 0 {
+			return nil
+		}
 	}
-	if len(data) == 0 {
-		return nil
-	}
-
-	encoded := base64.StdEncoding.EncodeToString(data)
 
 	w.indent++
 	w.writeIndent()
+	length := len(data)
+	if isFragment {
+		var err error
+		length, err = encapsulatedValueLength(sequence, w.hasExtendedOffsetTable)
+		if err != nil {
+			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
+		}
+	}
+	w.buf.Grow(base64.StdEncoding.EncodedLen(length))
 	w.buf.WriteString(`<InlineBinary>`)
-	w.buf.WriteString(encoded)
+	encoder := base64.NewEncoder(base64.StdEncoding, w.buf)
+	if isFragment {
+		if err := writeEncapsulatedInlineBinary(encoder, sequence, w.hasExtendedOffsetTable); err != nil {
+			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
+		}
+	} else if _, err := encoder.Write(data); err != nil {
+		return fmt.Errorf("write %s value: %w", elem.Tag(), err)
+	}
+	if err := encoder.Close(); err != nil {
+		return fmt.Errorf("encode %s value: %w", elem.Tag(), err)
+	}
 	w.buf.WriteString(`</InlineBinary>`)
 	if w.config.indent != "" {
 		w.buf.WriteString("\n")
@@ -588,11 +605,12 @@ func (r *xmlReader) readDataset(xmlData []byte) (*dataset.Dataset, error) {
 
 	// Pixel Data whose InlineBinary is an encapsulated PS3.5 A.4 Value Field has
 	// to become a fragment sequence again, exactly as the JSON reader does.
-	if err := restoreEncapsulatedPixelData(ds); err != nil {
+	valueLeftInline, err := restoreEncapsulatedPixelData(ds)
+	if err != nil {
 		return nil, err
 	}
 
-	ds.SetInternalTransferSyntax(assignTransferSyntax(r.config.transferSyntax, ds))
+	ds.SetInternalTransferSyntax(assignTransferSyntax(r.config.transferSyntax, ds, valueLeftInline))
 
 	return ds, nil
 }
@@ -871,9 +889,13 @@ func (r *xmlReader) readSequence(t *tag.Tag, items []xmlItem, _ map[string]uint1
 		// An encapsulated Pixel Data nested in an item (an Icon Image Sequence)
 		// needs the same reconstruction as the top-level element; the JSON reader
 		// recurses through readDataset, so both have to agree.
-		if err := restoreEncapsulatedPixelData(itemDS); err != nil {
+		valueLeftInline, err := restoreEncapsulatedPixelData(itemDS)
+		if err != nil {
 			return nil, err
 		}
+		// An item is its own dataset, so it gets the same transfer syntax
+		// assignment as the root; the JSON reader recurses through readDataset.
+		itemDS.SetInternalTransferSyntax(assignTransferSyntax(r.config.transferSyntax, itemDS, valueLeftInline))
 		itemDS.SetAutoValidate(true)
 		seq.AddItem(itemDS)
 	}

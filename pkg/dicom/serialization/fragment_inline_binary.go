@@ -6,6 +6,8 @@ package serialization
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
+	"math"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
@@ -46,86 +48,139 @@ func hasExtendedOffsetTable(ds *dataset.Dataset) bool {
 	return ok
 }
 
-// encapsulatedInlineBinary encodes an encapsulated Pixel Data value as the
-// PS3.5 A.4 Value Field quoted by PS3.18 F.2.7.
+// writeEncapsulatedInlineBinary writes an encapsulated Pixel Data value as the
+// PS3.5 A.4 Value Field quoted by PS3.18 F.2.7 and PS3.19 A.1.5.
 //
-// PS3.5 A.4 defines the encapsulated Value Field as a Sequence of Items: a Basic
-// Offset Table Item, one Item per fragment, and a Sequence Delimiter Item. Every
-// Item carries its own (FFFE,E000) tag and 4-byte length, and the sequence ends
-// with (FFFE,E0DD). PS3.18 F.2.7 defines InlineBinary as the base64 of exactly
-// that Value Field, so the Item tags and the delimiter are part of the encoding.
-// suppressBOT drops the Basic Offset Table values. PS3.5 A.4 forbids them when an
-// Extended Offset Table (7FE0,0001) is present, which the writer also enforces.
-func encapsulatedInlineBinary(sequence *element.FragmentSequence, suppressBOT bool) ([]byte, error) {
+// PS3.5 A.4 defines the encapsulated Value Field as a Sequence of Items: a
+// Basic Offset Table Item, one Item per fragment, and a Sequence Delimiter Item.
+// Every Item carries its own (FFFE,E000) tag and 4-byte length, and the sequence
+// ends with (FFFE,E0DD). Both InlineBinary models define the value as that
+// Value Field, so the Item tags and the delimiter are part of the encoding.
+//
+// The Basic Offset Table is derived from the fragment sizes before any fragment
+// is read, so the value is written one fragment at a time instead of buffering a
+// second copy of the whole Pixel Data.
+func writeEncapsulatedInlineBinary(out io.Writer, sequence *element.FragmentSequence, suppressBOT bool) error {
 	if sequence == nil {
-		return nil, fmt.Errorf("element has no value buffer")
+		return fmt.Errorf("element has no value buffer")
 	}
 
-	// Read every fragment first: the offset table has to describe the encoded
-	// Item lengths, and an odd-length fragment grows by its padding byte. Copying
-	// the stored offsets would leave every later frame pointing one byte early.
-	fragments := make([][]byte, 0, sequence.FragmentCount())
+	offsets, err := encodedOffsets(sequence, suppressBOT)
+	if err != nil {
+		return err
+	}
+	bot := make([]byte, 4*len(offsets))
+	for index, offset := range offsets {
+		binary.LittleEndian.PutUint32(bot[index*4:], offset)
+	}
+	if err := writeItem(out, 0xE000, bot); err != nil {
+		return fmt.Errorf("basic offset table: %w", err)
+	}
+
 	for index := 0; index < sequence.FragmentCount(); index++ {
 		fragment, err := sequence.GetFragment(index)
 		if err != nil {
-			return nil, fmt.Errorf("fragment %d: %w", index+1, err)
+			return fmt.Errorf("fragment %d: %w", index+1, err)
 		}
-		// Fragment buffers may be lazy or file backed, so read them one at a
-		// time through the element accessor instead of touching internals.
 		data, err := readBufferData(fragment)
 		if err != nil {
-			return nil, fmt.Errorf("fragment %d: %w", index+1, err)
+			return fmt.Errorf("fragment %d: %w", index+1, err)
+		}
+		// The Basic Offset Table above is derived from Size(), so a buffer whose
+		// payload disagrees with its reported size would leave every later offset
+		// wrong instead of merely truncating one fragment.
+		if size := fragment.Size(); uint32(len(data)) != size { //nolint:gosec // buffer sizes are bounded by uint32
+			return fmt.Errorf("fragment %d: buffer reports %d bytes but returned %d", index+1, size, len(data))
 		}
 		if len(data)%2 != 0 {
 			// PS3.5 A.4: "All items containing an encoded fragment shall be made
 			// of an even number of bytes greater or equal to two."
 			data = append(data[:len(data):len(data)], 0)
 		}
-		fragments = append(fragments, data)
-	}
-
-	storedOffsets := sequence.OffsetTable()
-	if suppressBOT {
-		storedOffsets = nil
-	}
-	// The table is only meaningful when it has one entry per fragment; a shorter
-	// or empty table means "no offsets", which stays empty.
-	var offsets []uint32
-	if len(storedOffsets) == len(fragments) && len(fragments) > 0 {
-		offsets = make([]uint32, 0, len(fragments))
-		var running uint32
-		for index, data := range fragments {
-			offsets = append(offsets, running)
-			if index < len(fragments)-1 {
-				// Each Item contributes an 8-byte header plus its padded value.
-				running += uint32(len(data)) + 8 //nolint:gosec // bounded by the buffer sizes
-			}
+		if err := writeItem(out, 0xE000, data); err != nil {
+			return fmt.Errorf("fragment %d: %w", index+1, err)
 		}
 	}
 
-	capacity := 8 + 4*len(offsets) + 8*len(fragments) + 8
-	out := make([]byte, 0, capacity)
-
-	// Basic Offset Table Item (FFFE,E000).
-	out = binary.LittleEndian.AppendUint16(out, 0xFFFE)
-	out = binary.LittleEndian.AppendUint16(out, 0xE000)
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(offsets)*4)) //nolint:gosec // BOT length is bounded by fragment count
-	for _, offset := range offsets {
-		out = binary.LittleEndian.AppendUint32(out, offset)
-	}
-
-	for _, data := range fragments {
-		out = binary.LittleEndian.AppendUint16(out, 0xFFFE)
-		out = binary.LittleEndian.AppendUint16(out, 0xE000)
-		out = binary.LittleEndian.AppendUint32(out, uint32(len(data))) //nolint:gosec // Item length is bounded by the buffer size
-		out = append(out, data...)
-	}
-
 	// Sequence Delimiter Item (FFFE,E0DD) with a zero length.
-	out = binary.LittleEndian.AppendUint16(out, 0xFFFE)
-	out = binary.LittleEndian.AppendUint16(out, 0xE0DD)
-	out = binary.LittleEndian.AppendUint32(out, 0)
-	return out, nil
+	return writeItem(out, 0xE0DD, nil)
+}
+
+// encapsulatedValueLength returns the number of bytes writeEncapsulatedInlineBinary
+// writes, so a buffered caller can reserve the space before encoding instead of
+// growing the destination repeatedly.
+func encapsulatedValueLength(sequence *element.FragmentSequence, suppressBOT bool) (int, error) {
+	offsets, err := encodedOffsets(sequence, suppressBOT)
+	if err != nil {
+		return 0, err
+	}
+	total := 8 + 4*len(offsets) + 8
+	for index := 0; index < sequence.FragmentCount(); index++ {
+		fragment, err := sequence.GetFragment(index)
+		if err != nil {
+			return 0, fmt.Errorf("fragment %d: %w", index+1, err)
+		}
+		size := int(fragment.Size())
+		total += 8 + size + size%2
+	}
+	return total, nil
+}
+
+// encodedOffsets returns the Basic Offset Table values for the encoded Item
+// lengths, or nil when the caller suppresses the table or the stored one does
+// not describe exactly one Item per frame.
+//
+// The offsets describe the Item stream this function writes, not the stored
+// values: an odd-length fragment grows by its padding byte (PS3.5 A.4), so
+// copying the stored offsets would leave every later frame pointing one byte
+// early.
+func encodedOffsets(sequence *element.FragmentSequence, suppressBOT bool) ([]uint32, error) {
+	count := sequence.FragmentCount()
+	if suppressBOT || count == 0 || len(sequence.OffsetTable()) != count {
+		return nil, nil
+	}
+
+	offsets := make([]uint32, 0, count)
+	var running uint64
+	for index := 0; index < count; index++ {
+		if running > math.MaxUint32 {
+			return nil, fmt.Errorf(
+				"encapsulated Pixel Data exceeds the 4 GiB a Basic Offset Table can address " +
+					"(PS3.5 A.4); use an Extended Offset Table")
+		}
+		offsets = append(offsets, uint32(running))
+		if index == count-1 {
+			break
+		}
+		fragment, err := sequence.GetFragment(index)
+		if err != nil {
+			return nil, fmt.Errorf("fragment %d: %w", index+1, err)
+		}
+		size := uint64(fragment.Size())
+		// Each Item contributes an 8-byte header plus an even-length value.
+		running += 8 + size + size%2
+	}
+	return offsets, nil
+}
+
+// writeItem writes one PS3.5 A.4 Item: the (FFFE,elementNumber) tag, the
+// 4-byte Item length and the value.
+func writeItem(out io.Writer, elementNumber uint16, value []byte) error {
+	if uint64(len(value)) > math.MaxUint32 {
+		return fmt.Errorf("item value of %d bytes exceeds the 4-byte Item length field", len(value))
+	}
+	var header [8]byte
+	binary.LittleEndian.PutUint16(header[0:], 0xFFFE)
+	binary.LittleEndian.PutUint16(header[2:], elementNumber)
+	binary.LittleEndian.PutUint32(header[4:], uint32(len(value)))
+	if _, err := out.Write(header[:]); err != nil {
+		return err
+	}
+	if len(value) == 0 {
+		return nil
+	}
+	_, err := out.Write(value)
+	return err
 }
 
 // isEncapsulatedInlineBinary reports whether data starts with the Basic Offset
@@ -146,7 +201,7 @@ func isEncapsulatedInlineBinary(data []byte) bool {
 }
 
 // parseEncapsulatedInlineBinary rebuilds a fragment sequence from the PS3.5 A.4
-// Value Field that encapsulatedInlineBinary produces.
+// Value Field that writeEncapsulatedInlineBinary produces.
 //
 // It is the inverse of that function and must stay next to it, so the two cannot
 // drift apart. A stream that does not match the A.4 layout is an error rather

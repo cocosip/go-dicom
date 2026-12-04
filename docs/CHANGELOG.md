@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **dicom/serialization**: `WithBinaryValueMode(BulkDataURIPixelData)` with `WithBulkDataBaseURL` (and the XML equivalents `WithXMLBinaryValueMode`/`WithXMLBulkDataBaseURL`) emit a PS3.18 F.2.6 BulkDataURI for top-level Pixel Data instead of embedding it. `WithTransferSyntax`/`WithXMLTransferSyntax` select the transfer syntax a document read without File Meta gets.
 - **repo**: `.gitattributes` stores and checks out text files with LF, so Windows and Linux clones produce identical working trees and `gofmt -l` no longer flags every file.
 - **dicom/catalog**: one overlay registry backs both `uid.Registry` and `transfer.Registry`, so registering, replacing and masking an entry has a single implementation instead of two copies that can drift.
 - **dicom/walk**: `SequenceItemPosition` and `SequenceItemObserver` live in one package, and the parser and writer observer types alias them.
@@ -19,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **dicom/serialization (breaking)**: encapsulated Pixel Data InlineBinary now carries the PS3.5 A.4 Value Field (Basic Offset Table Item, one Item per fragment, Sequence Delimitation Item) that PS3.18 F.2.7 and PS3.19 A.1.5 define. Documents produced by the previous writer are not readable by the new reader; a document without File Meta is also no longer given an inferred compressed transfer syntax, so pass `WithTransferSyntax`/`WithXMLTransferSyntax` before writing it back.
 - **pkg layout**: `imaging/pixel` and `imaging/codec` moved to `dicom/pixel` and `dicom/codec`, `dicom/transcode` moved to `imaging/transcode`, and `imaging/internal/dicomlut` moved to `dicom/dicomlut`. The core data model no longer imports imaging, so the upward function injection that only existed to break the cycle is gone.
 - **imaging/transcode**: the transcoder derives frame metadata through `pixeldata.FrameInfoFromDataset` instead of its own reader. The two readers disagreed on defaults (Bits Allocated defaulted to 16 in one path and 0 in the other), so the same dataset could yield two different pixel formats.
 - **network/client**: the A-ASSOCIATE-RQ is built as an `association.Association` and encoded by `association.ToAAssociateRQ`; the client-local duplicate of the user-information encoder and the parallel `presentationContexts` slice are gone.
@@ -53,6 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **dicom/serialization**: a document with encapsulated Pixel Data and no File Meta is no longer assigned JPEG Baseline; the guess wrote a TransferSyntaxUID that did not describe the codestream (PS3.10 Table 7.1-1), and the writer now reports the missing syntax instead.
+- **dicom/serialization**: a native Pixel Data value whose first bytes coincide with the Basic Offset Table Item tag is kept inline instead of failing the document; its value is left without a transfer syntax, so a write cannot silently flatten a corrupt Item stream.
+- **dicom/serialization**: a multi-frame BulkDataURI references the whole WADO-RS frame list ("1-N") instead of frame 1 only, and the mode replaces only Pixel Data (7FE0,0010); no standard frame resource addresses Float/Double Float Pixel Data.
+- **dicom/serialization**: JSON and XML encode encapsulated Pixel Data one fragment at a time and stream Base64, so a large value is copied once instead of three times.
+- **media**: `Save` gives the DICOMDIR 0600 by default rather than 0644, because chmod ignores the umask and the file carries Patient Name, ID, birth date and sex; `WithDICOMDIRMode` widens it explicitly.
+- **dicom/element**: `FragmentSequence.Version` is atomic, so a cached frame layout can be revalidated without a data race on the counter, and `Length` documents that it counts padding but not Item headers.
 - **dicom/uid**: derive `ImplementationVersionName` from the module version instead of a fixed string.
 - **dicom/serialization**: JSON no longer panics on fragment sequences; deferred file and lazy read failures for binary, string, and numeric values are reported as errors instead of being serialized as empty values in both JSON and XML.
 - **network/association**: `HasTransferSyntax` skips nil proposed transfer syntaxes, fixing a panic in SCP-priority negotiation.

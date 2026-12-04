@@ -6,6 +6,7 @@ package element
 import (
 	"fmt"
 	"math"
+	"sync/atomic"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
@@ -24,6 +25,10 @@ var _ Element = (*OtherWordFragment)(nil)
 // - First item: Offset Table (optional, can be empty)
 // - Subsequent items: Compressed frame fragments
 // - Terminated by Sequence Delimitation Item
+//
+// A FragmentSequence is not safe for concurrent mutation: no reader may run while
+// AddFragment or SetOffsetTable is in progress. Version is atomic so a derived
+// cache can revalidate after the owner has finished changing the sequence.
 type FragmentSequence struct {
 	tag         *tag.Tag
 	vr          *vr.VR
@@ -31,7 +36,7 @@ type FragmentSequence struct {
 	fragments   []buffer.ByteBuffer // Fragment data buffers
 	// version counts structural mutations. Consumers that derive layout from
 	// the fragment list can cache it and revalidate with Version.
-	version uint64
+	version atomic.Uint64
 }
 
 // NewFragmentSequence creates a new fragment sequence element.
@@ -59,12 +64,13 @@ func (f *FragmentSequence) Buffer() buffer.ByteBuffer {
 	return nil
 }
 
-// Length returns the encoded length of all fragments, including the padding byte
-// that PS3.5 A.4 requires for every odd-length Item, saturated at MaxUint32.
+// Length returns the total length of the fragment values, including the padding
+// byte that PS3.5 A.4 requires for every odd-length Item, saturated at
+// MaxUint32. It does not count the 8-byte Item headers; an encapsulated Value
+// Field has an undefined length, so no caller encodes this number.
 //
-// The padding is part of the Value Field, so omitting it understates the length
-// this element contributes to a data set. Saturation keeps an aggregate above
-// 4 GiB from wrapping to a small, misleading number.
+// Saturation keeps an aggregate above 4 GiB from wrapping to a small, misleading
+// number.
 func (f *FragmentSequence) Length() uint32 {
 	var total uint64
 	for _, frag := range f.fragments {
@@ -98,7 +104,7 @@ func (f *FragmentSequence) OffsetTable() []uint32 {
 // SetOffsetTable sets the offset table.
 func (f *FragmentSequence) SetOffsetTable(offsets []uint32) {
 	f.offsetTable = offsets
-	f.version++
+	f.version.Add(1)
 }
 
 // Fragments returns all fragment buffers. The returned slice aliases the
@@ -111,14 +117,14 @@ func (f *FragmentSequence) Fragments() []buffer.ByteBuffer {
 // AddFragment adds a fragment buffer to the sequence.
 func (f *FragmentSequence) AddFragment(fragment buffer.ByteBuffer) {
 	f.fragments = append(f.fragments, fragment)
-	f.version++
+	f.version.Add(1)
 }
 
 // Version returns a counter that changes whenever the fragment list or the
 // offset table is mutated, so a cached derivation of the encapsulated layout
 // can tell when it must be rebuilt.
 func (f *FragmentSequence) Version() uint64 {
-	return f.version
+	return f.version.Load()
 }
 
 // FragmentCount returns the number of fragments.

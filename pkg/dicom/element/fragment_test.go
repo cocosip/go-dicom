@@ -166,3 +166,34 @@ func TestOtherWordFragment(t *testing.T) {
 		}
 	})
 }
+
+// TestFragmentSequenceVersionTracksMutation pins the contract the encapsulated
+// frame-layout cache depends on: every structural mutation advances Version, so a
+// cached derivation can tell when it must be rebuilt.
+func TestFragmentSequenceVersionTracksMutation(t *testing.T) {
+	fs := NewFragmentSequence(tag.PixelData, vr.OB)
+	initial := fs.Version()
+
+	fs.SetOffsetTable([]uint32{0})
+	afterTable := fs.Version()
+	if afterTable == initial {
+		t.Fatal("SetOffsetTable() did not advance Version()")
+	}
+
+	fs.AddFragment(buffer.NewMemory([]byte{1, 2}))
+	if got := fs.Version(); got == afterTable {
+		t.Fatal("AddFragment() did not advance Version()")
+	}
+}
+
+// TestFragmentSequenceLengthIncludesPadding verifies that Length reports the
+// encoded value length PS3.5 A.4 requires for odd-length fragments.
+func TestFragmentSequenceLengthIncludesPadding(t *testing.T) {
+	fs := NewFragmentSequence(tag.PixelData, vr.OB)
+	fs.AddFragment(buffer.NewMemory([]byte{1, 2, 3}))    // padded to 4
+	fs.AddFragment(buffer.NewMemory([]byte{1, 2, 3, 4})) // already even
+
+	if got, want := fs.Length(), uint32(8); got != want {
+		t.Fatalf("Length() = %d, want %d", got, want)
+	}
+}

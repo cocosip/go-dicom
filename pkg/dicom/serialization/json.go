@@ -40,7 +40,6 @@ func ToJSON(ds *dataset.Dataset, opts ...JSONOption) ([]byte, error) {
 		buf:    &bytes.Buffer{},
 	}
 	w.pixelDataURI = buildPixelDataURI(cfg.binaryValueMode, cfg.bulkDataBaseURL, ds)
-	w.hasExtendedOffsetTable = hasExtendedOffsetTable(ds)
 
 	if err := w.writeDataset(ds); err != nil {
 		return nil, err
@@ -75,8 +74,10 @@ type jsonWriter struct {
 // Pixel Data must be written inline.
 //
 // PS3.18 F.2.6 defines the frame resource as
-// "<baseURL>/studies/<Study>/series/<Series>/instances/<Instance>/frames/1".
-// A dataset without those UIDs cannot address its frames, so it falls back to
+// "<baseURL>/studies/<Study>/series/<Series>/instances/<Instance>/frames/<frameList>".
+// The element's Value Field is the whole Pixel Data, so a multi-frame instance
+// references the WADO-RS frame list ("1-N") rather than only frame 1. A dataset
+// without the instance UIDs cannot address its frames, so it falls back to
 // InlineBinary rather than emitting a reference that resolves to nothing.
 func buildPixelDataURI(mode BinaryValueMode, baseURL string, ds *dataset.Dataset) string {
 	if mode != BulkDataURIPixelData || baseURL == "" || ds == nil {
@@ -94,14 +95,23 @@ func buildPixelDataURI(mode BinaryValueMode, baseURL string, ds *dataset.Dataset
 	if !ok || instance == "" {
 		return ""
 	}
+	frameList := "1"
+	if value, ok := ds.GetString(tag.NumberOfFrames); ok {
+		if count, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && count > 1 {
+			frameList = "1-" + strconv.Itoa(count)
+		}
+	}
 	return baseURL + "/studies/" + study + "/series/" + series +
-		"/instances/" + instance + "/frames/1"
+		"/instances/" + instance + "/frames/" + frameList
 }
 
-// isPixelDataTag reports whether t is Pixel Data, Float Pixel Data or Double
-// Float Pixel Data (PS3.3 C.7.6.3).
+// isPixelDataTag reports whether t is Pixel Data (7FE0,0010).
+//
+// Only Pixel Data has a DICOMweb frame resource. Float Pixel Data (7FE0,0008)
+// and Double Float Pixel Data (7FE0,0009) stay inline because no standard URI
+// addresses them (PS3.18 10.4).
 func isPixelDataTag(t *tag.Tag) bool {
-	return t.Group() == 0x7FE0 && (t.Element() == 0x0010 || t.Element() == 0x0008 || t.Element() == 0x0009)
+	return t != nil && t.Group() == 0x7FE0 && t.Element() == 0x0010
 }
 
 type stringValuesProvider interface {
@@ -149,6 +159,12 @@ func (w *jsonWriter) writeDataset(ds *dataset.Dataset) error {
 // Data inside a sequence item, such as an Icon Image Sequence, is a different
 // image, so referencing the instance frames for it would be wrong.
 func (w *jsonWriter) writeDatasetAt(ds *dataset.Dataset, root bool) error {
+	// The Basic Offset Table is suppressed per dataset: an Extended Offset Table
+	// only describes the Pixel Data stored next to it (PS3.5 A.4).
+	previousExtendedOffsetTable := w.hasExtendedOffsetTable
+	w.hasExtendedOffsetTable = hasExtendedOffsetTable(ds)
+	defer func() { w.hasExtendedOffsetTable = previousExtendedOffsetTable }()
+
 	// Start object
 	w.buf.WriteString("{")
 	first := true
@@ -782,11 +798,7 @@ func (w *jsonWriter) writeOther(elem element.Element) error {
 	// PS3.5 A.4 Item stream (Basic Offset Table item followed by fragment
 	// items), which PS3.18 F.2.7 defines as the InlineBinary value.
 	if sequence, ok := fragmentSequenceOf(elem); ok {
-		data, err := encapsulatedInlineBinary(sequence, w.hasExtendedOffsetTable)
-		if err != nil {
-			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
-		}
-		return w.writeInlineBinary(data)
+		return w.writeEncapsulatedInlineBinary(sequence, elem)
 	}
 
 	// BulkDataURI buffers are intercepted by writeValueByVR before this point,
@@ -799,13 +811,42 @@ func (w *jsonWriter) writeOther(elem element.Element) error {
 	return w.writeInlineBinary(data)
 }
 
-// writeInlineBinary writes base64-encoded bytes as the InlineBinary member.
+// writeEncapsulatedInlineBinary streams an encapsulated Value Field as the
+// InlineBinary member, so a large Pixel Data value is never materialized twice.
+func (w *jsonWriter) writeEncapsulatedInlineBinary(sequence *element.FragmentSequence, elem element.Element) error {
+	length, err := encapsulatedValueLength(sequence, w.hasExtendedOffsetTable)
+	if err != nil {
+		return fmt.Errorf("write %s value: %w", elem.Tag(), err)
+	}
+	// Reserve the base64 expansion once instead of letting the buffer grow
+	// geometrically while a large Pixel Data value streams through it.
+	w.buf.Grow(base64.StdEncoding.EncodedLen(length))
+	w.buf.WriteString(`,"InlineBinary":"`)
+	encoder := base64.NewEncoder(base64.StdEncoding, w.buf)
+	if err := writeEncapsulatedInlineBinary(encoder, sequence, w.hasExtendedOffsetTable); err != nil {
+		return fmt.Errorf("write %s value: %w", elem.Tag(), err)
+	}
+	if err := encoder.Close(); err != nil {
+		return fmt.Errorf("encode %s value: %w", elem.Tag(), err)
+	}
+	w.buf.WriteString(`"`)
+	return nil
+}
+
+// writeInlineBinary streams base64-encoded bytes as the InlineBinary member.
 func (w *jsonWriter) writeInlineBinary(data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
+	w.buf.Grow(base64.StdEncoding.EncodedLen(len(data)))
 	w.buf.WriteString(`,"InlineBinary":"`)
-	w.buf.WriteString(base64.StdEncoding.EncodeToString(data))
+	encoder := base64.NewEncoder(base64.StdEncoding, w.buf)
+	if _, err := encoder.Write(data); err != nil {
+		return err
+	}
+	if err := encoder.Close(); err != nil {
+		return err
+	}
 	w.buf.WriteString(`"`)
 	return nil
 }
