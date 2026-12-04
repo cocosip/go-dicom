@@ -11,46 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **dicom/serialization**: `WithBinaryValueMode(BulkDataURIPixelData)` with `WithBulkDataBaseURL` (and the XML equivalents `WithXMLBinaryValueMode`/`WithXMLBulkDataBaseURL`) emit a PS3.18 F.2.6 BulkDataURI for top-level Pixel Data instead of embedding it. `WithTransferSyntax`/`WithXMLTransferSyntax` select the transfer syntax a document read without File Meta gets.
-- **repo**: `.gitattributes` stores and checks out text files with LF, so Windows and Linux clones produce identical working trees and `gofmt -l` no longer flags every file.
-- **dicom/catalog**: one overlay registry backs both `uid.Registry` and `transfer.Registry`, so registering, replacing and masking an entry has a single implementation instead of two copies that can drift.
-- **dicom/walk**: `SequenceItemPosition` and `SequenceItemObserver` live in one package, and the parser and writer observer types alias them.
-- **imaging/pixeldata**: `FrameInfoFromDataset` and `Info.FrameInfo` are the single mapping from DICOM image pixel module attributes to `codec.FrameInfo`.
-- **network/service**: `AssociationFromContext` exposes the negotiated association to DIMSE handlers (calling/called AE, accepted presentation contexts), matching what fo-dicom offers as `DicomService.Association`. `examples/cstore_scp` uses it so `-organize-by-ae` files each sender under its real calling AE title.
-- **testing**: `test-data/interop/` keeps the binary fixtures from the fo-dicom interop run and `pkg/dicom/writer` locks the encoding byte-for-byte against them; no .NET code is part of the build or test suite.
 
 ### Changed
 
 - **dicom/serialization (breaking)**: encapsulated Pixel Data InlineBinary now carries the PS3.5 A.4 Value Field (Basic Offset Table Item, one Item per fragment, Sequence Delimitation Item) that PS3.18 F.2.7 and PS3.19 A.1.5 define. The tagless layout v1.1.0 wrote is detected and rejected with a migration error instead of being read as native pixels, unless the document or an explicit native transfer syntax says the value is native. A document without File Meta is also no longer given an inferred compressed transfer syntax, so pass `WithTransferSyntax`/`WithXMLTransferSyntax` before writing it back.
-- **pkg layout**: `imaging/pixel` and `imaging/codec` moved to `dicom/pixel` and `dicom/codec`, `dicom/transcode` moved to `imaging/transcode`, and `imaging/internal/dicomlut` moved to `dicom/dicomlut`. The core data model no longer imports imaging, so the upward function injection that only existed to break the cycle is gone.
-- **imaging/transcode**: the transcoder derives frame metadata through `pixeldata.FrameInfoFromDataset` instead of its own reader. The two readers disagreed on defaults (Bits Allocated defaulted to 16 in one path and 0 in the other), so the same dataset could yield two different pixel formats.
-- **network/client**: the A-ASSOCIATE-RQ is built as an `association.Association` and encoded by `association.ToAAssociateRQ`; the client-local duplicate of the user-information encoder and the parallel `presentationContexts` slice are gone.
-- **network/service**: `Settings` describes the connection-level configuration shared by client and server, so a new setting is wired once instead of in both endpoints.
-- **network/association**: converting a user identity to and from its PDU form happens in one place, which removes the manual bool-to-byte adapters at each call site.
-- **network/status**: the `N*` status codes alias their DIMSE equivalents instead of redefining the same code and description.
-- **network/pdu**: the P-DATA-TF value codec (`PDV`, `DecodePDV`, `CreatePDataTFPDU`, `ParsePDataTFPDU`, `FragmentData`) moved from `network/service` to the DUL layer it belongs to, so `pdu` is no longer missing a piece of its own protocol and `service` stops owning wire encoding. `PDV.encodedSize` is now the exported `PDV.EncodedSize`.
-- **imaging**: `Histogram` moved to `pkg/imaging/histogram` and overlay data moved to `pkg/imaging/render`. Neither depended on the imaging root, so both could be used without building the image pipeline.
-- **dicom/parser**: the two element readers (`readElementWithPrivateCreators`, `readElementWithTag`) share one `readElementBody`; the 48-line copy is gone.
-- **network/service**: a DIMSE command set is encoded once and its CommandGroupLength value is patched in place instead of encoding the whole set twice on every send.
-- **dicom/serialization**: the eight numeric JSON array writers share one generic implementation; only the per-VR value formatting remains.
-- **imaging/codec**: the native codec's `Encode` and `Decode` share one frame-copy loop (they differ only in the error verb).
-- **imaging/math3d**: vector/point arithmetic, matrix multiplication/direction transform and bounds union moved into `math3d`; `imaging/geometry`, `imaging/reconstruction` and `imaging/transform` use them instead of package-local copies.
-- **dicom/dataset**: `Add` delegates to `AddOrUpdate` after the duplicate-tag check; the three clone methods share their metadata prelude.
-- **dicom/daterange**: fractional-second normalization is exported as `NormalizeTimeFraction` and reused by `element`, which drops its identical copy.
-- **network/pdu**: the A-ASSOCIATE-RQ and A-ASSOCIATE-AC user-information sub-item codecs (`0x51`-`0x59`) are one implementation in `items.go` with a direction flag; only the direction-specific items and warnings remain per PDU. fo-dicom keeps the two PDU writers separate but shares the `DicomAssociation` model, so this merge is go-dicom's own.
-- **dicom/element**: `DeepClone` and `DeepCloneChecked` share one type switch; the checked variant differs only in how a value buffer that cannot be detached is reported.
-- **imaging/pixeldata**: windowing and VOI LUT-sequence mapping share one 8-bit mapping loop, and the precalculated-table range is built in one place.
-- **ci**: every job runs Go 1.27, the toolchain golangci-lint v2.14.0 requires; `go.mod` keeps 1.26 as the module minimum, and the extra 1.26 floor test job is gone.
-- **dicom/dataset**: `AddElements` and `AddOrUpdateElements` validate the whole batch before inserting it instead of deep-cloning the entire dataset twice.
-- **imaging**: `DicomImage` keeps its pixel data in an atomic pointer, so `DecodeIfNeeded` no longer races with readers such as `Width` or `RenderFrame`.
-- **network/service**: a message whose explicit presentation context ID is not part of the association is rejected instead of being silently sent on a different context (PS3.7 9.3). The check applies to responses; requests carrying a stale ID still resolve by abstract syntax.
-- **imaging**: `RenderFrame` uses one pixel-data snapshot per frame, so frame bytes and rendering metadata cannot come from different sides of a concurrent decode.
-- **imaging**: signed 1-bit images get a `-0.5/1` fallback window instead of clipping both stored values (`-1` and `0`) to black.
-- **imaging**: `DecodeIfNeeded` serializes concurrent calls, so a compressed source is decoded once and a second caller observes the decoded result.
-- **dicom/dataset**: document that `AddElements`/`AddOrUpdateElements` take ownership of elements and that `Merge` shares sequence items (updating their inherited text encodings).
-- **dicom/vr**: the DA/TM/DT length limits now follow the PS3.5 Table 6.2-1 range-matching maxima (18/28/54), so a PS3.4 query key such as `20240101-20241231` validates instead of being rejected.
-- **dicom/dataset**: adding an element validates that element only instead of walking the whole subtree, matching `DicomItem.Validate` in fo-dicom.
-- **dicom/dict**: `LookupKeyword` searches the private dictionaries under the read lock instead of copying and sorting their creator names on every miss.
-- **network/service**: the receive loop hands responses to a per-request queue drained by a single goroutine, so a slow application grows that queue instead of blocking `A-RELEASE`, `A-ABORT` and other operations (the same trade-off as fo-dicom's unbounded per-request channel).
 - **network/service, network/association, imaging**: the `service.PDV` helpers now live in `pkg/network/pdu`; `imaging.Histogram`, `imaging.NewHistogram`, `imaging.DicomOverlayData`, `imaging.NewDicomOverlayData`, `imaging.OverlayType`, `imaging.OverlayGraphics`, `imaging.OverlayROI` and `imaging.OverlayGroupNumbers` now live in `pkg/imaging/histogram` and `pkg/imaging/render`. `association.RoleSelection` and `association.AsynchronousOperationsWindow` were aliases of the PDU sub-items and are now spelled `pdu.SCPSCURoleSelection` and `pdu.AsynchronousOperationsWindow`. Likewise `parser.SequenceItemPosition`, `parser.SequenceItemObserver`, `writer.SequenceItemPosition` and `writer.SequenceItemObserver` were aliases of the shared `pkg/dicom/walk` contract and are now spelled `walk.*`. The aliases are gone rather than deprecated: the moved names live in their own packages, so there is one name per type.
 
 ### Fixed
@@ -66,6 +30,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **media**: `Save` gives the DICOMDIR 0600 by default rather than 0644, because chmod ignores the umask and the file carries Patient Name, ID, birth date and sex; `WithDICOMDIRMode` widens it explicitly.
 - **dicom/element**: `FragmentSequence.Version` is atomic, so a cached frame layout can be revalidated without a data race on the counter, `OffsetTable` returns a copy so an in-place edit cannot bypass `Version`, and `Length` documents that it counts padding but not Item headers.
 - **dicom/encapsulated**: replacing the Basic Offset Table after `OpenDataset` is reflected by the next frame-layout rebuild instead of being ignored in favour of the snapshot taken at open time.
+
+## [v1.1.0] - 2026-12-03
+
+### Added
+
+- **dicom/catalog**: one overlay registry backs both `uid.Registry` and `transfer.Registry`, so registering, replacing and masking an entry has a single implementation instead of two copies that can drift.
+- **dicom/walk**: `SequenceItemPosition` and `SequenceItemObserver` live in one package, and the parser and writer observer types alias them.
+- **imaging/pixeldata**: `FrameInfoFromDataset` and `Info.FrameInfo` are the single mapping from DICOM image pixel module attributes to `codec.FrameInfo`.
+
+### Changed
+
+- **pkg layout**: `imaging/pixel` and `imaging/codec` moved to `dicom/pixel` and `dicom/codec`, `dicom/transcode` moved to `imaging/transcode`, and `imaging/internal/dicomlut` moved to `dicom/dicomlut`. The core data model no longer imports imaging, so the upward function injection that only existed to break the cycle is gone.
+- **imaging/transcode**: the transcoder derives frame metadata through `pixeldata.FrameInfoFromDataset` instead of its own reader. The two readers disagreed on defaults (Bits Allocated defaulted to 16 in one path and 0 in the other), so the same dataset could yield two different pixel formats.
+- **network/client**: the A-ASSOCIATE-RQ is built as an `association.Association` and encoded by `association.ToAAssociateRQ`; the client-local duplicate of the user-information encoder and the parallel `presentationContexts` slice are gone.
+- **network/service**: `Settings` describes the connection-level configuration shared by client and server, so a new setting is wired once instead of in both endpoints.
+- **network/association**: converting a user identity to and from its PDU form happens in one place, which removes the manual bool-to-byte adapters at each call site.
+- **network/status**: the `N*` status codes alias their DIMSE equivalents instead of redefining the same code and description.
+- **network/pdu**: the P-DATA-TF value codec (`PDV`, `DecodePDV`, `CreatePDataTFPDU`, `ParsePDataTFPDU`, `FragmentData`) moved from `network/service` to the DUL layer it belongs to, so `pdu` is no longer missing a piece of its own protocol and `service` stops owning wire encoding. `PDV.encodedSize` is now the exported `PDV.EncodedSize`.
+- **imaging**: `Histogram` moved to `pkg/imaging/histogram` and overlay data moved to `pkg/imaging/render`. Neither depended on the imaging root, so both could be used without building the image pipeline.
+
+### Deprecated
+
+- **dicom/dataset/rules**: the package has no caller inside this module and duplicates behaviour that `anonymizer` and `dataset` now provide directly. It is kept unchanged so existing importers keep building and is removed in the next major version.
+- **io/buffer**: `NewSwap` and `SwapByteBuffer`. `EndianByteBuffer` covers every conversion this module performs, including the GE private syntax that motivated the type. Kept for existing importers and removed in the next major version.
+- **imaging**: `PaletteColorLUT` and its constructors. Palette conversion inside `pixeldata` reads the LUT descriptors and data straight from the dataset, so the standalone copy has no caller. Kept for existing importers and removed in the next major version.
+
+## [v1.0.1] - 2026-11-17
+
+### Added
+
+- **repo**: `.gitattributes` stores and checks out text files with LF, so Windows and Linux clones produce identical working trees and `gofmt -l` no longer flags every file.
+- **network/service**: `AssociationFromContext` exposes the negotiated association to DIMSE handlers (calling/called AE, accepted presentation contexts), matching what fo-dicom offers as `DicomService.Association`. `examples/cstore_scp` uses it so `-organize-by-ae` files each sender under its real calling AE title.
+- **testing**: `test-data/interop/` keeps the binary fixtures from the fo-dicom interop run and `pkg/dicom/writer` locks the encoding byte-for-byte against them; no .NET code is part of the build or test suite.
+
+### Changed
+
+- **ci**: every job runs Go 1.27, the toolchain golangci-lint v2.14.0 requires; `go.mod` keeps 1.26 as the module minimum, and the extra 1.26 floor test job is gone.
+- **dicom/parser**: the two element readers (`readElementWithPrivateCreators`, `readElementWithTag`) share one `readElementBody`; the 48-line copy is gone.
+- **network/service**: a DIMSE command set is encoded once and its CommandGroupLength value is patched in place instead of encoding the whole set twice on every send.
+- **dicom/serialization**: the eight numeric JSON array writers share one generic implementation; only the per-VR value formatting remains.
+- **imaging/codec**: the native codec's `Encode` and `Decode` share one frame-copy loop (they differ only in the error verb).
+- **imaging/math3d**: vector/point arithmetic, matrix multiplication/direction transform and bounds union moved into `math3d`; `imaging/geometry`, `imaging/reconstruction` and `imaging/transform` use them instead of package-local copies.
+- **dicom/dataset**: `Add` delegates to `AddOrUpdate` after the duplicate-tag check; the three clone methods share their metadata prelude.
+- **dicom/daterange**: fractional-second normalization is exported as `NormalizeTimeFraction` and reused by `element`, which drops its identical copy.
+- **network/pdu**: the A-ASSOCIATE-RQ and A-ASSOCIATE-AC user-information sub-item codecs (`0x51`-`0x59`) are one implementation in `items.go` with a direction flag; only the direction-specific items and warnings remain per PDU. fo-dicom keeps the two PDU writers separate but shares the `DicomAssociation` model, so this merge is go-dicom's own.
+- **dicom/element**: `DeepClone` and `DeepCloneChecked` share one type switch; the checked variant differs only in how a value buffer that cannot be detached is reported.
+- **imaging/pixeldata**: windowing and VOI LUT-sequence mapping share one 8-bit mapping loop, and the precalculated-table range is built in one place.
+- **dicom/dataset**: `AddElements` and `AddOrUpdateElements` validate the whole batch before inserting it instead of deep-cloning the entire dataset twice.
+- **imaging**: `DicomImage` keeps its pixel data in an atomic pointer, so `DecodeIfNeeded` no longer races with readers such as `Width` or `RenderFrame`.
+- **network/service**: a message whose explicit presentation context ID is not part of the association is rejected instead of being silently sent on a different context (PS3.7 9.3). The check applies to responses; requests carrying a stale ID still resolve by abstract syntax.
+- **imaging**: `RenderFrame` uses one pixel-data snapshot per frame, so frame bytes and rendering metadata cannot come from different sides of a concurrent decode.
+- **imaging**: signed 1-bit images get a `-0.5/1` fallback window instead of clipping both stored values (`-1` and `0`) to black.
+- **imaging**: `DecodeIfNeeded` serializes concurrent calls, so a compressed source is decoded once and a second caller observes the decoded result.
+- **dicom/dataset**: document that `AddElements`/`AddOrUpdateElements` take ownership of elements and that `Merge` shares sequence items (updating their inherited text encodings).
+- **dicom/vr**: the DA/TM/DT length limits now follow the PS3.5 Table 6.2-1 range-matching maxima (18/28/54), so a PS3.4 query key such as `20240101-20241231` validates instead of being rejected.
+- **dicom/dataset**: adding an element validates that element only instead of walking the whole subtree, matching `DicomItem.Validate` in fo-dicom.
+- **dicom/dict**: `LookupKeyword` searches the private dictionaries under the read lock instead of copying and sorting their creator names on every miss.
+- **network/service**: the receive loop hands responses to a per-request queue drained by a single goroutine, so a slow application grows that queue instead of blocking `A-RELEASE`, `A-ABORT` and other operations (the same trade-off as fo-dicom's unbounded per-request channel).
+
+### Fixed
+
 - **dicom/uid**: derive `ImplementationVersionName` from the module version instead of a fixed string.
 - **dicom/serialization**: JSON no longer panics on fragment sequences; deferred file and lazy read failures for binary, string, and numeric values are reported as errors instead of being serialized as empty values in both JSON and XML.
 - **network/association**: `HasTransferSyntax` skips nil proposed transfer syntaxes, fixing a panic in SCP-priority negotiation.
@@ -82,12 +107,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Removed
 
 - **network/client, network/service**: `WithKeepConnectionOnPeerRelease` and `Config.KeepConnectionOnPeerRelease`. They had no effect: after answering a peer A-RELEASE-RQ with A-RELEASE-RP no P-DATA may be sent (PS3.8 7.2.2), so the association is always closed. fo-dicom removed the equivalent option instead of keeping a no-op.
-
-### Deprecated
-
-- **dicom/dataset/rules**: the package has no caller inside this module and duplicates behaviour that `anonymizer` and `dataset` now provide directly. It is kept unchanged so existing importers keep building and is removed in the next major version.
-- **io/buffer**: `NewSwap` and `SwapByteBuffer`. `EndianByteBuffer` covers every conversion this module performs, including the GE private syntax that motivated the type. Kept for existing importers and removed in the next major version.
-- **imaging**: `PaletteColorLUT` and its constructors. Palette conversion inside `pixeldata` reads the LUT descriptors and data straight from the dataset, so the standalone copy has no caller. Kept for existing importers and removed in the next major version.
 
 ## [v0.9.0] - 2026-11-09
 
