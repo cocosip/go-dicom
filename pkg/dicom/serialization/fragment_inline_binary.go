@@ -200,6 +200,44 @@ func isEncapsulatedInlineBinary(data []byte) bool {
 		binary.LittleEndian.Uint16(data[2:4]) == 0xE000
 }
 
+// looksLikeLegacyEncapsulatedInlineBinary reports whether data is laid out as the
+// tagless Item stream that go-dicom v1.1.0 wrote: a 4-byte Basic Offset Table
+// length, the table, then one 4-byte length and payload per fragment, with no
+// (FFFE,E000) tags and no delimiter.
+//
+// A native Pixel Data value can begin with any bytes, so the layout is checked
+// to the byte and every Item must be non-empty. A match is reported instead of
+// being read as native: no header identifies a v1.1.0 document, and flattening
+// one into native pixels would fabricate a file on the next write.
+func looksLikeLegacyEncapsulatedInlineBinary(data []byte) bool {
+	if len(data) < 8 {
+		return false
+	}
+	botLength := int(binary.LittleEndian.Uint32(data))
+	if botLength%4 != 0 || botLength > len(data)-4 {
+		return false
+	}
+	offset := 4 + botLength
+	fragments := 0
+	for offset < len(data) {
+		if len(data)-offset < 4 {
+			return false
+		}
+		length := int(binary.LittleEndian.Uint32(data[offset:]))
+		offset += 4
+		// v1.1.0 padded every fragment to an even length and never wrote an empty
+		// Item; requiring both keeps zero-filled native values out.
+		if length == 0 || length%2 != 0 || length > len(data)-offset {
+			return false
+		}
+		offset += length
+		fragments++
+	}
+	// A Basic Offset Table holds one entry per frame, and every frame has at least
+	// one fragment, so more entries than fragments cannot be a real table.
+	return offset == len(data) && fragments > 0 && botLength/4 <= fragments
+}
+
 // parseEncapsulatedInlineBinary rebuilds a fragment sequence from the PS3.5 A.4
 // Value Field that writeEncapsulatedInlineBinary produces.
 //

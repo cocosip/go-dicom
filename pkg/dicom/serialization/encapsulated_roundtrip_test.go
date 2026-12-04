@@ -625,6 +625,46 @@ func TestNativePixelDataStartingWithItemTagIsPreserved(t *testing.T) {
 	}
 }
 
+// TestLegacyTaglessInlineBinaryIsRejected pins the upgrade hazard from v1.1.0,
+// which wrote the Basic Offset Table length and the table, then one length and
+// payload per fragment, without Item tags or the Sequence Delimiter. Nothing in
+// that stream identifies it, so it must not be flattened into native pixels and
+// written back as a Part 10 file.
+func TestLegacyTaglessInlineBinaryIsRejected(t *testing.T) {
+	legacy := []byte{
+		0, 0, 0, 0, // empty Basic Offset Table
+		2, 0, 0, 0, 'A', 'A', // one fragment, no (FFFE,E000) Item tag
+	}
+	document := `{"7FE00010":{"vr":"OB","InlineBinary":"` +
+		base64.StdEncoding.EncodeToString(legacy) + `"}}`
+
+	_, err := FromJSON([]byte(document))
+	if err == nil || !strings.Contains(err.Error(), "v1.1.0") {
+		t.Fatalf("FromJSON() error = %v, want a v1.1.0 migration error", err)
+	}
+}
+
+// TestZeroFilledNativePixelDataIsNotMistakenForLegacy guards the other side of
+// that check: a native value can start with the same empty Basic Offset Table
+// length, but the zero length that follows is something v1.1.0 never wrote.
+func TestZeroFilledNativePixelDataIsNotMistakenForLegacy(t *testing.T) {
+	pixels := make([]byte, 16)
+	document := `{"7FE00010":{"vr":"OB","InlineBinary":"` +
+		base64.StdEncoding.EncodeToString(pixels) + `"}}`
+
+	ds, err := FromJSON([]byte(document))
+	if err != nil {
+		t.Fatalf("FromJSON() error = %v", err)
+	}
+	elem, ok := ds.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("round-tripped dataset has no Pixel Data")
+	}
+	if _, isFragment := fragmentSequenceOf(elem); isFragment {
+		t.Fatal("zero-filled native Pixel Data was treated as encapsulated")
+	}
+}
+
 // TestEncapsulatedInlineBinaryRecomputesOffsetTable verifies that the offset
 // table describes the encoded Item lengths rather than the stored values.
 //

@@ -183,6 +183,10 @@ func restoreEncapsulatedPixelData(ds *dataset.Dataset) (leftInline bool, err err
 			continue
 		}
 		if !isEncapsulatedInlineBinary(raw) {
+			if looksLikeLegacyEncapsulatedInlineBinary(raw) {
+				return false, fmt.Errorf("pixel data %s uses the tagless Item stream written by go-dicom v1.1.0; "+
+					"re-export it from the source DICOM with this version", pixelTag)
+			}
 			continue
 		}
 		// The writer normalizes a fragment sequence to OB (PS3.5 A.4), so an Item
