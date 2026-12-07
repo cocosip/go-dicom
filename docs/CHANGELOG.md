@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **imaging/transcode**: JPEG Lossless (`1.2.840.10008.1.2.4.57`) and JPEG Lossless SV1 (`1.2.840.10008.1.2.4.70`) accept 1-16 stored bits as PS3.5 Table 8.2.1-2 requires, instead of sharing JPEG Extended's 12-bit cap; a 16-bit Dataset no longer fails after the codec has already produced the frame.
 - **dicom/serialization**: a document with encapsulated Pixel Data and no File Meta is no longer assigned JPEG Baseline; the guess wrote a TransferSyntaxUID that did not describe the codestream (PS3.10 Table 7.1-1), and the writer now reports the missing syntax instead.
 - **dicom/serialization**: a native Pixel Data value whose first bytes coincide with the Basic Offset Table Item tag is kept inline instead of failing the document; its value is left without a transfer syntax, so a write cannot silently flatten a corrupt Item stream.
 - **dicom/serialization**: a v1.1.0 document whose encapsulated InlineBinary omits the Item tags is rejected with a migration error instead of being flattened into native Pixel Data and written back as a corrupt file.

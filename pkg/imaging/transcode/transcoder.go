@@ -851,7 +851,8 @@ func validateFrameInfoCompatibility(source, output codec.FrameInfo) error {
 }
 
 // validateBitDepthForSyntax enforces the bit-depth limits of the destination
-// transfer syntax (e.g. JPEG Baseline is 8-bit, PS3.5 A.4.1).
+// transfer syntax (e.g. JPEG Baseline is 8-bit, PS3.5 Table 8.2.1-1; lossless
+// JPEG carries 1-16 stored bits, PS3.5 Table 8.2.1-2).
 func validateBitDepthForSyntax(depth pixel.BitDepth, outputTS *transfer.Syntax) error {
 	if outputTS == nil {
 		return nil
@@ -861,9 +862,12 @@ func validateBitDepthForSyntax(depth pixel.BitDepth, outputTS *transfer.Syntax) 
 	case "1.2.840.10008.1.2.4.50", // JPEG Baseline (Process 1)
 		"1.2.840.10008.1.2.4.100", "1.2.840.10008.1.2.4.101", "1.2.840.10008.1.2.4.102":
 		maxStored, exactAlloc = 8, 8
-	case "1.2.840.10008.1.2.4.51", // JPEG Extended (Process 2 & 4)
-		"1.2.840.10008.1.2.4.57", "1.2.840.10008.1.2.4.70":
+	case "1.2.840.10008.1.2.4.51": // JPEG Extended (Process 2 & 4)
+		// PS3.5 Table 8.2.1-1: 8 bits, or 12 bits stored in 16 allocated.
 		maxStored = 12
+	case "1.2.840.10008.1.2.4.57", "1.2.840.10008.1.2.4.70": // JPEG Lossless (Process 14 / 14 SV1)
+		// PS3.5 Table 8.2.1-2: lossless JPEG is not limited to 12 bits.
+		maxStored = 16
 	case "1.2.840.10008.1.2.4.80", "1.2.840.10008.1.2.4.81", // JPEG-LS
 		"1.2.840.10008.1.2.4.90", "1.2.840.10008.1.2.4.91": // JPEG 2000
 		maxStored = 16

@@ -146,6 +146,24 @@ are no non-context wrappers and no constructor that bypasses `Manager`.
 Native-to-native conversion does not require a registered codec. Encapsulated
 input or output requires the matching compressed codec.
 
+## Bit Depth Validation
+
+After a codec encodes a frame, the transcoder checks the output `FrameInfo`
+against the destination transfer syntax. The limits follow PS3.5 Table 8.2.1-1
+for the lossy syntaxes and Table 8.2.1-2 for the lossless ones:
+
+| Destination syntax | Bits Stored |
+| --- | --- |
+| JPEG Baseline (`1.2.840.10008.1.2.4.50`, `.100`, `.101`, `.102`) | 8, with Bits Allocated 8 |
+| JPEG Extended (`1.2.840.10008.1.2.4.51`) | 12 |
+| JPEG Lossless (`1.2.840.10008.1.2.4.57`) and JPEG Lossless SV1 (`.70`) | 1-16 |
+| JPEG-LS (`1.2.840.10008.1.2.4.80`, `.81`) and JPEG 2000 (`.90`, `.91`) | 16 |
+
+Lossless JPEG is not limited to 12 bits: a 16-bit Dataset transcodes to
+`1.2.840.10008.1.2.4.57` or `.70` when the registered codec preserves the
+stored bit depth. Destination syntaxes not listed above (RLE, HTJ2K) are not
+restricted by this check.
+
 ## Registration
 
 Applications that use compressed transfer syntaxes must register their codec
