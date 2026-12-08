@@ -1055,19 +1055,13 @@ func (w *Writer) writeElementIn(elem element.Element, container *dataset.Dataset
 // byteSwapUnit returns the byte-swap unit for elem, or 0 when a value has no
 // multi-byte structure to convert.
 func (w *Writer) byteSwapUnit(elem element.Element, container *dataset.Dataset) int {
-	valueRepresentation := elem.ValueRepresentation()
-	if valueRepresentation == nil || valueRepresentation.ByteSwap() <= 1 {
-		return 0
+	// Encapsulated Pixel Data never reaches this function (fragments are written
+	// through their own walk events).
+	bitsAllocated := uint16(0)
+	if container != nil {
+		bitsAllocated = container.TryGetUInt16(tag.BitsAllocated, 0)
 	}
-	// Native Pixel Data: PS3.3 C.7.6.3.1.1 allows 32 Bits Allocated, and such a
-	// sample occupies two OW words. Encapsulated Pixel Data never reaches this
-	// function (fragments are written through their own walk events).
-	if container != nil && tag.PixelData.Equals(elem.Tag()) {
-		if bitsAllocated := container.TryGetUInt16(tag.BitsAllocated, 0); bitsAllocated > 8 && bitsAllocated%8 == 0 {
-			return int(bitsAllocated / 8)
-		}
-	}
-	return valueRepresentation.ByteSwap()
+	return element.ByteSwapUnit(elem, bitsAllocated)
 }
 
 // elementByteOrder returns the byte order to materialize for elem. Native Pixel
@@ -1087,9 +1081,14 @@ func sameByteOrder(a, b binary.ByteOrder) bool {
 	if b == nil {
 		b = binary.LittleEndian
 	}
-	probe := []byte{0x01, 0x02}
-	return a.Uint16(probe) == b.Uint16(probe)
+	return a.Uint16(byteOrderProbe[:]) == b.Uint16(byteOrderProbe[:])
 }
+
+// byteOrderProbe is the two-byte value sameByteOrder compares through the
+// binary.ByteOrder interface. A package-level array keeps it off the heap: a
+// per-call slice literal escapes and costs an allocation for every multi-byte
+// element written.
+var byteOrderProbe = [2]byte{0x01, 0x02}
 
 func (w *Writer) writeByteSwappedValue(buf buffer.ByteBuffer, valueLength uint32, swapUnit int) error {
 	const maxChunkSize uint32 = 1024 * 1024

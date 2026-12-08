@@ -6,6 +6,7 @@ package parser
 import (
 	"bytes"
 	"compress/flate"
+	"encoding/binary"
 	"errors"
 	"io"
 	"runtime"
@@ -124,6 +125,57 @@ func TestParseDuplicateTagLastWins(t *testing.T) {
 
 	if _, err := Parse(bytes.NewReader(file), WithStrictDuplicates(true)); err == nil {
 		t.Fatal("Parse(WithStrictDuplicates(true)) accepted a duplicate tag")
+	}
+}
+
+// TestParseDuplicateTagInsideSequenceItemFollowsDuplicatePolicy verifies that
+// the duplicate policy reaches sequence items: an item is a dataset, so a
+// repeated tag there obeys the same last-occurrence/strict rules as the top
+// level instead of aborting the parse unconditionally.
+func TestParseDuplicateTagInsideSequenceItemFollowsDuplicatePolicy(t *testing.T) {
+	var item bytes.Buffer
+	writeExplicitStringElement(&item, tag.PatientName, "PN", []byte("FIRST^NAME"))
+	writeExplicitStringElement(&item, tag.PatientName, "PN", []byte("SECOND^NAM"))
+
+	var sequence bytes.Buffer
+	_ = binary.Write(&sequence, binary.LittleEndian, uint16(0xFFFE))
+	_ = binary.Write(&sequence, binary.LittleEndian, uint16(0xE000))
+	_ = binary.Write(&sequence, binary.LittleEndian, uint32(0xFFFFFFFF))
+	sequence.Write(item.Bytes())
+	_ = binary.Write(&sequence, binary.LittleEndian, uint16(0xFFFE))
+	_ = binary.Write(&sequence, binary.LittleEndian, uint16(0xE00D))
+	_ = binary.Write(&sequence, binary.LittleEndian, uint32(0))
+
+	var seqElement bytes.Buffer
+	_ = binary.Write(&seqElement, binary.LittleEndian, tag.ReferencedImageSequence.Group())
+	_ = binary.Write(&seqElement, binary.LittleEndian, tag.ReferencedImageSequence.Element())
+	seqElement.WriteString("SQ")
+	seqElement.Write([]byte{0x00, 0x00})
+	_ = binary.Write(&seqElement, binary.LittleEndian, uint32(0xFFFFFFFF))
+	seqElement.Write(sequence.Bytes())
+	_ = binary.Write(&seqElement, binary.LittleEndian, uint16(0xFFFE))
+	_ = binary.Write(&seqElement, binary.LittleEndian, uint16(0xE0DD))
+	_ = binary.Write(&seqElement, binary.LittleEndian, uint32(0))
+
+	file := newExplicitFile(seqElement.Bytes())
+	result, err := Parse(bytes.NewReader(file))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	seq, err := result.Dataset.GetSequence(tag.ReferencedImageSequence)
+	if err != nil {
+		t.Fatalf("GetSequence() error = %v", err)
+	}
+	if seq.Count() != 1 {
+		t.Fatalf("sequence items = %d, want 1", seq.Count())
+	}
+	value, ok := seq.GetItem(0).GetString(tag.PatientName)
+	if !ok || value != "SECOND^NAM" {
+		t.Fatalf("item PatientName = %q (ok=%v), want the last occurrence", value, ok)
+	}
+
+	if _, err := Parse(bytes.NewReader(file), WithStrictDuplicates(true)); err == nil {
+		t.Fatal("Parse(WithStrictDuplicates(true)) accepted a duplicate tag inside a sequence item")
 	}
 }
 

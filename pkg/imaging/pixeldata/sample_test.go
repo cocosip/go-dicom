@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"slices"
 	"strings"
 	"testing"
 
@@ -364,4 +365,133 @@ func littleEndian32(value uint32) []byte {
 	data := make([]byte, 4)
 	binary.LittleEndian.PutUint32(data, value)
 	return data
+}
+
+// TestDataForEachStoredSample pins the grayscale-only stored sample iterator:
+// row-major coordinates, stored-bit decoding, one frame at a time, and a clear
+// error for the layouts it does not serve (multi-sample color, encapsulated
+// data, a frame that is not there).
+func TestDataForEachStoredSample(t *testing.T) {
+	type hit struct {
+		x, y  int
+		value int64
+	}
+	collect := func(t *testing.T, pd *Data, frame int) []hit {
+		t.Helper()
+		var hits []hit
+		if err := pd.ForEachStoredSample(frame, func(x, y int, value int64) {
+			hits = append(hits, hit{x: x, y: y, value: value})
+		}); err != nil {
+			t.Fatalf("ForEachStoredSample(%d) error = %v", frame, err)
+		}
+		return hits
+	}
+
+	t.Run("row major coordinates and values", func(t *testing.T) {
+		pd, err := NewFromBytes(&Info{
+			Width: 3, Height: 2, NumberOfFrames: 1,
+			BitsAllocated: 8, BitsStored: 8, HighBit: 7,
+			SamplesPerPixel: 1, PixelRepresentation: pixel.UnsignedPixels,
+			PhotometricInterpretation: pixel.Monochrome2,
+		}, []byte{10, 20, 30, 40, 50, 60})
+		if err != nil {
+			t.Fatalf("NewFromBytes() error = %v", err)
+		}
+
+		want := []hit{
+			{x: 0, y: 0, value: 10}, {x: 1, y: 0, value: 20}, {x: 2, y: 0, value: 30},
+			{x: 0, y: 1, value: 40}, {x: 1, y: 1, value: 50}, {x: 2, y: 1, value: 60},
+		}
+		if got := collect(t, pd, 0); !slices.Equal(got, want) {
+			t.Fatalf("samples = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("signed samples are sign extended", func(t *testing.T) {
+		data := append(littleEndian16(0x07FF), littleEndian16(0x0800)...)
+		pd, err := NewFromBytes(&Info{
+			Width: 2, Height: 1, NumberOfFrames: 1,
+			BitsAllocated: 16, BitsStored: 12, HighBit: 11,
+			SamplesPerPixel: 1, PixelRepresentation: pixel.SignedPixels,
+			PhotometricInterpretation: pixel.Monochrome2,
+		}, data)
+		if err != nil {
+			t.Fatalf("NewFromBytes() error = %v", err)
+		}
+
+		want := []hit{{x: 0, y: 0, value: 2047}, {x: 1, y: 0, value: -2048}}
+		if got := collect(t, pd, 0); !slices.Equal(got, want) {
+			t.Fatalf("samples = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("iterates only the requested frame", func(t *testing.T) {
+		pd, err := NewFromBytes(&Info{
+			Width: 2, Height: 1, NumberOfFrames: 2,
+			BitsAllocated: 8, BitsStored: 8, HighBit: 7,
+			SamplesPerPixel: 1, PixelRepresentation: pixel.UnsignedPixels,
+			PhotometricInterpretation: pixel.Monochrome2,
+		}, []byte{1, 2, 3, 4})
+		if err != nil {
+			t.Fatalf("NewFromBytes() error = %v", err)
+		}
+
+		want := []hit{{x: 0, y: 0, value: 3}, {x: 1, y: 0, value: 4}}
+		if got := collect(t, pd, 1); !slices.Equal(got, want) {
+			t.Fatalf("frame 1 samples = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("rejects multi-sample color frames", func(t *testing.T) {
+		pd, err := NewFromBytes(&Info{
+			Width: 2, Height: 1, NumberOfFrames: 1,
+			BitsAllocated: 8, BitsStored: 8, HighBit: 7,
+			SamplesPerPixel: 3, PixelRepresentation: pixel.UnsignedPixels,
+			PlanarConfiguration:       pixel.InterleavedPlanar,
+			PhotometricInterpretation: pixel.RGBPhotometric,
+		}, []byte{1, 2, 3, 4, 5, 6})
+		if err != nil {
+			t.Fatalf("NewFromBytes() error = %v", err)
+		}
+
+		err = pd.ForEachStoredSample(0, func(int, int, int64) {
+			t.Fatal("visit was called for a multi-sample frame")
+		})
+		if err == nil || !strings.Contains(err.Error(), "one sample per pixel") {
+			t.Fatalf("ForEachStoredSample() error = %v, want a one-sample-per-pixel error", err)
+		}
+	})
+
+	t.Run("rejects encapsulated data", func(t *testing.T) {
+		pd, err := NewFromBytes(&Info{
+			Width: 1, Height: 1, NumberOfFrames: 1,
+			BitsAllocated: 8, BitsStored: 8, HighBit: 7,
+			SamplesPerPixel: 1, PixelRepresentation: pixel.UnsignedPixels,
+			PhotometricInterpretation: pixel.Monochrome2,
+		}, []byte{7})
+		if err != nil {
+			t.Fatalf("NewFromBytes() error = %v", err)
+		}
+		pd.Info.Encapsulated = true
+
+		if err := pd.ForEachStoredSample(0, func(int, int, int64) {}); err == nil {
+			t.Fatal("ForEachStoredSample() accepted encapsulated data")
+		}
+	})
+
+	t.Run("rejects a frame that is not there", func(t *testing.T) {
+		pd, err := NewFromBytes(&Info{
+			Width: 1, Height: 1, NumberOfFrames: 1,
+			BitsAllocated: 8, BitsStored: 8, HighBit: 7,
+			SamplesPerPixel: 1, PixelRepresentation: pixel.UnsignedPixels,
+			PhotometricInterpretation: pixel.Monochrome2,
+		}, []byte{7})
+		if err != nil {
+			t.Fatalf("NewFromBytes() error = %v", err)
+		}
+
+		if err := pd.ForEachStoredSample(1, func(int, int, int64) {}); err == nil {
+			t.Fatal("ForEachStoredSample(1) accepted an out-of-range frame")
+		}
+	})
 }

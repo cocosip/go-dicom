@@ -279,6 +279,11 @@ func TestNumericContentItemWithQualifier(t *testing.T) {
 	if err := item.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v, want nil", err)
 	}
+	// The accessor must agree with Validate instead of reporting the empty
+	// Type 2 sequence as corruption.
+	if value, err := item.GetNumeric(); value != nil || err != nil {
+		t.Fatalf("GetNumeric() = (%v, %v), want (nil, nil) for an empty Measured Value Sequence", value, err)
+	}
 
 	tooMany := dataset.NewSequenceWithItems(tag.MeasuredValueSequence, []*dataset.Dataset{
 		NewMeasuredValue(1, NewCodeItem("mm", "UCUM", "millimeter")).Dataset(),

@@ -5,7 +5,7 @@
 
 - `pkg/` contains the library code by domain (`pkg/dicom`, `pkg/imaging`, `pkg/network`, `pkg/io`, `pkg/printing`, `pkg/sr`, `pkg/media`, `pkg/logging`).
 - `cmd/` contains CLI tools such as `dicominfo`, `dicomdump`, and `dicom2json`.
-- `examples/` holds runnable samples.
+- `examples/` holds runnable samples. They are not tested packages: examples carry no `*_test.go`, and CI only builds them (`go build ./...`).
 - `test-data/` stores sample DICOM files used by tests and manual checks.
 - `tools/` contains code generators for tags, dictionaries, and UID data.
 
@@ -13,11 +13,11 @@ Generated tables and lookup data should be updated with the relevant tool, not b
 
 ## Build, Test, and Development Commands
 
-- `go build ./...` builds all packages and commands.
-- `go test ./cmd/... ./examples/... ./pkg/... ./tools/...` runs the full unit test suite.
-- `go test -v -race -coverprofile=coverage.txt -covermode=atomic ./cmd/... ./examples/... ./pkg/... ./tools/...` matches CI coverage and race checks.
+- `go build ./...` builds the library, the commands and the `examples/` samples.
+- `go test ./cmd/... ./pkg/... ./tools/...` runs the full unit test suite.
+- `go test -v -race -coverprofile=coverage.txt -covermode=atomic ./cmd/... ./pkg/... ./tools/...` matches CI coverage and race checks.
 - `golangci-lint run` runs the configured linter set from `.golangci.yml`.
-- `go test -bench='.' -benchmem ./pkg/dicom/...` runs the main benchmark suite.
+- `go test -bench='.' -benchmem -run='^$' ./pkg/dicom/... ./pkg/io/... ./pkg/imaging/...` runs the main benchmark suite (the same command CI uses).
 
 For focused debugging, run a package or test name directly, for example `go test -v ./pkg/dicom/parser -run TestMultiFrame`.
 

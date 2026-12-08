@@ -8,7 +8,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
-	"math"
 	"time"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/codec"
@@ -20,7 +19,6 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
 	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
-	"github.com/cocosip/go-dicom/pkg/io/buffer"
 	"github.com/cocosip/go-dicom/pkg/logging"
 )
 
@@ -98,16 +96,12 @@ func WithPixelDataWriteMode(mode pixeldata.VRMode) Option {
 	}
 }
 
-func validPixelDataVRMode(mode pixeldata.VRMode) bool {
-	return mode == pixeldata.PixelDataCompatible || mode == pixeldata.PixelDataStandard
-}
-
 func (t *Transcoder) validatePixelDataReadVR(
 	ctx context.Context,
 	ds *dataset.Dataset,
 	syntax *transfer.Syntax,
 ) error {
-	if !validPixelDataVRMode(t.pixelDataReadMode) {
+	if !t.pixelDataReadMode.Valid() {
 		return fmt.Errorf("unsupported Pixel Data VR mode: %d", t.pixelDataReadMode)
 	}
 	if ds == nil || syntax == nil {
@@ -751,7 +745,7 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 		frameFragments = append(frameFragments, frameData)
 	}
 
-	fragSeq, err := buildFragmentSequence(frameFragments, frameInfo.BitDepth.BitsAllocated, t.pixelDataWriteMode)
+	fragSeq, err := pixeldata.FragmentSequence(frameFragments, frameInfo.BitDepth.BitsAllocated, t.pixelDataWriteMode)
 	if err != nil {
 		return nil, err
 	}
@@ -987,86 +981,6 @@ func frameLen(ctx context.Context, pixelData codec.FrameSource, frame int) (int,
 	}
 	data, err := pixelData.Frame(ctx, frame)
 	return len(data), err
-}
-
-// buildFragmentSequence creates a fragment sequence from per-frame compressed data,
-// populating the Basic Offset Table.
-//
-// VR Selection according to DICOM standard:
-//   - For encapsulated (compressed) pixel data, DICOM Part 5 Section 8.2 specifies
-//     that VR should always be OB (Other Byte), regardless of BitsAllocated.
-//   - For native (uncompressed) pixel data, VR is selected based on BitsAllocated:
-//     OB for <=8 bits, OW for >8 bits.
-//
-// Parameters:
-//   - frames: Per-frame compressed data
-//   - bitsAllocated: Bits allocated per pixel
-//   - mode: Controls VR selection. Standard mode uses OB; compatibility mode
-//     uses OW for multi-byte compressed payloads to interoperate with
-//     non-standard writers. The payload remains an opaque byte stream.
-func buildFragmentSequence(frames [][]byte, bitsAllocated uint16, mode pixeldata.VRMode) (element.Element, error) {
-	if len(frames) == 0 {
-		return nil, fmt.Errorf("no frame data provided for fragment sequence")
-	}
-	if !validPixelDataVRMode(mode) {
-		return nil, fmt.Errorf("unsupported Pixel Data write VR mode: %d", mode)
-	}
-
-	// Build Basic Offset Table
-	// According to DICOM standard, Basic Offset Table should contain at least one offset (0x00000000) for single-frame,
-	// and all frame offsets for multi-frame images.
-	var offsets []uint32
-	var runningOffset uint32
-	for i, frame := range frames {
-		offsets = append(offsets, runningOffset)
-
-		paddedSize := len(frame)
-		if paddedSize%2 != 0 {
-			paddedSize++
-		}
-		if uint64(paddedSize) > uint64(math.MaxUint32-8) {
-			return nil, fmt.Errorf("fragment too large to represent in BOT at frame %d", i)
-		}
-		padded := uint32(paddedSize)
-		if runningOffset > math.MaxUint32-8-padded {
-			return nil, fmt.Errorf("fragment offset overflow at frame %d", i)
-		}
-		runningOffset += 8 + padded
-	}
-
-	if mode == pixeldata.PixelDataStandard {
-		// According to DICOM Part 5 Section 8.2:
-		// "If sent in an Encapsulated Format (i.e., other than the Native Format)
-		//  the Value Representation OB is used."
-		// This is the recommended and standard-compliant mode.
-		obf := element.NewOtherByteFragment(tag.PixelData)
-		for _, frame := range frames {
-			obf.AddFragment(buffer.NewMemory(frame))
-		}
-		obf.SetOffsetTable(offsets)
-		return obf, nil
-	}
-
-	// Compatibility mode selects VR based on Bits Allocated. This may be needed
-	// to interoperate with non-standard writers such as fo-dicom versions that
-	// emit OW for multi-byte encapsulated data. The fragments remain opaque
-	// compressed bytes; their contents are never word-swapped.
-	if bitsAllocated <= 8 {
-		obf := element.NewOtherByteFragment(tag.PixelData)
-		for _, frame := range frames {
-			obf.AddFragment(buffer.NewMemory(frame))
-		}
-		obf.SetOffsetTable(offsets)
-		return obf, nil
-	}
-
-	// BitsAllocated > 8: use OW
-	owf := element.NewOtherWordFragment(tag.PixelData)
-	for _, frame := range frames {
-		owf.AddFragment(buffer.NewMemory(frame))
-	}
-	owf.SetOffsetTable(offsets)
-	return owf, nil
 }
 
 // extractUncompressedFrame extracts a single frame from uncompressed pixel data.

@@ -152,8 +152,7 @@ You can verify the written file using:
 
 ```bash
 cd ../read_dicom
-# Update main.go to point to output.dcm
-go run main.go
+go run main.go ../write_dicom/output.dcm
 ```
 
 ### Using dcmdump (DCMTK)

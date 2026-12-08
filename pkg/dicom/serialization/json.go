@@ -68,6 +68,10 @@ type jsonWriter struct {
 	// hasExtendedOffsetTable reports whether the root dataset carries an Extended
 	// Offset Table, which makes a non-empty Basic Offset Table invalid (PS3.5 A.4).
 	hasExtendedOffsetTable bool
+
+	// bitsAllocated is the Bits Allocated of the dataset currently being written,
+	// used to convert native Pixel Data in sample-sized units.
+	bitsAllocated uint16
 }
 
 // buildPixelDataURI returns the BulkDataURI that replaces Pixel Data, or "" when
@@ -159,6 +163,10 @@ func (w *jsonWriter) writeDatasetAt(ds *dataset.Dataset, root bool) error {
 	previousExtendedOffsetTable := w.hasExtendedOffsetTable
 	w.hasExtendedOffsetTable = hasExtendedOffsetTable(ds)
 	defer func() { w.hasExtendedOffsetTable = previousExtendedOffsetTable }()
+
+	previousBitsAllocated := w.bitsAllocated
+	w.bitsAllocated = ds.TryGetUInt16(tag.BitsAllocated, 0)
+	defer func() { w.bitsAllocated = previousBitsAllocated }()
 
 	// Start object
 	w.buf.WriteString("{")
@@ -749,7 +757,11 @@ func (w *jsonWriter) writeAttributeTag(elem element.Element) error {
 // bytes are emitted unchanged: PS3.18 F.2.7 defines InlineBinary as the base64
 // encoding of the PS3.5-encoded Value Field, and reordering those bytes would
 // corrupt them.
-func littleEndianBinary(elem element.Element, data []byte) []byte {
+//
+// bitsAllocated is the containing dataset's Bits Allocated. Native Pixel Data is
+// converted in sample-sized units, so a 32-bit sample (two OW words) is not
+// swapped one word at a time.
+func littleEndianBinary(elem element.Element, data []byte, bitsAllocated uint16) []byte {
 	if v := elem.ValueRepresentation(); v != nil {
 		switch v.Code() {
 		case vr.CodeOB, vr.CodeUN:
@@ -760,10 +772,7 @@ func littleEndianBinary(elem element.Element, data []byte) []byte {
 	if !known || order != binary.BigEndian {
 		return data
 	}
-	unit := 1
-	if v := elem.ValueRepresentation(); v != nil {
-		unit = v.UnitSize()
-	}
+	unit := element.ByteSwapUnit(elem, bitsAllocated)
 	if unit <= 1 || len(data) < unit {
 		return data
 	}
@@ -802,7 +811,7 @@ func (w *jsonWriter) writeOther(elem element.Element) error {
 	if err != nil {
 		return fmt.Errorf("write %s value: %w", elem.Tag(), err)
 	}
-	data = littleEndianBinary(elem, data)
+	data = littleEndianBinary(elem, data, w.bitsAllocated)
 	return w.writeInlineBinary(data)
 }
 

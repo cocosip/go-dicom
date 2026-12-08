@@ -1517,6 +1517,34 @@ func BenchmarkReadTag(b *testing.B) {
 	}
 }
 
+// TestSkipReadDeductsEnclosingBoundsOnce guards the non-seekable skip path:
+// reading through the *io.LimitedReader chain already decrements every enclosing
+// bound, so skipRead must not deduct the skipped bytes a second time. A double
+// deduction makes the bounded item loops exit early and parses the rest of the
+// item as elements of the parent dataset.
+func TestSkipReadDeductsEnclosingBoundsOnce(t *testing.T) {
+	ctx := newParseContext()
+	ctx.reader = bytes.NewReader(make([]byte, 64))
+
+	err := ctx.withBoundedReader(40, func(outer *io.LimitedReader) error {
+		return ctx.withBoundedReader(30, func(inner *io.LimitedReader) error {
+			if err := ctx.skipRead(20); err != nil {
+				return err
+			}
+			if inner.N != 10 {
+				t.Fatalf("inner bound after skipRead(20) = %d, want 10", inner.N)
+			}
+			if outer.N != 20 {
+				t.Fatalf("outer bound after skipRead(20) = %d, want 20", outer.N)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatalf("skipRead inside bounded readers: %v", err)
+	}
+}
+
 func BenchmarkReadElement(b *testing.B) {
 	// Create element data (PatientName with value "Doe^John")
 	buf := bytes.NewBuffer(nil)

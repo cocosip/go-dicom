@@ -60,4 +60,15 @@ func TestPersonNameComponentGroups(t *testing.T) {
 			t.Fatalf("GetAllComponents()[1] = %+v, want Family=E Given=F", all[1])
 		}
 	})
+
+	t.Run("GetAllComponents reports an undecodable value instead of a nil entry", func(t *testing.T) {
+		elem := element.NewPersonName(tag.PatientName, []string{"A^B", ""})
+		all, err := elem.GetAllComponents()
+		if err == nil {
+			t.Fatalf("GetAllComponents() = %v, want an error for the empty value", all)
+		}
+		if all != nil {
+			t.Fatalf("GetAllComponents() returned %d entries alongside the error, want none", len(all))
+		}
+	})
 }

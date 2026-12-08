@@ -10,6 +10,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **media**: `AEPathComponent` turns an AE title into a single safe path component for a storage layout. Only letters, digits, `-` and `_` survive, every other character (separators, dots, control characters) becomes `_`, an empty title becomes `unknown_ae`, a Windows device name gets a trailing `_`, and the result is capped at the 16-byte AE limit (PS3.5 6.2). The C-STORE SCP example now uses it to name per-AE directories instead of carrying its own copy.
+
+### Fixed
+
+- **dicom/parser**: skipping a large value on a non-seekable stream deducted the skipped bytes twice from every enclosing length bound (the read through the `io.LimitedReader` chain already decrements them), so the remainder of the item was parsed as elements of the parent dataset. Only the buffered seek path, which bypasses that chain, adjusts the bounds now.
+- **dicom/parser**: the duplicate-tag policy (`WithStrictDuplicates`, otherwise last occurrence wins) now applies inside sequence items too; a repeated tag in an item used to abort the parse regardless of the option. The same path also applies `WithVMValidation`, so the option's "every parsed element" promise now holds inside items as well.
+- **dicom/dataset**: `Clone`, `DeepClone` and `DeepCloneChecked` read the sorted-tag cache without holding `cacheMu`, racing a concurrent `Elements`/`Tags` call that builds it; the cache is now snapshotted under the lock.
+- **dicom/sr**: `ContentItem.GetNumeric` reports the empty Measured Value Sequence that `Validate` accepts as `(nil, nil)` (no measured value, see `GetNumericQualifier`) instead of `ErrEmptySequence`.
+- **network/service**: an A-RELEASE-RQ that arrives while an inbound operation is still running cancels that operation before draining handlers. Without it, a C-GET handler waiting for a C-STORE-RSP (delivered only by the receive loop doing the drain) stalled the release for `handlerShutdownTimeout` and the response was dropped.
+- **network/service**: a refusal response (0x0122/0xA900) is queued like any other outbound message instead of being written on the receive goroutine, so a slow write can no longer stop the loop from reading responses other operations wait for.
+- **dicom/element**: `PersonName.GetAllComponents` reports an undecodable (empty) value as an error instead of leaving a nil entry in the result slice.
+- **dicom/serialization**: JSON/XML InlineBinary converts native Pixel Data in sample-sized units, so a 32-bit big-endian sample (two OW words) is not swapped one word at a time.
+
+### Changed
+
+- **dicom/writer**: sequence-item and delimiter tags come from the `tag` constants instead of a fresh `tag.New(0xFFFE, ...)` per item, fragment and delimiter; the byte-order probe used for every multi-byte element no longer escapes to the heap.
+- **imaging/pixeldata**: `WindowTo8bit` builds the window transform directly; the one-caller `applyWindowTo8bitWithModality` layer with its always-nil modality and hard-coded LINEAR function is gone. `FragmentSequence` is now the single Basic Offset Table / fragment builder (transcoding uses it), and `ForEachStoredSample` lets rendering walk stored samples without a per-frame mask or a validated `Sample` call per pixel. The iterator serves single-sample frames (grayscale and palette) and reports an error for multi-sample color, whose sample order depends on Planar Configuration (PS3.3 C.7.6.3.1.3); color frames keep going through the color conversion pipeline, which handles interleaved and planar layouts.
+- **imaging/pixeldata**: `VRMode.Valid` is the single place that decides whether a Pixel Data VR mode is supported; the dataset reader, `FragmentSequence` and the transcoder options all asked separately.
+- **examples**: the unreferenced `gen_samples` example is removed, and `dicom_to_image` no longer extracts the pixel data twice.
+- **examples (policy)**: `examples/` holds runnable samples, not tested packages. The example unit tests are removed, and CI/release workflows build the samples instead of running tests for them.
+
+### Removed
+
+- **network/association**: `FromAAssociateAC`. An A-ASSOCIATE-AC does not carry the requestor's proposals (PS3.8 Table 9-18), so the decoder could only return an `Association` that violates its own contract — empty `AbstractSyntax`, no `AcceptedRole`, and no check of results, transfer-syntax counts or role grants against what was proposed. `FromAAssociateRQ` followed by `ApplyAAssociateAC` is the standard-conformant path and is what the client uses.
+- **imaging/pixeldata**: `Data.MaskPadding`, which implemented the padding rule a second time and returned a full copy of every frame. `PaddingMask` is the single rule; a caller that needs zeroed samples zeroes the ones the mask marks.
+
+## [v1.2.1] - 2026-12-07
+
+### Fixed
+
+- **imaging/transcode**: JPEG Lossless (`1.2.840.10008.1.2.4.57`) and JPEG Lossless SV1 (`1.2.840.10008.1.2.4.70`) accept 1-16 stored bits as PS3.5 Table 8.2.1-2 requires, instead of sharing JPEG Extended's 12-bit cap; a 16-bit Dataset no longer fails after the codec has already produced the frame.
+
+## [v1.2.0] - 2026-12-04
+
+### Added
+
 - **dicom/serialization**: `WithBinaryValueMode(BulkDataURIPixelData)` with `WithBulkDataBaseURL` (and the XML equivalents `WithXMLBinaryValueMode`/`WithXMLBulkDataBaseURL`) emit a PS3.18 F.2.6 BulkDataURI for top-level Pixel Data instead of embedding it. `WithTransferSyntax`/`WithXMLTransferSyntax` select the transfer syntax a document read without File Meta gets.
 
 ### Changed
@@ -19,7 +55,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **imaging/transcode**: JPEG Lossless (`1.2.840.10008.1.2.4.57`) and JPEG Lossless SV1 (`1.2.840.10008.1.2.4.70`) accept 1-16 stored bits as PS3.5 Table 8.2.1-2 requires, instead of sharing JPEG Extended's 12-bit cap; a 16-bit Dataset no longer fails after the codec has already produced the frame.
 - **dicom/serialization**: a document with encapsulated Pixel Data and no File Meta is no longer assigned JPEG Baseline; the guess wrote a TransferSyntaxUID that did not describe the codestream (PS3.10 Table 7.1-1), and the writer now reports the missing syntax instead.
 - **dicom/serialization**: a native Pixel Data value whose first bytes coincide with the Basic Offset Table Item tag is kept inline instead of failing the document; its value is left without a transfer syntax, so a write cannot silently flatten a corrupt Item stream.
 - **dicom/serialization**: a v1.1.0 document whose encapsulated InlineBinary omits the Item tags is rejected with a migration error instead of being flattened into native Pixel Data and written back as a corrupt file.
@@ -111,13 +146,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [v0.9.0] - 2026-11-09
 
-### Fixed
-
-- **network**: harden DIMSE validation, inbound request tracking, association negotiation, and graceful-shutdown edge cases.
-- **parsing, imaging, and anonymization**: correct DICOM conformance issues found in the successive audit passes, including malformed-input tolerance, element handling, character encoding, LUT/rendering, and anonymizer behavior.
-
-## [v0.8.4] - 2026-11-07
-
 ### Added
 
 - **network/client**: `AddStoragePresentationContexts`, `AddStoragePresentationContextsByCategory`, and `AddPresentationContexts` to declare Storage SOP Classes with the SCP role before connecting, plus the shared `PresentationContextSpec` type with `NewPresentationContextSpec`, `StoragePresentationContextSpecs`, and `StoragePresentationContextSpecsFor` factories.
@@ -134,6 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **network**: harden DIMSE validation, inbound request tracking, association negotiation, and graceful-shutdown edge cases.
+- **parsing, imaging, and anonymization**: correct DICOM conformance issues found in the successive audit passes, including malformed-input tolerance, element handling, character encoding, LUT/rendering, and anonymizer behavior.
 - **network/client**: C-GET no longer reports success while delivering zero instances when storage sub-operations cannot be sent back to the requestor.
 - **network**: reject malformed DIMSE command sets with zero or duplicate request Message IDs, invalid priorities, or inconsistent dataset flags.
 - **network**: validate association implementation identity and negotiated PDU length accounting before transmission.

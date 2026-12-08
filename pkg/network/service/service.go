@@ -487,9 +487,9 @@ func (s *Service) supportsSOPClass(sopClassUID string) bool {
 // was sent. DIMSE-N requests are exempt: their command SOP Class need not match
 // the presentation context (PS3.7 10.1). C-ECHO is exempt because its response
 // Status is always Success (PS3.7 9.3.5.2).
-func (s *Service) rejectCRequestForPresentationContext(ctx context.Context, pc *association.PresentationContext, req dimse.Request) (bool, error) {
+func (s *Service) rejectCRequestForPresentationContext(ctx context.Context, pc *association.PresentationContext, req dimse.Request) bool {
 	if pc == nil {
-		return false, nil
+		return false
 	}
 
 	var sopClassUID string
@@ -516,20 +516,44 @@ func (s *Service) rejectCRequestForPresentationContext(ctx context.Context, pc *
 			return dimse.NewCGetResponseFromRequest(r, st)
 		}
 	default:
-		return false, nil
+		return false
 	}
 
 	sopClassUID = trimSOPClassUID(sopClassUID)
 	if sopClassUID == "" {
-		return false, nil
+		return false
 	}
 	if !s.supportsSOPClass(sopClassUID) {
-		return true, s.Send(ctx, respond(status.RefusedSOPClassNotSupported))
+		s.sendRefusal(ctx, respond(status.RefusedSOPClassNotSupported))
+		return true
 	}
 	if abstractSyntax := trimSOPClassUID(pc.AbstractSyntax); abstractSyntax != "" && abstractSyntax != sopClassUID {
-		return true, s.Send(ctx, respond(status.ErrorDataSetDoesNotMatchSOPClass))
+		s.sendRefusal(ctx, respond(status.ErrorDataSetDoesNotMatchSOPClass))
+		return true
 	}
-	return false, nil
+	return false
+}
+
+// sendRefusal writes a refusal response without blocking the receive loop.
+// Refusals are produced on the receive goroutine, so a slow or stalled write
+// there would keep the loop from reading the responses other operations are
+// waiting for; the write is therefore queued like any other outbound message.
+func (s *Service) sendRefusal(ctx context.Context, response dimse.Response) {
+	go func() {
+		if err := s.Send(ctx, response); err != nil {
+			observability.EmitSlog(ctx, "network.service", observability.LogRecord{
+				Level:   observability.LevelWarn,
+				Message: fmt.Sprintf("failed to send refusal for command 0x%04X: %v", response.CommandField(), err),
+				Event: observability.Event{
+					Timestamp: time.Now(),
+					Kind:      observability.EventRequestFailed,
+					Direction: observability.DirectionInbound,
+					Outcome:   observability.OutcomeFailure,
+					Error:     err,
+				},
+			})
+		}
+	}()
 }
 
 // GetState returns the current state of the service.

@@ -28,7 +28,10 @@ func TestCommandHasDataset(t *testing.T) {
 			t.Fatalf("failed to write CommandDataSetType: %v", err)
 		}
 
-		hasData := new(Service).commandHasDataset(command.Bytes())
+		hasData, err := new(Service).inspectCommandHasDataset(command.Bytes())
+		if err != nil {
+			t.Fatalf("inspectCommandHasDataset() error = %v", err)
+		}
 		if hasData {
 			t.Fatal("expected no dataset to be present")
 		}
@@ -53,7 +56,10 @@ func TestCommandHasDataset(t *testing.T) {
 	})
 
 	t.Run("truncated command data returns error", func(t *testing.T) {
-		hasData := new(Service).commandHasDataset([]byte{0x00, 0x00, 0x00})
+		hasData, err := new(Service).inspectCommandHasDataset([]byte{0x00, 0x00, 0x00})
+		if err == nil {
+			t.Fatal("expected truncated command data to be reported as an error")
+		}
 		if hasData {
 			t.Fatal("expected malformed command data to be treated as not having a dataset")
 		}

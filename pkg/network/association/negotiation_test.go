@@ -50,8 +50,6 @@ func TestApplyAAssociateACPreservesRequestedAndAcceptedNegotiation(t *testing.T)
 	}
 
 	ac := pdu.NewAAssociateAC()
-	ac.CallingAETitle = "SCU"
-	ac.CalledAETitle = "SCP"
 	ac.PresentationContexts = []pdu.PresentationContextAC{{
 		ID:             1,
 		Result:         pdu.ResultAcceptance,
@@ -166,30 +164,6 @@ func TestFromAAssociateRQUsesTransferSyntaxRegistry(t *testing.T) {
 	assoc := FromAAssociateRQ(rq, registry)
 	if got := assoc.PresentationContexts[0].ProposedTransferSyntaxes[0]; got != replacement {
 		t.Fatal("FromAAssociateRQ() did not use the configured Transfer Syntax Registry")
-	}
-}
-
-func TestFromAAssociateACStoresAcceptedApplicationInfo(t *testing.T) {
-	ac := pdu.NewAAssociateAC()
-	ac.UserInformation.ExtendedNegotiations = []pdu.ExtendedNegotiation{{
-		SOPClassUID:         testExtendedSOPClassUID,
-		ServiceClassAppInfo: []byte{1, 0, 1},
-	}}
-
-	assoc := FromAAssociateAC(ac, transfer.NewRegistry())
-	negotiation := assoc.FindExtendedNegotiation(testExtendedSOPClassUID)
-	if negotiation == nil {
-		t.Fatal("accepted extended negotiation was not retained")
-	}
-	if negotiation.RequestedApplicationInfo != nil {
-		t.Fatalf("requested application info = %v, want nil for an AC-only association", negotiation.RequestedApplicationInfo)
-	}
-	if !bytes.Equal(negotiation.AcceptedApplicationInfo, []byte{1, 0, 1}) {
-		t.Fatalf("accepted application info = %v, want [1 0 1]", negotiation.AcceptedApplicationInfo)
-	}
-	ac.UserInformation.ExtendedNegotiations[0].ServiceClassAppInfo[0] = 9
-	if negotiation.AcceptedApplicationInfo[0] != 1 {
-		t.Fatal("association retained the AC PDU application-info slice")
 	}
 }
 

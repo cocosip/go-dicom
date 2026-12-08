@@ -879,27 +879,24 @@ func (img *DicomImage) renderFrameImage(ctx context.Context, frame int, applyLeg
 // pipeline LUT from mapping padding to a visible gray.
 func maskGrayscalePadding(rendered image.Image, pd *pixeldata.Data, frame int) image.Image {
 	gray, ok := rendered.(*image.Gray)
-	if !ok || pd.Info.PixelPaddingValue == nil || pd.Info.SamplesPerPixel != 1 {
-		return rendered
-	}
-	mask, err := pd.PaddingMask(frame)
-	if err != nil {
+	if !ok || pd == nil || pd.Info == nil || pd.Info.PixelPaddingValue == nil || pd.Info.SamplesPerPixel != 1 {
 		return rendered
 	}
 	width, height := gray.Bounds().Dx(), gray.Bounds().Dy()
 	if width <= 0 || height <= 0 {
 		return rendered
 	}
-	for index, padded := range mask {
-		if !padded {
-			continue
+	// Walk the stored samples instead of building a per-frame bool mask: the
+	// mask copy is as large as the frame and this path runs on every render.
+	_ = pd.ForEachStoredSample(frame, func(x, y int, value int64) {
+		if !pd.IsPaddingSample(value) {
+			return
 		}
-		x, y := index%width, index/width
 		if x >= width || y >= height {
-			break
+			return
 		}
 		gray.Pix[y*gray.Stride+x] = 0
-	}
+	})
 	return gray
 }
 
@@ -931,8 +928,7 @@ func (img *DicomImage) applySupplementalPalette(grayscale image.Image, frame int
 		return nil, fmt.Errorf("build Supplemental Palette Color LUT: %w", err)
 	}
 	bounds := grayscale.Bounds()
-	width := int(pd.Info.Width)
-	height := int(pd.Info.Height)
+	width, height := bounds.Dx(), bounds.Dy()
 	result := image.NewNRGBA(bounds)
 
 	// Read the rendered gray value directly for the pipeline's common outputs so
@@ -951,29 +947,30 @@ func (img *DicomImage) applySupplementalPalette(grayscale image.Image, frame int
 		}
 	}
 
-	for y := 0; y < height; y++ {
-		rowOffset := result.PixOffset(bounds.Min.X, bounds.Min.Y+y)
-		for x := 0; x < width; x++ {
-			gray := grayAt(bounds.Min.X+x, bounds.Min.Y+y)
-			red, green, blue, alpha := gray, gray, gray, uint8(255)
-			value, sampleErr := pd.Sample(frame, x, y, 0)
-			if sampleErr != nil {
-				return nil, sampleErr
-			}
-			if value >= int64(first) {
-				paletteIndex := int(value - int64(first))
-				if paletteIndex >= len(entries) {
-					paletteIndex = len(entries) - 1
-				}
-				entry := entries[paletteIndex]
-				red, green, blue, alpha = entry.R, entry.G, entry.B, entry.A
-			}
-			offset := rowOffset + x*4
-			result.Pix[offset] = red
-			result.Pix[offset+1] = green
-			result.Pix[offset+2] = blue
-			result.Pix[offset+3] = alpha
+	// The stored sample decides the palette entry, so decode it once per pixel
+	// through the prepared iterator instead of calling Sample per pixel.
+	err = pd.ForEachStoredSample(frame, func(x, y int, value int64) {
+		if x >= width || y >= height {
+			return
 		}
+		gray := grayAt(bounds.Min.X+x, bounds.Min.Y+y)
+		red, green, blue, alpha := gray, gray, gray, uint8(255)
+		if value >= int64(first) {
+			paletteIndex := int(value - int64(first))
+			if paletteIndex >= len(entries) {
+				paletteIndex = len(entries) - 1
+			}
+			entry := entries[paletteIndex]
+			red, green, blue, alpha = entry.R, entry.G, entry.B, entry.A
+		}
+		offset := result.PixOffset(bounds.Min.X+x, bounds.Min.Y+y)
+		result.Pix[offset] = red
+		result.Pix[offset+1] = green
+		result.Pix[offset+2] = blue
+		result.Pix[offset+3] = alpha
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }

@@ -206,7 +206,7 @@ func TestEncapsulatedPixelDataSurvivesJSONAndXMLRoundTrip(t *testing.T) {
 		encode func(*testing.T, *dataset.Dataset) []byte
 		decode func(*testing.T, []byte) *dataset.Dataset
 	}{
-		"JSON": {
+		formatJSON: {
 			encode: func(t *testing.T, ds *dataset.Dataset) []byte {
 				t.Helper()
 				data, err := ToJSON(ds)
@@ -224,7 +224,7 @@ func TestEncapsulatedPixelDataSurvivesJSONAndXMLRoundTrip(t *testing.T) {
 				return ds
 			},
 		},
-		"XML": {
+		formatXML: {
 			encode: func(t *testing.T, ds *dataset.Dataset) []byte {
 				t.Helper()
 				data, err := ToXML(ds)

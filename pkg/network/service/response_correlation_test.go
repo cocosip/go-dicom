@@ -40,7 +40,7 @@ func runCEchoWithMismatchedResponse(t *testing.T, respond func(net.Conn, uint16)
 
 	peerDone := make(chan error, 1)
 	go func() {
-		command, err := readNextDIMSECommand(peerConn, 2*time.Second)
+		command, err := readNextDIMSECommand(peerConn)
 		if err != nil {
 			peerDone <- fmt.Errorf("read C-ECHO-RQ: %w", err)
 			return

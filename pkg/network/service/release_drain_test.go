@@ -96,7 +96,7 @@ func TestReleaseRequestWaitsForRunningHandler(t *testing.T) {
 
 	release()
 
-	command, err := readNextDIMSECommand(clientConn, 2*time.Second)
+	command, err := readNextDIMSECommand(clientConn)
 	if err != nil {
 		t.Fatalf("read final C-FIND-RSP: %v", err)
 	}
@@ -121,5 +121,97 @@ func TestReleaseRequestWaitsForRunningHandler(t *testing.T) {
 	}
 	if rawRP.Type != pdu.TypeAReleaseRP {
 		t.Fatalf("PDU after the final response type = 0x%02X, want A-RELEASE-RP", rawRP.Type)
+	}
+}
+
+// TestReleaseRequestCancelsOperationWaitingForInboundResponse verifies that the
+// release drain does not wait for a handler that can only finish once the
+// receive loop delivers a response: cancelling the operation lets the handler
+// return, the service sends its final Cancel response, and the A-RELEASE-RP
+// follows immediately instead of after handlerShutdownTimeout.
+func TestReleaseRequestCancelsOperationWaitingForInboundResponse(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+
+	const cFindSOPClassUID = "1.2.840.10008.5.1.4.1.2.2.1"
+	assoc := association.NewAssociation("TEST-SCU", "TEST-SCP")
+	pc := association.NewPresentationContext(1, cFindSOPClassUID, transfer.ExplicitVRLittleEndian)
+	pc.Accept(transfer.ExplicitVRLittleEndian)
+	if err := assoc.AddPresentationContext(pc); err != nil {
+		t.Fatalf("AddPresentationContext() error = %v", err)
+	}
+	assoc.SetEstablished(true)
+
+	handlerRunning := make(chan struct{})
+	handlerReturned := make(chan struct{})
+	service := acceptedService(t, serverConn, assoc,
+		WithAssociationRequestor(false),
+		// Long enough that a drain which waits for this handler is obvious.
+		WithHandlerShutdownTimeout(5*time.Second),
+		WithHandlers(&Handlers{
+			CFindHandler: func(ctx context.Context, _ CFindOperation) error {
+				close(handlerRunning)
+				defer close(handlerReturned)
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		}))
+	t.Cleanup(func() { _ = service.Close() })
+	if err := service.Start(); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+
+	request := dimse.NewCFindRequest(dimse.QueryRetrieveLevelStudy, dataset.New())
+	if err := request.SetMessageID(1); err != nil {
+		t.Fatalf("SetMessageID() error = %v", err)
+	}
+	request.SetPresentationContextID(1)
+	if err := writeDIMSEPDU(clientConn, request, 1, transfer.ExplicitVRLittleEndian); err != nil {
+		t.Fatalf("write C-FIND-RQ: %v", err)
+	}
+	select {
+	case <-handlerRunning:
+	case <-time.After(2 * time.Second):
+		t.Fatal("C-FIND handler did not start")
+	}
+
+	releaseRQ, err := pdu.NewAReleaseRQ().Encode()
+	if err != nil {
+		t.Fatalf("encode A-RELEASE-RQ: %v", err)
+	}
+	start := time.Now()
+	if err := transport.WritePDU(clientConn, 2*time.Second, releaseRQ); err != nil {
+		t.Fatalf("write A-RELEASE-RQ: %v", err)
+	}
+
+	command, err := readNextDIMSECommand(clientConn)
+	if err != nil {
+		t.Fatalf("read final C-FIND-RSP: %v", err)
+	}
+	code, err := command.GetUInt16(tag.Status, 0)
+	if err != nil {
+		t.Fatalf("read Status: %v", err)
+	}
+	if code != status.Cancel.Code {
+		t.Fatalf("final C-FIND-RSP status = 0x%04X, want Cancel", code)
+	}
+
+	rawRP, err := transport.ReadPDU(clientConn, 2*time.Second)
+	if err != nil {
+		t.Fatalf("read A-RELEASE-RP: %v", err)
+	}
+	if rawRP.Type != pdu.TypeAReleaseRP {
+		t.Fatalf("PDU after the final response type = 0x%02X, want A-RELEASE-RP", rawRP.Type)
+	}
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("release took %v; the drain waited for the cancelled handler", elapsed)
+	}
+	select {
+	case <-handlerReturned:
+	case <-time.After(time.Second):
+		t.Fatal("handler did not return after its operation was cancelled")
 	}
 }

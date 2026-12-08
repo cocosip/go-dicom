@@ -402,13 +402,6 @@ func (s *Service) handlePDataTF(rawPDU *pdu.RawPDU, reassembly *dimseReassembly)
 	return nil
 }
 
-// commandHasDataset checks the CommandDataSetType field to determine if a data dataset is present.
-// Returns true if data is expected, false if CommandDataSetType = 0x0101 (NO_DATA_SET_PRESENT).
-func (s *Service) commandHasDataset(commandData []byte) bool {
-	hasData, err := s.inspectCommandHasDataset(commandData)
-	return err == nil && hasData
-}
-
 func (s *Service) inspectCommandHasDataset(commandData []byte) (bool, error) {
 	// Quick check: decode just enough to read CommandDataSetType (0000,0800)
 	// This is a simplified check using Implicit VR Little Endian (command dataset encoding)
@@ -491,6 +484,14 @@ func (s *Service) handleReleaseRequest(ctx context.Context) error {
 	// outstanding operations" duty on the requestor, but a non-conformant peer
 	// can release early). The RP must be the last PDU on the wire (PS3.8 9.3.5),
 	// so waiting here keeps a response from being dropped.
+	//
+	// Operations are cancelled first: an inbound C-GET handler blocks in its
+	// C-STORE sub-operation until the peer answers, and those answers reach it
+	// only through this receive loop. Waiting without cancelling makes the drain
+	// and the handler wait for each other until handlerShutdownTimeout expires.
+	// Cancelling lets the handler emit its final response now, which is the
+	// correct outcome once the peer has decided to release.
+	s.cancelActiveOperations()
 	s.waitForInboundRequestHandlers(ctx)
 
 	if err := s.SendReleaseResponse(ctx); err != nil {

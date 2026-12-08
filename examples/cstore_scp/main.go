@@ -25,6 +25,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/writer"
+	"github.com/cocosip/go-dicom/pkg/media"
 	"github.com/cocosip/go-dicom/pkg/network/association"
 	"github.com/cocosip/go-dicom/pkg/network/dimse"
 	"github.com/cocosip/go-dicom/pkg/network/pdu"
@@ -335,31 +336,6 @@ func normalizeAETitle(ae string) string {
 	return strings.TrimSpace(ae)
 }
 
-// sanitizeAEPathComponent turns a calling AE title into a single safe directory
-// name: letters, digits, '-' and '_' survive, every other character (including
-// path separators) becomes '_'. An empty title maps to "unknown_ae".
-func sanitizeAEPathComponent(ae string) string {
-	ae = strings.TrimSpace(ae)
-	if ae == "" {
-		return "unknown_ae"
-	}
-	var builder strings.Builder
-	for _, r := range ae {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
-			builder.WriteRune(r)
-		default:
-			builder.WriteByte('_')
-		}
-	}
-	name := builder.String()
-	// AE titles are 16 bytes at most (PS3.5 6.2); the sanitized form is ASCII.
-	if len(name) > 16 {
-		name = name[:16]
-	}
-	return name
-}
-
 func validateAETitle(ae string) error {
 	if ae == "" {
 		return fmt.Errorf("AE title cannot be empty")
@@ -423,7 +399,9 @@ func generateFilePath(ds *dataset.Dataset, sopInstanceUID, callingAE string) str
 
 	// Organize by calling AE if requested
 	if *organizeByAE {
-		basePath = filepath.Join(basePath, sanitizeAEPathComponent(callingAE))
+		// media.AEPathComponent keeps the directory name a single safe path
+		// component, so a peer cannot escape the storage root with its AE title.
+		basePath = filepath.Join(basePath, media.AEPathComponent(callingAE))
 	}
 
 	// Organize by study date if requested

@@ -78,19 +78,19 @@ func TestManagerNewTranscoder(t *testing.T) {
 	})
 }
 
-func TestBuildFragmentSequenceBOTUsesEncodedItemOffsets(t *testing.T) {
-	seqElem, err := buildFragmentSequence([][]byte{
+func TestFragmentSequenceBOTUsesEncodedItemOffsets(t *testing.T) {
+	seqElem, err := pixeldata.FragmentSequence([][]byte{
 		[]byte("AA"),
 		[]byte("BBB"),
 		[]byte("C"),
 	}, 16, pixeldata.PixelDataStandard)
 	if err != nil {
-		t.Fatalf("buildFragmentSequence() error = %v", err)
+		t.Fatalf("pixeldata.FragmentSequence() error = %v", err)
 	}
 
 	obf, ok := seqElem.(*element.OtherByteFragment)
 	if !ok {
-		t.Fatalf("buildFragmentSequence() returned %T, want *element.OtherByteFragment", seqElem)
+		t.Fatalf("pixeldata.FragmentSequence() returned %T, want *element.OtherByteFragment", seqElem)
 	}
 
 	want := []uint32{0, 10, 22}

@@ -162,21 +162,25 @@ func (p *PersonName) GetComponents(index int) (*PersonNameComponents, error) {
 	return components, nil
 }
 
-// GetAllComponents returns all person name components.
+// GetAllComponents returns the components of every value, in order.
+//
+// A value that cannot be decoded (an empty one) is reported as an error rather
+// than left as a nil entry, so a caller never indexes a nil components struct;
+// a multi-valued name with an empty value can still be walked with GetComponents
+// when the empty value is acceptable.
 func (p *PersonName) GetAllComponents() ([]*PersonNameComponents, error) {
 	count := p.Count()
 	if count == 0 {
 		return nil, nil
 	}
 
-	components := make([]*PersonNameComponents, count)
+	components := make([]*PersonNameComponents, 0, count)
 	for i := 0; i < count; i++ {
 		c, err := p.GetComponents(i)
 		if err != nil {
-			// If parsing fails, skip this entry
-			continue
+			return nil, err
 		}
-		components[i] = c
+		components = append(components, c)
 	}
 
 	return components, nil

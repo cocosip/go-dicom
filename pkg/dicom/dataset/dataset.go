@@ -314,9 +314,8 @@ func (ds *Dataset) Clone() *Dataset {
 	for tagValue, elem := range ds.items {
 		clone.items[tagValue] = elem
 	}
-	if !ds.cacheDirty && len(ds.sortedTags) > 0 {
-		clone.sortedTags = append([]uint32(nil), ds.sortedTags...)
-		clone.cacheDirty = false
+	if sorted := ds.sortedTagsSnapshot(); sorted != nil {
+		clone.sortedTags = sorted
 	}
 	return clone
 }
@@ -338,9 +337,8 @@ func (ds *Dataset) DeepClone() *Dataset {
 		}
 		clone.items[tagValue] = element.DeepClone(elem)
 	}
-	if !ds.cacheDirty && len(ds.sortedTags) > 0 {
-		clone.sortedTags = append([]uint32(nil), ds.sortedTags...)
-		clone.cacheDirty = false
+	if sorted := ds.sortedTagsSnapshot(); sorted != nil {
+		clone.sortedTags = sorted
 	}
 	return clone
 }
@@ -362,9 +360,8 @@ func (ds *Dataset) DeepCloneChecked() (*Dataset, error) {
 		}
 		clone.items[tagValue] = cloned
 	}
-	if !ds.cacheDirty && len(ds.sortedTags) > 0 {
-		clone.sortedTags = append([]uint32(nil), ds.sortedTags...)
-		clone.cacheDirty = false
+	if sorted := ds.sortedTagsSnapshot(); sorted != nil {
+		clone.sortedTags = sorted
 	}
 	return clone, nil
 }
@@ -581,6 +578,18 @@ func (ds *Dataset) sortedTagValues() []uint32 {
 	ds.sortedTags = tagValues
 	ds.cacheDirty = false
 	return ds.sortedTags
+}
+
+// sortedTagsSnapshot copies the cached sorted tag order, or returns nil when the
+// cache is not populated. It takes cacheMu so a clone cannot race with a
+// concurrent Elements/Tags call that is building the cache.
+func (ds *Dataset) sortedTagsSnapshot() []uint32 {
+	ds.cacheMu.Lock()
+	defer ds.cacheMu.Unlock()
+	if ds.cacheDirty || len(ds.sortedTags) == 0 {
+		return nil
+	}
+	return append([]uint32(nil), ds.sortedTags...)
 }
 
 // GetParseable retrieves an element by tag and parses it using the parseable.Parseable interface.

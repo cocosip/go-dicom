@@ -42,10 +42,11 @@ jobs:
 
       - name: Run tests
         shell: bash
-        run: go test -v -race ${{ matrix.os == 'ubuntu-latest' && '-coverprofile=coverage.txt -covermode=atomic' || '' }} ./cmd/... ./examples/... ./pkg/... ./tools/...
+        run: go test -v -race ${{ matrix.os == 'ubuntu-latest' && '-coverprofile=coverage.txt -covermode=atomic' || '' }} ./cmd/... ./pkg/... ./tools/...
 
+      # examples/ are runnable samples, not tested packages: building them proves
+      # they still compile against the library without running a test binary.
       - name: Build
-        if: matrix.os == 'ubuntu-latest' && matrix.go == '1.27'
         run: go build -v ./...
 
       - name: Upload coverage to Codecov

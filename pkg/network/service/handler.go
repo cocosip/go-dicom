@@ -282,8 +282,8 @@ func (s *Service) handleRequest(ctx context.Context, req dimse.Request) error {
 		if err := s.requireLocalRole(pc, false); err != nil {
 			return err
 		}
-		if handled, err := s.rejectCRequestForPresentationContext(ctx, pc, req); handled {
-			return err
+		if s.rejectCRequestForPresentationContext(ctx, pc, req) {
+			return nil
 		}
 	}
 

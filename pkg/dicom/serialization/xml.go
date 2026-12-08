@@ -61,6 +61,10 @@ type xmlWriter struct {
 
 	// root reports whether the dataset being written is the top-level one.
 	root bool
+
+	// bitsAllocated is the Bits Allocated of the dataset currently being written,
+	// used to convert native Pixel Data in sample-sized units.
+	bitsAllocated uint16
 }
 
 // writeDataset writes a DICOM dataset as XML
@@ -95,6 +99,10 @@ func (w *xmlWriter) writeElements(ds *dataset.Dataset) error {
 	previousExtendedOffsetTable := w.hasExtendedOffsetTable
 	w.hasExtendedOffsetTable = hasExtendedOffsetTable(ds)
 	defer func() { w.hasExtendedOffsetTable = previousExtendedOffsetTable }()
+
+	previousBitsAllocated := w.bitsAllocated
+	w.bitsAllocated = ds.TryGetUInt16(tag.BitsAllocated, 0)
+	defer func() { w.bitsAllocated = previousBitsAllocated }()
 
 	for _, elem := range ds.Elements() {
 		// Group length elements (gggg,0000) shall not be included in a
@@ -266,7 +274,7 @@ func (w *xmlWriter) writeBinaryValue(elem element.Element) error {
 		if err != nil {
 			return fmt.Errorf("write %s value: %w", elem.Tag(), err)
 		}
-		data = littleEndianBinary(elem, raw)
+		data = littleEndianBinary(elem, raw, w.bitsAllocated)
 		if len(data) == 0 {
 			return nil
 		}

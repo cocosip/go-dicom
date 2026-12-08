@@ -411,6 +411,63 @@ func (pd *Data) PaddingMask(frameIndex int) ([]bool, error) {
 	return mask, nil
 }
 
+// ForEachStoredSample calls visit for every stored sample of a native frame in
+// row-major order, with x increasing fastest and (x, y) naming the pixel. The
+// sample format is derived once per frame, so per-pixel loops avoid the
+// per-call validation and format derivation of Sample.
+//
+// It serves single-sample frames (grayscale and palette) and reports an error
+// for Samples per Pixel greater than one. There a sample index cannot name a
+// pixel: the sample order depends on Planar Configuration (PS3.3 C.7.6.3.1.3),
+// so a per-sample callback would hand out coordinates that look valid and are
+// not. Color frames are converted as colors, not as samples, by the colorconv
+// pipeline, which takes Planar Configuration into account: interleaved and
+// planar RGB/YBR_FULL are supported, and YBR_FULL_422 is defined interleaved
+// only. Encapsulated data must be decoded first.
+func (pd *Data) ForEachStoredSample(frameIndex int, visit func(x, y int, value int64)) error {
+	if pd == nil || pd.Info == nil {
+		return fmt.Errorf("pixel data info is nil")
+	}
+	if pd.Info.Encapsulated {
+		return fmt.Errorf("cannot read stored samples of encapsulated pixel data; decode it first")
+	}
+	if pd.Info.SamplesPerPixel != 1 {
+		return fmt.Errorf(
+			"stored sample iteration requires one sample per pixel (grayscale or palette), got %d; convert color frames with the color conversion pipeline",
+			pd.Info.SamplesPerPixel)
+	}
+	if frameIndex < 0 || frameIndex >= len(pd.frames) {
+		return fmt.Errorf("frame index %d out of range [0, %d)", frameIndex, len(pd.frames))
+	}
+	width := int(pd.Info.Width)
+	if width <= 0 {
+		return fmt.Errorf("pixel data has no width")
+	}
+
+	frame := pd.frames[frameIndex]
+	count := frameSampleCount(frame, pd.Info)
+	decoder, typed := prepareSamples(pd.Info)
+	bytesPerSample := pd.Info.BytesAllocated()
+	for index := 0; index < count; index++ {
+		var value int64
+		if typed {
+			value = decoder.value(frame, index)
+		} else {
+			offset := sampleOffset(index, pd.Info)
+			if pd.Info.BitsAllocated != 1 && offset+bytesPerSample > len(frame) {
+				break
+			}
+			decoded, ok := decodePixelSampleLE(frame, offset, pd.Info)
+			if !ok {
+				continue
+			}
+			value = decoded
+		}
+		visit(index%width, index/width, value)
+	}
+	return nil
+}
+
 // CalculateOptimalWindow computes optimal window center/width from pixel data
 // by sampling pixel values and finding min/max range
 func (pd *Data) CalculateOptimalWindow() (center, width float64) {
@@ -818,8 +875,17 @@ func (pd *Data) ConvertYBRToRGB() error {
 // WindowTo8bit applies a VOI window (center/width) to pixel data and returns 8-bit frames.
 // Only supports uncompressed data with BitsAllocated 8 or 16. For multi-frame, returns one []byte per frame.
 // If ignorePadding is true and PixelPaddingValue/(RangeLimit) is set, padding samples are forced to 0.
+//
+// The window is applied to stored values with the LINEAR VOI LUT Function: no
+// Modality LUT, Rescale Slope/Intercept or dataset VOI LUT Sequence is used.
+// Call WindowOrLUTTo8bit with the dataset when the output has to follow the
+// image's presentation pipeline instead of a caller-chosen window.
 func (pd *Data) WindowTo8bit(center, width float64, ignorePadding bool) ([][]byte, error) {
-	return applyWindowTo8bit(pd, center, width, ignorePadding)
+	transform, err := windowTransform(pd, center, width, lut.VOILUTFunctionLinear, nil)
+	if err != nil {
+		return nil, err
+	}
+	return mapSamplesTo8bit(pd, transform, ignorePadding)
 }
 
 // MinMax returns the minimum and maximum sample values across all frames.
@@ -828,62 +894,9 @@ func (pd *Data) MinMax(ignorePadding bool) (minVal float64, maxVal float64, err 
 	return minMaxSamples(pd, ignorePadding)
 }
 
-// MaskPadding returns a copy of frames where padding samples are set to 0 and a mask per frame (true = padding).
-// Only applies to uncompressed data; encapsulated must be decoded first.
-func (pd *Data) MaskPadding() (frames [][]byte, masks [][]bool, err error) {
-	if pd.Info == nil {
-		return nil, nil, fmt.Errorf("pixel data info is nil")
-	}
-	if pd.Info.Encapsulated {
-		return nil, nil, fmt.Errorf("cannot mask padding on encapsulated data")
-	}
-	if pd.Info.PixelPaddingValue == nil {
-		return nil, nil, fmt.Errorf("no Pixel Padding Value present")
-	}
-
-	bytesPerSample := pd.Info.BytesAllocated()
-	if bytesPerSample != 1 && bytesPerSample != 2 {
-		return nil, nil, fmt.Errorf("unsupported BytesAllocated=%d for padding mask", bytesPerSample)
-	}
-
-	padMin, padMax, _ := pixelPaddingRange(pd.Info)
-
-	for _, frame := range pd.frames {
-		out := make([]byte, len(frame))
-		copy(out, frame)
-		mask := make([]bool, frameSampleCount(frame, pd.Info))
-
-		for idx := 0; idx < len(mask); idx++ {
-			off := sampleOffset(idx, pd.Info)
-			if pd.Info.BitsAllocated != 1 && off+bytesPerSample > len(frame) {
-				break
-			}
-			val, ok := decodePixelSampleLE(frame, off, pd.Info)
-			if !ok {
-				continue
-			}
-
-			if val >= padMin && val <= padMax {
-				mask[idx] = true
-				// zero out
-				if pd.Info.BitsAllocated == 1 {
-					out[off/8] &^= 1 << uint(off%8)
-				} else {
-					for b := 0; b < bytesPerSample; b++ {
-						out[off+b] = 0
-					}
-				}
-			}
-		}
-
-		frames = append(frames, out)
-		masks = append(masks, mask)
-	}
-
-	return frames, masks, nil
-}
-
-// WindowOrLUTTo8bit applies VOI LUT if present, otherwise window.
+// WindowOrLUTTo8bit applies the dataset's Modality LUT or Rescale Slope/Intercept,
+// then its VOI LUT Sequence or the VOI LUT Function with the given window, so the
+// result follows the image's presentation pipeline rather than stored values.
 //
 // The mapping chain depends only on the frame's functional group attributes and
 // on the datasets, so frames that carry no functional group attributes share
@@ -1081,7 +1094,7 @@ func (pd *Data) ToElement() (element.Element, error) {
 
 	// Encapsulated pixel data is always encoded as OB per DICOM Part 5.
 	if pd.Info.Encapsulated {
-		return buildFragmentSequence(pd.frames)
+		return FragmentSequence(pd.frames, pd.Info.BitsAllocated, PixelDataStandard)
 	}
 
 	// Uncompressed: concatenate frames, repacking 1-bit samples into the
@@ -1322,7 +1335,7 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 			option(&config)
 		}
 	}
-	if config.vrMode != PixelDataCompatible && config.vrMode != PixelDataStandard {
+	if !config.vrMode.Valid() {
 		return nil, fmt.Errorf("unsupported Pixel Data VR mode: %d", config.vrMode)
 	}
 	if config.lutVRMode != LUTCompatible && config.lutVRMode != LUTStandard {
@@ -2031,12 +2044,20 @@ func stripFramePadding(frames [][]byte) {
 	}
 }
 
-// buildFragmentSequence creates an OB fragment sequence with one fragment per
-// frame. The Basic Offset Table is always rebuilt for that emitted layout;
+// FragmentSequence builds an encapsulated Pixel Data element with one fragment
+// per frame, including a Basic Offset Table that describes the emitted layout;
 // offsets stored in a source BOT describe a different fragment layout.
-func buildFragmentSequence(frames [][]byte) (element.Element, error) {
+//
+// VR selection follows PS3.5 8.2: PixelDataStandard emits OB regardless of Bits
+// Allocated, while PixelDataCompatible emits OW for multi-byte payloads so
+// writers that do not follow the standard can still interoperate. Fragments stay
+// opaque compressed bytes and are never word-swapped.
+func FragmentSequence(frames [][]byte, bitsAllocated uint16, mode VRMode) (element.Element, error) {
 	if len(frames) == 0 {
 		return nil, fmt.Errorf("no frame data provided for fragment sequence")
+	}
+	if !mode.Valid() {
+		return nil, fmt.Errorf("unsupported Pixel Data write VR mode: %d", mode)
 	}
 
 	// Rebuild BOT for the fragment layout emitted below: one fragment item per
@@ -2059,7 +2080,15 @@ func buildFragmentSequence(frames [][]byte) (element.Element, error) {
 		runningOffset += 8 + padded
 	}
 
-	// Encapsulated pixel data uses OB regardless of BitsAllocated.
+	if mode == PixelDataCompatible && bitsAllocated > 8 {
+		owf := element.NewOtherWordFragment(tag.PixelData)
+		for _, frame := range frames {
+			owf.AddFragment(buffer.NewMemory(frame))
+		}
+		owf.SetOffsetTable(offsets)
+		return owf, nil
+	}
+
 	obf := element.NewOtherByteFragment(tag.PixelData)
 	for _, frame := range frames {
 		obf.AddFragment(buffer.NewMemory(frame))

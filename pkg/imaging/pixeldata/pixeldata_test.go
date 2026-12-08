@@ -383,20 +383,22 @@ func TestMinMaxSamplesSignExtendsBitsStored(t *testing.T) {
 	}
 }
 
-func TestBuildFragmentSequenceRebuildsOffsetsForEmittedLayout(t *testing.T) {
-	elem, err := buildFragmentSequence(
+func TestFragmentSequenceRebuildsOffsetsForEmittedLayout(t *testing.T) {
+	elem, err := FragmentSequence(
 		[][]byte{
 			{0xAA, 0xBB, 0xCC},       // len=3 -> padded item payload 4
 			{0x11, 0x22, 0x33, 0x44}, // len=4
 		},
+		16,
+		PixelDataStandard,
 	)
 	if err != nil {
-		t.Fatalf("buildFragmentSequence() error = %v", err)
+		t.Fatalf("FragmentSequence() error = %v", err)
 	}
 
 	obf, ok := elem.(*element.OtherByteFragment)
 	if !ok {
-		t.Fatalf("buildFragmentSequence() type = %T, want *element.OtherByteFragment", elem)
+		t.Fatalf("FragmentSequence() type = %T, want *element.OtherByteFragment", elem)
 	}
 	if got := obf.OffsetTable(); len(got) != 2 || got[0] != 0 || got[1] != 12 {
 		t.Fatalf("OffsetTable = %v, want [0 12]", got)
@@ -2222,7 +2224,7 @@ func TestData_WindowTo8bit_Padding(t *testing.T) {
 	}
 }
 
-func TestData_MaskPadding(t *testing.T) {
+func TestDataPaddingMask(t *testing.T) {
 	padding := int32(5)
 	info := &Info{
 		Width:                     3,
@@ -2244,22 +2246,16 @@ func TestData_MaskPadding(t *testing.T) {
 		t.Fatalf("NewFromBytes() error = %v", err)
 	}
 
-	frames, masks, err := pd.MaskPadding()
+	mask, err := pd.PaddingMask(0)
 	if err != nil {
-		t.Fatalf("MaskPadding() error = %v", err)
+		t.Fatalf("PaddingMask() error = %v", err)
 	}
-	if len(frames) != 1 || len(masks) != 1 {
-		t.Fatalf("expected 1 frame/mask, got %d/%d", len(frames), len(masks))
+	if got, want := mask, []bool{true, false, true}; !slices.Equal(got, want) {
+		t.Fatalf("padding mask = %v, want %v", got, want)
 	}
-	out := frames[0]
-	mask := masks[0]
-
-	expected := []byte{0, 10, 0}
-	if !bytes.Equal(out, expected) {
-		t.Fatalf("masked data mismatch, got %v want %v", out, expected)
-	}
-	if len(mask) != 3 || mask[0] != true || mask[1] != false || mask[2] != true {
-		t.Fatalf("mask mismatch: %v", mask)
+	// The mask reports padding; it never rewrites the stored frame.
+	if got, want := pd.frames[0], data; !bytes.Equal(got, want) {
+		t.Fatalf("PaddingMask() changed the frame data: %v, want %v", got, want)
 	}
 }
 
@@ -2292,15 +2288,12 @@ func TestDataNormalizesReversedPixelPaddingRange(t *testing.T) {
 	if minValue != 5 || maxValue != 5 {
 		t.Fatalf("MinMax(ignorePadding=true) = (%v, %v), want (5, 5)", minValue, maxValue)
 	}
-	masked, masks, err := pd.MaskPadding()
+	mask, err := pd.PaddingMask(0)
 	if err != nil {
-		t.Fatalf("MaskPadding() error = %v", err)
+		t.Fatalf("PaddingMask() error = %v", err)
 	}
-	if got, want := masked[0], []byte{5, 0, 0, 0}; !bytes.Equal(got, want) {
-		t.Fatalf("MaskPadding() data = %v, want %v", got, want)
-	}
-	if got, want := masks[0], []bool{false, true, true, true}; !slices.Equal(got, want) {
-		t.Fatalf("MaskPadding() mask = %v, want %v", got, want)
+	if got, want := mask, []bool{false, true, true, true}; !slices.Equal(got, want) {
+		t.Fatalf("PaddingMask() = %v, want %v", got, want)
 	}
 	windowed, err := pd.WindowTo8bit(5, 10, true)
 	if err != nil {

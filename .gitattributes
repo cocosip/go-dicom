@@ -8,6 +8,8 @@
 # end-of-line or text conversion to them.
 *.dcm binary
 test-data/** binary
+# Markdown inside test-data is prose, not a fixture payload: keep it diffable.
+test-data/**/*.md text eol=lf
 
 # Repository metadata is text as well.
 .gitignore     text eol=lf

@@ -187,3 +187,25 @@ func SetByteOrder(elem Element, order binary.ByteOrder) {
 		setter.SetNumericByteOrder(order)
 	}
 }
+
+// ByteSwapUnit returns the number of bytes that form one value unit of elem, or
+// 0 when the value has no multi-byte structure to convert. bitsAllocated is the
+// containing dataset's Bits Allocated, or 0 when it is unknown.
+//
+// This is the one rule the writer and the JSON/XML serializers share: most
+// binary VRs are converted in their VR's unit size, while native Pixel Data
+// follows Bits Allocated because PS3.3 C.7.6.3.1.1 allows 32-bit samples that
+// occupy two OW words — swapping per OW word would turn d c b a into b a d c.
+func ByteSwapUnit(elem Element, bitsAllocated uint16) int {
+	if elem == nil {
+		return 0
+	}
+	valueRepresentation := elem.ValueRepresentation()
+	if valueRepresentation == nil || valueRepresentation.ByteSwap() <= 1 {
+		return 0
+	}
+	if tag.PixelData.Equals(elem.Tag()) && bitsAllocated > 8 && bitsAllocated%8 == 0 {
+		return int(bitsAllocated / 8)
+	}
+	return valueRepresentation.ByteSwap()
+}

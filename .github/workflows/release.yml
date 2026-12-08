@@ -25,7 +25,9 @@ jobs:
           cache: true
 
       - name: Run tests
-        run: go test -v ./...
+        # examples/ are runnable samples, not tested packages; the build below
+        # only proves they still compile.
+        run: go test -v ./cmd/... ./pkg/... ./tools/...
 
       - name: Build
         run: go build -v ./...

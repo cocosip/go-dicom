@@ -768,10 +768,16 @@ func (p *parseContext) skipRead(length uint32) error {
 		if p.position != nil {
 			p.position.offset += uint64(length) // #nosec G115 -- length is non-negative
 		}
+		// Discard and Seek bypass the *io.LimitedReader chain (the buffered
+		// reader reads the seekable source directly), so the skipped bytes must
+		// be deducted from every enclosing bound here. The io.CopyN branch below
+		// reads through that chain, which already decrements each enclosing N,
+		// so deducting again would make bounded item loops exit early and parse
+		// the remainder as elements of the parent dataset.
+		p.consumeBounded(length)
 	} else if _, err := io.CopyN(io.Discard, p.reader, int64(length)); err != nil {
 		return err
 	}
-	p.consumeBounded(length)
 	return nil
 }
 
@@ -1810,7 +1816,7 @@ func (p *parseContext) readItemDataset(length uint32) (*dataset.Dataset, error) 
 				return nil, err
 			}
 
-			if err := item.Add(elem); err != nil {
+			if err := p.addElement(item, elem.Tag(), elem); err != nil {
 				return nil, fmt.Errorf("failed to add element to item: %w", err)
 			}
 			p.updatePrivateCreator(elem, privateCreators)
@@ -1826,7 +1832,7 @@ func (p *parseContext) readItemDataset(length uint32) (*dataset.Dataset, error) 
 					return err
 				}
 
-				if err := item.Add(elem); err != nil {
+				if err := p.addElement(item, elem.Tag(), elem); err != nil {
 					return fmt.Errorf("failed to add element to item: %w", err)
 				}
 				p.updatePrivateCreator(elem, privateCreators)

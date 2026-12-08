@@ -13,6 +13,11 @@ const (
 	PixelDataStandard
 )
 
+// Valid reports whether m is a mode this package implements.
+func (m VRMode) Valid() bool {
+	return m == PixelDataCompatible || m == PixelDataStandard
+}
+
 type readConfig struct {
 	vrMode    VRMode
 	lutVRMode LUTVRMode

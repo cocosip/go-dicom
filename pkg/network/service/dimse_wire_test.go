@@ -37,11 +37,15 @@ func writeDIMSEPDU(conn net.Conn, msg dimse.Message, contextID byte, ts *transfe
 	return nil
 }
 
+// readNextDIMSECommandTimeout bounds every readNextDIMSECommand call, so a
+// stalled peer fails the test instead of hanging it.
+const readNextDIMSECommandTimeout = 2 * time.Second
+
 // readNextDIMSECommand reads the next PDU, requires it to be a P-DATA-TF with a
 // command PDV and returns the decoded command set (Implicit VR Little Endian,
 // PS3.7 6.3.1).
-func readNextDIMSECommand(conn net.Conn, timeout time.Duration) (*dataset.Dataset, error) {
-	raw, err := transport.ReadPDU(conn, timeout)
+func readNextDIMSECommand(conn net.Conn) (*dataset.Dataset, error) {
+	raw, err := transport.ReadPDU(conn, readNextDIMSECommandTimeout)
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,6 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -19,8 +18,8 @@ import (
 
 	"github.com/cocosip/go-dicom/examples/internal/examplepath"
 	"github.com/cocosip/go-dicom/pkg/dicom/parser"
+	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/imaging"
-	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
 	"github.com/cocosip/go-dicom/pkg/imaging/render"
 )
 
@@ -80,14 +79,8 @@ func run() error {
 		return fmt.Errorf("parse DICOM file: %w", err)
 	}
 
-	// Create DICOM image from dataset
-	fmt.Println("Extracting pixel data...")
-	pixelData, err := pixeldata.FromDataset(result.Dataset)
-	if err != nil {
-		return fmt.Errorf("extract pixel data: %w", err)
-	}
-
 	// Create a Dataset-driven image so DICOM window, LUT, and overlay metadata is applied.
+	fmt.Println("Extracting pixel data...")
 	dicomImage, err := imaging.NewDicomImageFromParseResult(result)
 	if err != nil {
 		return fmt.Errorf("create DICOM image: %w", err)
@@ -103,25 +96,23 @@ func run() error {
 	fmt.Printf("  Dimensions: %dx%d\n", dicomImage.Width(), dicomImage.Height())
 	fmt.Printf("  Number of frames: %d\n", dicomImage.NumberOfFrames())
 	fmt.Printf("  Grayscale: %v\n", dicomImage.IsGrayscale())
-	fmt.Printf("  Bits Allocated: %d\n", pixelData.Info.BitsAllocated)
-	fmt.Printf("  Bits Stored: %d\n", pixelData.Info.BitsStored)
-	fmt.Printf("  Pixel Representation: %d (0=unsigned, 1=signed)\n", pixelData.Info.PixelRepresentation)
-	fmt.Printf("  Samples Per Pixel: %d\n", pixelData.Info.SamplesPerPixel)
-	if pixelData.Info.PhotometricInterpretation != nil {
-		fmt.Printf("  Photometric Interpretation: %s\n", pixelData.Info.PhotometricInterpretation.Value)
-	}
-
-	// Print some pixel values for debugging
-	frameData, err := pixelData.Frame(context.Background(), *frame)
-	if err != nil {
-		return fmt.Errorf("read frame %d: %w", *frame, err)
-	}
-	if len(frameData) > 0 {
-		fmt.Printf("\nPixel data sample (first 10 bytes):\n  ")
-		for i := 0; i < 10 && i < len(frameData); i++ {
-			fmt.Printf("%02X ", frameData[i])
+	// Image pixel module attributes come from the dataset the image was built
+	// from, so no second pixel data extraction is needed.
+	for _, attribute := range []struct {
+		name string
+		t    *tag.Tag
+	}{
+		{"Bits Allocated", tag.BitsAllocated},
+		{"Bits Stored", tag.BitsStored},
+		{"Pixel Representation", tag.PixelRepresentation},
+		{"Samples Per Pixel", tag.SamplesPerPixel},
+	} {
+		if value, err := result.Dataset.GetUInt16(attribute.t, 0); err == nil {
+			fmt.Printf("  %s: %d\n", attribute.name, value)
 		}
-		fmt.Println()
+	}
+	if photometric, ok := result.Dataset.GetString(tag.PhotometricInterpretation); ok {
+		fmt.Printf("  Photometric Interpretation: %s\n", photometric)
 	}
 	fmt.Println()
 

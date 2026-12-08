@@ -72,10 +72,10 @@ func (m *Manager) NewTranscoder(input, output *transfer.Syntax, options ...Optio
 			option(transcoder)
 		}
 	}
-	if !validPixelDataVRMode(transcoder.pixelDataReadMode) {
+	if !transcoder.pixelDataReadMode.Valid() {
 		return nil, fmt.Errorf("unsupported Pixel Data read VR mode: %d", transcoder.pixelDataReadMode)
 	}
-	if !validPixelDataVRMode(transcoder.pixelDataWriteMode) {
+	if !transcoder.pixelDataWriteMode.Valid() {
 		return nil, fmt.Errorf("unsupported Pixel Data write VR mode: %d", transcoder.pixelDataWriteMode)
 	}
 	if input.IsEncapsulated() {

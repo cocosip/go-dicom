@@ -305,7 +305,7 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 		if err := e.writer.observeSequenceItem(event.Element.Tag(), event.Dataset); err != nil {
 			return dataset.WalkContinue, err
 		}
-		if err := e.writer.writeTag(tag.New(0xFFFE, 0xE000)); err != nil {
+		if err := e.writer.writeTag(tag.Item); err != nil {
 			return dataset.WalkContinue, err
 		}
 		length := uint32(math.MaxUint32)
@@ -318,7 +318,7 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 		if e.writer.explicitLengthSequenceItems {
 			return dataset.WalkContinue, nil
 		}
-		return dataset.WalkContinue, e.writer.writeDelimiter(0xE00D)
+		return dataset.WalkContinue, e.writer.writeDelimiter(tag.ItemDelimitationItem)
 
 	case dataset.WalkSequenceEnd:
 		if len(e.skipped) > 0 && e.consumeSkipped(dataset.FormatPath(event.Path), dataset.WalkSequenceBegin) {
@@ -327,7 +327,7 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 		if e.writer.explicitLengthSequences {
 			return dataset.WalkContinue, nil
 		}
-		return dataset.WalkContinue, e.writer.writeDelimiter(0xE0DD)
+		return dataset.WalkContinue, e.writer.writeDelimiter(tag.SequenceDelimitationItem)
 
 	case dataset.WalkFragmentBegin:
 		if e.writer.skipRootElement(e.root, event) {
@@ -344,7 +344,7 @@ func (e *walkDatasetEncoder) visit(event dataset.WalkEvent) (dataset.WalkAction,
 		if len(e.skipped) > 0 && e.consumeSkipped(dataset.FormatPath(event.Path), dataset.WalkFragmentBegin) {
 			return dataset.WalkContinue, nil
 		}
-		return dataset.WalkContinue, e.writer.writeDelimiter(0xE0DD)
+		return dataset.WalkContinue, e.writer.writeDelimiter(tag.SequenceDelimitationItem)
 	}
 	return dataset.WalkContinue, nil
 }
@@ -357,8 +357,8 @@ func (e *walkDatasetEncoder) consumeSkipped(path string, kind dataset.WalkEventK
 	return true
 }
 
-func (w *Writer) writeDelimiter(elementNumber uint16) error {
-	if err := w.writeTag(tag.New(0xFFFE, elementNumber)); err != nil {
+func (w *Writer) writeDelimiter(delimiter *tag.Tag) error {
+	if err := w.writeTag(delimiter); err != nil {
 		return err
 	}
 	return w.writeUint32(0)
@@ -377,7 +377,7 @@ func (w *Writer) writeFragmentBegin(fs *element.FragmentSequence, hasExtendedOff
 	if err := w.writeLength(valueRepresentation, math.MaxUint32); err != nil {
 		return fmt.Errorf("failed to write undefined fragment length: %w", err)
 	}
-	if err := w.writeTag(tag.New(0xFFFE, 0xE000)); err != nil {
+	if err := w.writeTag(tag.Item); err != nil {
 		return fmt.Errorf("failed to write offset table item tag: %w", err)
 	}
 
@@ -476,7 +476,7 @@ func (w *Writer) writeFragmentItem(fragment buffer.ByteBuffer) error {
 		}
 		paddedLength++
 	}
-	if err := w.writeTag(tag.New(0xFFFE, 0xE000)); err != nil {
+	if err := w.writeTag(tag.Item); err != nil {
 		return fmt.Errorf("failed to write fragment item tag: %w", err)
 	}
 	if err := w.writeUint32(paddedLength); err != nil {

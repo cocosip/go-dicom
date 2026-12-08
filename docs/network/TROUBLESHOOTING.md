@@ -479,9 +479,10 @@ the text handler outputs
 handler outputs a native array (without double-escaped `\"`), containing each
 context's ID, Abstract Syntax, Transfer Syntax, and negotiation result, which is
 used to judge whether negotiation is as expected. At INFO level it outputs
-Association and all DIMSE message summaries (including pending progress);
-timeouts, cancellations, and transport details are output at WARN/DEBUG. A C-MOVE
-destination AE usually uses another Association; the source-side C-MOVE and the
+Association lifecycle records; DIMSE message summaries (including pending
+progress) are output at DEBUG. Timeouts, cancellations, and transport details
+are output at WARN/DEBUG. A C-MOVE destination AE usually uses another
+Association; the source-side C-MOVE and the
 destination-side C-STORE cannot be automatically correlated merely from a local
 `operation_id` — the business layer needs to provide an external correlation ID.
 

@@ -257,7 +257,7 @@ c := client.New(
 | `WithMaxMessageSize(size)` | uint32 | 512 MiB | Bound for a reassembled inbound DIMSE message (0=unlimited) |
 | `WithConnectTimeout(timeout)` | time.Duration | 10s | TCP connection timeout |
 | `WithRequestTimeout(timeout)` | time.Duration | 30s | DIMSE request timeout |
-| `WithTransportReadTimeout(timeout)` | time.Duration | 0 | Single PDU read timeout; 0 allows an established association to stay idle |
+| `WithTransportReadTimeout(timeout)` | time.Duration | 5m (service.DefaultReadTimeout) | Single PDU read timeout; an idle association is dropped after this bound, and 0 allows it to stay idle |
 | `WithTransportWriteTimeout(timeout)` | time.Duration | 30s | Single PDU write timeout |
 | `WithAssociationTimeout(timeout)` | time.Duration | 10s | Association negotiation timeout |
 | `WithImplementationClassUID(uid)` | string | uid.GoDicomImplementationClassUID ("1.2.826.0.1.3680043.10.854") | Implementation class UID |
@@ -752,7 +752,7 @@ srv := server.New(
 | `WithAcceptTimeout(timeout)` | time.Duration | 0 | Single Accept polling deadline (0=obey only the Server context); expiry is silent and persistent accept errors back off up to 1s |
 | `WithAssociationTimeout(timeout)` | time.Duration | 10s | Association negotiation timeout |
 | `WithRequestTimeout(timeout)` | time.Duration | 30s | Response idle timeout for DIMSE requests actively initiated by the Server |
-| `WithTransportReadTimeout(timeout)` | time.Duration | 0 | Single PDU read timeout (0=disabled) |
+| `WithTransportReadTimeout(timeout)` | time.Duration | 5m (service.DefaultReadTimeout) | Single PDU read timeout; an idle association is dropped after this bound, and 0 disables it |
 | `WithTransportWriteTimeout(timeout)` | time.Duration | 30s | Single PDU write timeout (0=disabled) |
 | `WithSupportedSOPClasses(uids...)` | ...string | nil (accept all) | SOP Classes this SCP implements; other abstract syntaxes are rejected during negotiation |
 | `WithAsynchronousOperations(maxInvoked, maxPerformed)` | uint16, uint16 | 1, 1 | Local SCP asynchronous operation window |

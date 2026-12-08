@@ -10,19 +10,6 @@ import (
 	"github.com/cocosip/go-dicom/pkg/imaging/lut"
 )
 
-// applyWindowTo8bit maps pixel data to 8-bit frames using the default LINEAR VOI window.
-func applyWindowTo8bit(pd *Data, center, width float64, ignorePadding bool) ([][]byte, error) {
-	return applyWindowTo8bitWithModality(pd, center, width, ignorePadding, nil, lut.VOILUTFunctionLinear)
-}
-
-func applyWindowTo8bitWithModality(pd *Data, center, width float64, ignorePadding bool, modality lut.LUT, function lut.VOILUTFunction) ([][]byte, error) {
-	transform, err := windowTransform(pd, center, width, function, modality)
-	if err != nil {
-		return nil, err
-	}
-	return mapSamplesTo8bit(pd, transform, ignorePadding)
-}
-
 // windowTransform validates the pixel data and builds the stored-value → 8-bit
 // mapping chain (the modality LUT, then the VOI window). It is separate from
 // mapping so a caller can build the chain once for frames that share it.

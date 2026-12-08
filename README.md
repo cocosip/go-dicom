@@ -42,10 +42,10 @@ references live next to the code:
   Basic Print workflows.
 - **Anonymization and serialization** — configurable confidentiality profiles
   (PS3.15), date/UID remapping, DICOM JSON (PS3.18) and XML.
-- **Text and codecs** — 30+ character sets, 5352 standard tags, 1990 standard
+- **Text and codecs** — 30+ character sets, 5356 standard tags, 1990 standard
   UIDs, validated VRs, and a pluggable transfer-syntax registry.
 - **Optional logging** — one process-wide logger in `pkg/logging`, silent by
-  default; contract details in [docs](docs/README.md).
+  default; contract details in the [package documentation](pkg/logging).
 
 ## Installation
 
@@ -148,17 +148,18 @@ defer logging.Disable()
 ```
 
 Records carry operational metadata only; datasets, PDU payloads, Pixel Data and
-patient attributes are excluded. See [docs](docs/README.md) for the full
-contract.
+patient attributes are excluded. See the [package documentation](pkg/logging)
+for the full contract.
 
 ## Package Layout
 
 ```
 pkg/dicom/       core types, parser, writer, dataset, transfer syntax, charset,
-                 anonymizer, transcode, DICOMDIR record models
+                 anonymizer
 pkg/imaging/     pixel data, LUTs, color conversion, rendering, geometry,
-                 reconstruction, codecs
-pkg/media/       DICOMDIR directories, filesystem workflows, file scanner
+                 reconstruction, transcoding, codecs
+pkg/media/       DICOMDIR directories and record models, filesystem workflows,
+                 file scanner
 pkg/network/     PDU, DIMSE, association, client/SCP server, services,
                  transport, observability, status codes
 pkg/io/          buffers, endian handling, range-backed readers
@@ -188,16 +189,28 @@ Prerequisites: Go 1.26+ and [golangci-lint](https://golangci-lint.run/).
 
 ```bash
 go build ./...
-go test ./cmd/... ./examples/... ./pkg/... ./tools/...
-go test -race ./cmd/... ./examples/... ./pkg/... ./tools/...
+go test ./cmd/... ./pkg/... ./tools/...
+go test -race ./cmd/... ./pkg/... ./tools/...
 golangci-lint run
 go vet ./...
 ```
 
+`examples/` holds runnable samples, not tested packages: CI builds them with
+`go build ./...` and runs no tests for them.
+
 Keep temporary build and test artifacts under the gitignored `.cache/`
 directory, with the exception of the module cache. Generated tag, UID and
-dictionary tables are produced by `go run ./tools/generate_dicom`; update the
-generator and its inputs rather than editing generated files by hand. See
+dictionary tables are produced by
+
+```bash
+go run ./tools/generate_dicom \
+  -standard "tools/data/2026b/DICOM Dictionary.xml" \
+  -private "tools/data/2026b/Private Dictionary.xml" \
+  -supplement tools/data/2026d/Supplement.xml \
+  -root .
+```
+
+Update the generator and its inputs rather than editing generated files by hand. See
 [AGENTS.md](AGENTS.md) for repository conventions and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for extension points.
 

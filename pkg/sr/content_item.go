@@ -449,7 +449,12 @@ func (c *ContentItem) GetText() (string, error) {
 	return s, nil
 }
 
-// GetNumeric returns the measured value (for NUM type)
+// GetNumeric returns the measured value (for NUM type).
+//
+// PS3.3 C.18.1 makes Measured Value Sequence Type 2 with zero or one Item, so a
+// NUM item may legally carry no measured value when the Numeric Value Qualifier
+// Code Sequence explains it. Such an item returns (nil, nil) rather than an
+// error; GetNumericQualifier names the reason the value is missing.
 func (c *ContentItem) GetNumeric() (*MeasuredValue, error) {
 	if c == nil || c.dataset == nil {
 		return nil, NewError("content item is nil")
@@ -461,7 +466,14 @@ func (c *ContentItem) GetNumeric() (*MeasuredValue, error) {
 	if vt != ValueTypeNumeric {
 		return nil, NewErrorf("content item is not NUM type, got %s", vt)
 	}
-	return NewMeasuredValueFromSequence(tag.MeasuredValueSequence, c.dataset)
+	sequence, err := c.dataset.GetSequence(tag.MeasuredValueSequence)
+	if err != nil {
+		return nil, WrapError("sequence not found", err)
+	}
+	if sequence.Count() == 0 {
+		return nil, nil
+	}
+	return NewMeasuredValueFromDataset(sequence.GetItem(0)), nil
 }
 
 // GetTable returns the TABLE value (for TABLE type).
