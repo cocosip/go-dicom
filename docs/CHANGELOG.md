@@ -6,11 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 
-## [Unreleased]
+## [v1.2.2] - 2026-12-08
 
 ### Added
 
 - **media**: `AEPathComponent` turns an AE title into a single safe path component for a storage layout. Only letters, digits, `-` and `_` survive, every other character (separators, dots, control characters) becomes `_`, an empty title becomes `unknown_ae`, a Windows device name gets a trailing `_`, and the result is capped at the 16-byte AE limit (PS3.5 6.2). The C-STORE SCP example now uses it to name per-AE directories instead of carrying its own copy.
+- **dicom/element**: `ByteSwapUnit` returns the byte-swap unit of an element — the VR's own unit, or Bits Allocated for native Pixel Data — so the writer and the JSON/XML InlineBinary encoders apply one rule.
 
 ### Fixed
 
@@ -33,8 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
-- **network/association**: `FromAAssociateAC`. An A-ASSOCIATE-AC does not carry the requestor's proposals (PS3.8 Table 9-18), so the decoder could only return an `Association` that violates its own contract — empty `AbstractSyntax`, no `AcceptedRole`, and no check of results, transfer-syntax counts or role grants against what was proposed. `FromAAssociateRQ` followed by `ApplyAAssociateAC` is the standard-conformant path and is what the client uses.
-- **imaging/pixeldata**: `Data.MaskPadding`, which implemented the padding rule a second time and returned a full copy of every frame. `PaddingMask` is the single rule; a caller that needs zeroed samples zeroes the ones the mask marks.
+- **network/association (breaking)**: `FromAAssociateAC`. An A-ASSOCIATE-AC does not carry the requestor's proposals (PS3.8 Table 9-18), so the decoder could only return an `Association` that violates its own contract — empty `AbstractSyntax`, no `AcceptedRole`, and no check of results, transfer-syntax counts or role grants against what was proposed. `FromAAssociateRQ` followed by `ApplyAAssociateAC` is the standard-conformant path and is what the client uses.
+- **imaging/pixeldata (breaking)**: `Data.MaskPadding`, which implemented the padding rule a second time and returned a full copy of every frame. `PaddingMask` is the single rule; a caller that needs zeroed samples zeroes the ones the mask marks.
 
 ## [v1.2.1] - 2026-12-07
 
