@@ -831,6 +831,49 @@ func TestTranscodeFileStreamsSingleOneBitFrame(t *testing.T) {
 	}
 }
 
+// TestNativeStreamSize checks the native Pixel Data size the streaming path
+// compares against the 32-bit element limit. 1-bit frames share one continuous
+// bit stream, so they must not be rounded up to a whole byte per frame.
+func TestNativeStreamSize(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		frames int
+		info   codec.FrameInfo
+		want   int64
+	}{
+		{
+			name:   "eight bit frames add up per frame",
+			frames: 3,
+			info:   codec.FrameInfo{Width: 4, Height: 2, SamplesPerPixel: 1, BitDepth: pixel.BitDepth{BitsAllocated: 8}},
+			want:   24,
+		},
+		{
+			name:   "sixteen bit frames add up per frame",
+			frames: 2,
+			info:   codec.FrameInfo{Width: 2, Height: 1, SamplesPerPixel: 1, BitDepth: pixel.BitDepth{BitsAllocated: 16}},
+			want:   8,
+		},
+		{
+			name:   "one bit frames share one stream",
+			frames: 2,
+			info:   codec.FrameInfo{Width: 3, Height: 3, SamplesPerPixel: 1, BitDepth: pixel.BitDepth{BitsAllocated: 1}},
+			want:   3, // 18 samples: 3 bytes, not the 2 bytes per frame rounded up twice
+		},
+		{
+			name:   "one bit stream pads only its last byte",
+			frames: 3,
+			info:   codec.FrameInfo{Width: 3, Height: 3, SamplesPerPixel: 1, BitDepth: pixel.BitDepth{BitsAllocated: 1}},
+			want:   4, // 27 samples: 4 bytes
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := nativeStreamSize(tt.frames, tt.info); got != tt.want {
+				t.Fatalf("nativeStreamSize() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestMetaUsableRejectsNonConformantMeta verifies the source meta group is only
 // reused when the writer can accept it, so a malformed one falls back to a
 // generated meta group instead of failing the write.
