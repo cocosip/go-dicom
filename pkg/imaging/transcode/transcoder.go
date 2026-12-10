@@ -19,6 +19,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
 	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
+	"github.com/cocosip/go-dicom/pkg/io/buffer"
 	"github.com/cocosip/go-dicom/pkg/logging"
 )
 
@@ -45,6 +46,7 @@ type Transcoder struct {
 	manager            *Manager
 	pixelDataReadMode  pixeldata.VRMode
 	pixelDataWriteMode pixeldata.VRMode
+	scratchDir         string
 }
 
 // Option configures a Transcoder created by Manager.
@@ -61,6 +63,19 @@ func WithInputParameters(params codec.Parameters) Option {
 func WithOutputParameters(params codec.Parameters) Option {
 	return func(t *Transcoder) {
 		t.outputParams = params
+	}
+}
+
+// WithScratchDir sets the directory for the temporary files a streaming
+// transcode uses. An empty value keeps the os.TempDir default.
+//
+// Streaming writes every transcoded frame to a scratch file before the writer
+// streams it into the output, and a deflated source is inflated into a scratch
+// file first. Point the directory at a disk with room for the staged output when
+// the system temporary directory is too small.
+func WithScratchDir(dir string) Option {
+	return func(t *Transcoder) {
+		t.scratchDir = dir
 	}
 }
 
@@ -700,7 +715,7 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 		}
 		// nativeFrameBytes returns a freshly allocated frame, so the ownership
 		// can move into oldPixelData without AddFrame's copy.
-		frameData, err := nativeFrameBytes(pixelData, i, frameCount, frameInfo)
+		frameData, err := nativeFrameBytes(buffer.NewMemory(pixelData), i, frameCount, frameInfo)
 		if err != nil {
 			return nil, fmt.Errorf("native frame %d: %w", i, err)
 		}
@@ -932,6 +947,16 @@ func applyLossyImageCompressionMetadata(
 	if err != nil {
 		return fmt.Errorf("measure compressed pixel data: %w", err)
 	}
+	return applyLossyMetadataForSizes(ds, outputTS, int64(inputBytes), int64(outputBytes))
+}
+
+// applyLossyMetadataForSizes records the compression metadata from the measured
+// payload sizes, so a streaming transcode that never holds the whole image can
+// write the same attributes.
+func applyLossyMetadataForSizes(ds *dataset.Dataset, outputTS *transfer.Syntax, inputBytes, outputBytes int64) error {
+	if !outputTS.IsLossy() {
+		return nil
+	}
 	if inputBytes == 0 || outputBytes == 0 {
 		return fmt.Errorf("invalid compression sizes: uncompressed=%d compressed=%d", inputBytes, outputBytes)
 	}
@@ -1000,45 +1025,35 @@ func (t *Transcoder) extractUncompressedFrame(ds *dataset.Dataset, frameIndex in
 
 	// Extract pixel data
 	pixelDataElem, _, _ := pixelDataElement(ds)
-	var pixelData []byte
+	var pixels buffer.ByteBuffer
 	var sourceOrder binary.ByteOrder
 	sourceOrderKnown := false
 	switch elem := pixelDataElem.(type) {
 	case *element.OtherByte:
-		pixelData = elem.GetData()
+		pixels = elem.Buffer()
 	case *element.OtherWord:
-		pixelData = elem.GetData()
+		pixels = elem.Buffer()
 		sourceOrder, sourceOrderKnown = element.NumericByteOrder(elem)
 	case *element.OtherFloat:
-		pixelData = elem.GetData()
+		pixels = elem.Buffer()
 		sourceOrder, sourceOrderKnown = element.NumericByteOrder(elem)
 	case *element.OtherDouble:
-		pixelData = elem.GetData()
+		pixels = elem.Buffer()
 		sourceOrder, sourceOrderKnown = element.NumericByteOrder(elem)
 	default:
 		return nil, fmt.Errorf("unexpected pixel data element type %T", pixelDataElem)
 	}
-
-	// Calculate frame size
-	frameSize := (&pixeldata.Info{
-		Width:                     frameInfo.Width,
-		Height:                    frameInfo.Height,
-		BitsAllocated:             frameInfo.BitDepth.BitsAllocated,
-		SamplesPerPixel:           frameInfo.SamplesPerPixel,
-		PhotometricInterpretation: &frameInfo.PhotometricInterpretation,
-	}).UncompressedFrameSize()
-	if frameInfo.BitDepth.BitsAllocated == 1 {
-		return nativeFrameBytes(pixelData, frameIndex, frameCount, frameInfo)
-	}
-	offset := frameIndex * frameSize
-
-	if offset+frameSize > len(pixelData) {
-		return nil, fmt.Errorf("frame data out of bounds")
+	if pixels == nil || pixels.Size() == 0 {
+		return nil, fmt.Errorf("pixel data is empty")
 	}
 
-	// Always copy: the caller gets a frame it owns, like the encapsulated and
-	// codec paths, so mutating the returned slice cannot alter the dataset.
-	frame := append([]byte(nil), pixelData[offset:offset+frameSize]...)
+	// Read only this frame's range: for a file-backed (large, lazy) Pixel Data the
+	// whole element is never pulled into memory. The caller gets a frame it owns,
+	// like the encapsulated and codec paths, so mutating it cannot alter the dataset.
+	frame, err := nativeFrameBytes(pixels, frameIndex, frameCount, frameInfo)
+	if err != nil {
+		return nil, err
+	}
 	if sourceOrderKnown && !isLittleEndian(sourceOrder) {
 		// Decoded frames are always little-endian, like those returned by the
 		// codec ports.
@@ -1071,20 +1086,28 @@ func swapNativeSamples(data []byte, bytesPerSample int) {
 // 1-bit samples share one continuous LSB-first bit stream across frames
 // (PS3.5 8.1.1 / A.2), so their frames are not byte-aligned. The returned frame
 // starts its first sample at bit 0.
-func nativeFrameBytes(pixelData []byte, frameIndex, frameCount int, info codec.FrameInfo) ([]byte, error) {
+func nativeFrameBytes(pixels buffer.ByteBuffer, frameIndex, frameCount int, info codec.FrameInfo) ([]byte, error) {
 	if info.BitDepth.BitsAllocated == 1 {
 		samplesPerFrame := int(info.Width) * int(info.Height) * int(info.SamplesPerPixel)
 		if samplesPerFrame <= 0 {
 			return nil, fmt.Errorf("invalid 1-bit frame size")
 		}
-		totalSamples := samplesPerFrame * frameCount
-		if totalSamples > len(pixelData)*8 {
+		if samplesPerFrame*frameCount > int(pixels.Size())*8 {
 			return nil, fmt.Errorf("missing native pixel data for frame %d", frameIndex)
+		}
+		// Only the bytes holding this frame's bits are read: frames share one
+		// continuous bit stream, so the request is not byte aligned.
+		firstBit := frameIndex * samplesPerFrame
+		startByte := firstBit / 8
+		endByte := (firstBit + samplesPerFrame + 7) / 8
+		chunk := make([]byte, endByte-startByte)
+		if err := pixels.GetByteRange(uint32(startByte), uint32(len(chunk)), chunk); err != nil { //nolint:gosec // bit offsets fit the buffer size
+			return nil, err
 		}
 		frame := make([]byte, (samplesPerFrame+7)/8)
 		for sample := 0; sample < samplesPerFrame; sample++ {
-			bit := frameIndex*samplesPerFrame + sample
-			if pixelData[bit/8]&(1<<uint(bit%8)) != 0 {
+			bit := firstBit + sample
+			if chunk[bit/8-startByte]&(1<<uint(bit%8)) != 0 {
 				frame[sample/8] |= 1 << uint(sample%8)
 			}
 		}
@@ -1102,16 +1125,20 @@ func nativeFrameBytes(pixelData []byte, frameIndex, frameCount int, info codec.F
 		return nil, fmt.Errorf("invalid frame size calculated")
 	}
 	offset := frameIndex * frameSize
-	if offset >= len(pixelData) {
+	if offset >= int(pixels.Size()) {
 		return nil, fmt.Errorf("missing native pixel data for frame %d", frameIndex)
 	}
 	end := offset + frameSize
-	if end > len(pixelData) {
+	if end > int(pixels.Size()) {
 		// A truncated final frame is malformed data, not a shorter frame: report
 		// it (like extractUncompressedFrame) instead of transcoding a partial frame.
 		return nil, fmt.Errorf("missing native pixel data for frame %d", frameIndex)
 	}
-	return append([]byte(nil), pixelData[offset:end]...), nil
+	frame := make([]byte, frameSize)
+	if err := pixels.GetByteRange(uint32(offset), uint32(frameSize), frame); err != nil { //nolint:gosec // frame offsets fit the buffer size
+		return nil, err
+	}
+	return frame, nil
 }
 
 func copyDatasetElements(dst, src *dataset.Dataset) error {

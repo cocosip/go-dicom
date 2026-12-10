@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -573,6 +575,50 @@ func mustPixelElement(t *testing.T, ds *dataset.Dataset) element.Element {
 		t.Fatal("dataset has no Pixel Data")
 	}
 	return elem
+}
+
+// TestDecodeFrameReadsOnlyRequestedFrame verifies that a native multi-frame
+// series left file-backed by the parser is decoded frame by frame from the file
+// range, instead of loading the whole Pixel Data element for every frame.
+func TestDecodeFrameReadsOnlyRequestedFrame(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pixels.bin")
+	if err := os.WriteFile(path, []byte{1, 2, 3, 4, 5, 6}, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	buf, err := buffer.NewFileAt(path, 0, 6)
+	if err != nil {
+		t.Fatalf("NewFileAt() error = %v", err)
+	}
+
+	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
+	for _, elem := range []element.Element{
+		element.NewUnsignedShort(tag.Rows, []uint16{1}),
+		element.NewUnsignedShort(tag.Columns, []uint16{2}),
+		element.NewUnsignedShort(tag.BitsAllocated, []uint16{8}),
+		element.NewUnsignedShort(tag.BitsStored, []uint16{8}),
+		element.NewUnsignedShort(tag.HighBit, []uint16{7}),
+		element.NewUnsignedShort(tag.SamplesPerPixel, []uint16{1}),
+		element.NewUnsignedShort(tag.PixelRepresentation, []uint16{0}),
+		element.NewString(tag.PhotometricInterpretation, vr.CS, []string{pixel.Monochrome2.Value}),
+		element.NewIntegerStringFromInt(tag.NumberOfFrames, []int{3}),
+		element.NewOtherByteFromBuffer(tag.PixelData, buf),
+	} {
+		if err := ds.Add(elem); err != nil {
+			t.Fatalf("add %s: %v", elem.Tag(), err)
+		}
+	}
+
+	frame, err := newTestTranscoder(
+		t,
+		transfer.ExplicitVRLittleEndian,
+		transfer.ExplicitVRLittleEndian,
+	).DecodeFrame(context.Background(), ds, 1)
+	if err != nil {
+		t.Fatalf("DecodeFrame() error = %v", err)
+	}
+	if want := []byte{3, 4}; !bytes.Equal(frame, want) {
+		t.Fatalf("DecodeFrame() = % x, want % x", frame, want)
+	}
 }
 
 func TestDecodeFrameNormalizesBigEndianNativeFrame(t *testing.T) {

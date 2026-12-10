@@ -146,6 +146,45 @@ are no non-context wrappers and no constructor that bypasses `Manager`.
 Native-to-native conversion does not require a registered codec. Encapsulated
 input or output requires the matching compressed codec.
 
+## Streaming a Whole File
+
+`Transcode` returns a Dataset, so it holds every decoded and encoded frame in
+memory: peak use is roughly twice the uncompressed series. For multi-gigabyte
+series use `TranscodeFile`, which reads, decodes, encodes, and stages one frame
+at a time:
+
+```go
+err := transcoder.TranscodeFile(ctx, sourcePath, destinationPath)
+```
+
+The source is parsed with its Pixel Data left in the file, each frame is read by
+file range, and encoded frames are staged in a temporary file that the writer
+streams into the output. Peak memory is one frame plus the codec scratch space,
+independent of the file size and the frame count. The Basic Offset Table is
+written while every frame offset fits in 32 bits; past 4 GiB the Extended Offset
+Table and its lengths are written instead, since 32-bit Basic Offset Table
+entries cannot address a frame there (PS3.3 C.7.6.3.1.8).
+
+A deflated source is inflated into a scratch file first, because a deflate stream
+cannot be addressed by offset and the parser would otherwise hold the whole
+dataset in memory. `WithScratchDir` selects the directory for that file and for
+the staged frames (default `os.TempDir()`); point it at a disk with room for the
+staged output.
+
+Frame-at-a-time access to an already parsed Dataset uses the same range reads:
+
+- `pixeldata.FrameFromDataset` materializes one frame of a native series and one
+  frame's fragments of an encapsulated one.
+- `Transcoder.DecodeFrame` decodes one frame without building a second PixelData
+  for the whole series.
+
+A native Pixel Data element is a 32-bit element (PS3.5 6.2.2), so a single
+uncompressed element cannot exceed 4 GiB-2; transcode such a series to an
+encapsulated syntax, where every frame is its own fragment item. Float and
+Double Float Pixel Data have no frame codec: they stream between native transfer
+syntaxes, with every OF/OD sample converted as a unit, and are rejected for
+encapsulated destinations.
+
 ## Bit Depth Validation
 
 After a codec encodes a frame, the transcoder checks the output `FrameInfo`

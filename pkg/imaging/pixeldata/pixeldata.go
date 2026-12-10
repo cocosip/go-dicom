@@ -1469,22 +1469,14 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 		}
 		info.VRCode = "OB"
 		info.Encapsulated = false
-		data := elem.GetData()
-		if len(data) == 0 {
-			return nil, fmt.Errorf("pixel data is empty")
-		}
-		pd, err = newNativePixelData(info, data, config.frame)
+		pd, err = newNativePixelData(info, elem.Buffer(), config.frame)
 		if err != nil {
 			return nil, err
 		}
 	case *element.OtherWord:
 		info.VRCode = "OW"
 		info.Encapsulated = false
-		data := elem.GetData()
-		if len(data) == 0 {
-			return nil, fmt.Errorf("pixel data is empty")
-		}
-		pd, err = newNativePixelData(info, data, config.frame)
+		pd, err = newNativePixelData(info, elem.Buffer(), config.frame)
 		if err != nil {
 			return nil, err
 		}
@@ -1535,11 +1527,18 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 
 // newNativePixelData builds Data for all native frames, or for just one frame
 // when frame selects a single frame.
-func newNativePixelData(info *Info, data []byte, frame int) (*Data, error) {
-	if frame == allFrames {
-		return NewFromBytes(info, data)
+//
+// A single frame is read from the Pixel Data buffer by range, so a file-backed
+// buffer (a large multi-frame native Pixel Data left lazy by the parser) copies
+// only that frame instead of reading the whole element per call.
+func newNativePixelData(info *Info, buf buffer.ByteBuffer, frame int) (*Data, error) {
+	if buf == nil || buf.Size() == 0 {
+		return nil, fmt.Errorf("pixel data is empty")
 	}
-	if err := validateNativeDataLength(info, len(data)); err != nil {
+	if frame == allFrames {
+		return NewFromBytes(info, buf.Data())
+	}
+	if err := validateNativeDataLength(info, int(buf.Size())); err != nil {
 		return nil, err
 	}
 	single := *info
@@ -1548,18 +1547,33 @@ func newNativePixelData(info *Info, data []byte, frame int) (*Data, error) {
 	if info.BitsAllocated == 1 {
 		// Frames share one continuous bit stream (PS3.5 8.1.1 / A.2), so the
 		// requested frame's samples must be unpacked out of the shared bytes.
-		frameData := make([]byte, frameSize)
+		// Only the byte range covering this frame's bits is read.
 		samplesPerFrame := int(info.Width) * int(info.Height) * int(info.SamplesPerPixel)
+		firstBit := frame * samplesPerFrame
+		startByte := firstBit / 8
+		endByte := (firstBit + samplesPerFrame + 7) / 8
+		chunk := make([]byte, endByte-startByte)
+		if err := buf.GetByteRange(uint32(startByte), uint32(len(chunk)), chunk); err != nil {
+			return nil, err
+		}
+		frameData := make([]byte, frameSize)
 		for sample := 0; sample < samplesPerFrame; sample++ {
-			bit := frame*samplesPerFrame + sample
-			if data[bit/8]&(1<<uint(bit%8)) != 0 {
+			bit := firstBit + sample
+			if chunk[bit/8-startByte]&(1<<uint(bit%8)) != 0 {
 				frameData[sample/8] |= 1 << uint(sample%8)
 			}
 		}
 		return NewFromBytes(&single, frameData)
 	}
 	start := frame * frameSize
-	return NewFromBytes(&single, data[start:start+frameSize])
+	if buf.IsMemory() {
+		return NewFromBytes(&single, buf.Data()[start:start+frameSize])
+	}
+	frameData := make([]byte, frameSize)
+	if err := buf.GetByteRange(uint32(start), uint32(frameSize), frameData); err != nil {
+		return nil, err
+	}
+	return NewFromBytes(&single, frameData)
 }
 
 // newEncapsulatedPixelData builds Data for every encoded frame or, when frame
