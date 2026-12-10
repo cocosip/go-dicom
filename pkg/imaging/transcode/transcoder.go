@@ -220,6 +220,7 @@ func (t *Transcoder) Transcode(ctx context.Context, ds *dataset.Dataset) (result
 				frameCount = pixeldata.FrameCountFromDataset(ds)
 			}
 			attrs := []slog.Attr{
+				slog.String("entry_point", "transcode"),
 				slog.String("input_transfer_syntax", t.inputSyntax.UID().UID()),
 				slog.String("output_transfer_syntax", t.outputSyntax.UID().UID()),
 				slog.Int("frame_count", frameCount),

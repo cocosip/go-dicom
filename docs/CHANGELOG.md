@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **imaging/transcode**: `TranscodeFile` now keeps the source's 8-bit OW Pixel Data VR, writes Number of Frames only when the series has more than one frame, records the lossy compression attributes from the staged sizes, emits the `transcode_completed`/`transcode_failed` slog records that `Transcode` emits, and honours context cancellation while writing the output.
+- **imaging/transcode**: the `transcode_completed`/`transcode_failed` slog records carry an `entry_point` attribute (`transcode` for the Dataset API, `transcode_file` for `TranscodeFile`), so a log consumer can tell the two entry points apart.
 - **dicom/parser (semantic)**: `WithMaxElementSize` describes an in-memory cap, not a parse-time limit; a caller that wants every element buffered still gets the cap, but a lazy element may now be larger than the configured maximum.
 - **imaging/pixeldata**: `FrameFromDataset` (and `FromDatasetWithOptions` with a frame selection) reads only the requested frame's byte range, rather than reading the whole Pixel Data and slicing one frame out of it.
 

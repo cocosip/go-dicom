@@ -99,6 +99,7 @@ func (t *Transcoder) TranscodeFile(ctx context.Context, srcPath, dstPath string)
 				return
 			}
 			attrs := []slog.Attr{
+				slog.String("entry_point", "transcode_file"),
 				slog.String("input_transfer_syntax", t.inputSyntax.UID().UID()),
 				slog.String("output_transfer_syntax", t.outputSyntax.UID().UID()),
 				slog.Int("frame_count", frames),

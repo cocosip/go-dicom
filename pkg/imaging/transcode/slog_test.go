@@ -41,6 +41,7 @@ func TestTranscodeWritesSafeSlogRecord(t *testing.T) {
 	for _, want := range []string{
 		`"component":"imaging.codec"`,
 		`"event":"transcode_completed"`,
+		`"entry_point":"transcode"`,
 		`"input_transfer_syntax":"1.2.840.10008.1.2.1"`,
 		`"output_transfer_syntax":"1.2.840.10008.1.2"`,
 	} {
@@ -95,6 +96,7 @@ func TestTranscodeFileWritesSafeSlogRecord(t *testing.T) {
 	for _, want := range []string{
 		`"component":"imaging.codec"`,
 		`"event":"transcode_completed"`,
+		`"entry_point":"transcode_file"`,
 		`"frame_count":2`,
 	} {
 		if !strings.Contains(got, want) {
