@@ -6,11 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 
-## [Unreleased]
+## [v1.2.3] - 2026-12-10
 
 ### Added
 
-- **imaging/transcode**: `Transcoder.TranscodeFile` transcodes a file from disk to disk one frame at a time. The source is parsed with its Pixel Data left in the file, every frame is read by range, decoded and encoded on its own, and the encoded frames are staged in a scratch file the writer streams into the output, so peak memory is one frame plus the codec scratch space instead of the whole series. The Basic Offset Table describes the emitted fragments while every frame offset fits in 32 bits; once one does not, the Extended Offset Table and its lengths are written and the Basic Offset Table is left empty (PS3.3 C.7.6.3.1.8). Float Pixel Data streams between native transfer syntaxes; 64-bit samples and encapsulated float destinations are rejected with an explicit error.
+- **imaging/transcode**: `Transcoder.TranscodeFile` transcodes a file from disk to disk one frame at a time. The source is parsed with its Pixel Data left in the file, every frame is read by range, decoded and encoded on its own, and the encoded frames are staged in a scratch file the writer streams into the output, so peak memory is one frame plus the codec scratch space instead of the whole series. The Basic Offset Table describes the emitted fragments while every frame offset fits in 32 bits; once one does not, the Extended Offset Table and its lengths are written and the Basic Offset Table is left empty (PS3.3 C.7.6.3.1.8). Float Pixel Data streams between native transfer syntaxes; 64-bit samples and encapsulated float destinations are rejected with an explicit error, and a native destination whose Pixel Data would pass the 32-bit element length is refused before staging.
 - **imaging/transcode**: `WithScratchDir` chooses the directory for the staged encoded frames and for the inflated copy of a deflated source (default `os.TempDir()`). A deflated source is inflated into that scratch file first, because a deflate stream cannot be addressed by offset; the file's own File Meta Information is still carried into the output.
 - **dicom/writer**: `WriteFileContext` writes a file atomically like `WriteFile` and stops before the next write once the context is cancelled, so a multi-gigabyte element no longer has to finish before a deadline is observed.
 
