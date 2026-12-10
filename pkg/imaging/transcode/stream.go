@@ -7,8 +7,11 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
+	"log/slog"
 	"math"
 	"os"
+	"time"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/codec"
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
@@ -17,18 +20,29 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/parser"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
+	"github.com/cocosip/go-dicom/pkg/dicom/vr"
 	"github.com/cocosip/go-dicom/pkg/dicom/writer"
 	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
+	"github.com/cocosip/go-dicom/pkg/logging"
 )
+
+// maxEvenValueLength is the largest even 32-bit value length: an element value
+// and a fragment item value are padded to an even length, and 0xFFFFFFFF is the
+// undefined-length marker (PS3.5 6.2.2), so the writable maximum is one below.
+const maxEvenValueLength = math.MaxUint32 - 1
 
 // streamSource is a parsed file whose pixel data stays in the file.
 type streamSource struct {
 	ds           *dataset.Dataset
 	pixelTag     *tag.Tag
+	meta         *dataset.Dataset
 	encapsulated *encapsulated.PixelData
 	info         codec.FrameInfo
 	frames       int
+	// usesWords is set when the native source stores its samples as OW, so the
+	// native output can keep the source VR like the dataset-level path does.
+	usesWords bool
 }
 
 // stagedStream describes the frames written to the staging file.
@@ -49,14 +63,16 @@ type stagedStream struct {
 // writer streams into the output. Peak memory is one frame plus the codec
 // scratch space, independent of the file size and the frame count.
 //
-// The output carries a Basic Offset Table when every frame offset fits in 32
-// bits, and the Extended Offset Table plus its lengths past 4 GiB, where 32-bit
-// Basic Offset Table entries can no longer address a frame (PS3.3 C.7.6.3.1.8).
+// The output carries a Basic Offset Table while every frame offset fits in 32
+// bits, and the Extended Offset Table plus its lengths once one does not, where
+// 32-bit Basic Offset Table entries can no longer address a frame
+// (PS3.3 C.7.6.3.1.8). The source File Meta Information is reused when it is a
+// conformant Part 10 meta group.
 //
 // A deflated source is inflated into a scratch file first, since a deflate
 // stream cannot be read lazily; WithScratchDir chooses where that file and the
 // staged frames live.
-func (t *Transcoder) TranscodeFile(ctx context.Context, srcPath, dstPath string) error {
+func (t *Transcoder) TranscodeFile(ctx context.Context, srcPath, dstPath string) (err error) {
 	if t == nil {
 		return fmt.Errorf("transcoder must not be nil")
 	}
@@ -65,6 +81,39 @@ func (t *Transcoder) TranscodeFile(ctx context.Context, srcPath, dstPath string)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+
+	frames := 0
+	if logging.Enabled(ctx, slog.LevelDebug) || logging.Enabled(ctx, slog.LevelError) {
+		started := time.Now()
+		defer func() {
+			level := slog.LevelDebug
+			event := "transcode_completed"
+			message := "DICOM file transcode completed"
+			if err != nil {
+				level = slog.LevelError
+				event = "transcode_failed"
+				message = "DICOM file transcode failed"
+			}
+			if !logging.Enabled(ctx, level) {
+				return
+			}
+			attrs := []slog.Attr{
+				slog.String("input_transfer_syntax", t.inputSyntax.UID().UID()),
+				slog.String("output_transfer_syntax", t.outputSyntax.UID().UID()),
+				slog.Int("frame_count", frames),
+				slog.Duration("duration", time.Since(started)),
+			}
+			if err != nil {
+				attrs = append(attrs,
+					slog.String("failure_stage", "transcode_file"),
+					slog.String("error_type", fmt.Sprintf("%T", err)),
+				)
+			}
+			logging.Emit(ctx, logging.Record{
+				Level: level, Component: transcodeLogComponent, Event: event, Message: message, Attrs: attrs,
+			})
+		}()
 	}
 
 	sourcePath := srcPath
@@ -86,10 +135,21 @@ func (t *Transcoder) TranscodeFile(ctx context.Context, srcPath, dstPath string)
 	if err != nil {
 		return err
 	}
+	frames = source.frames
+	if source.meta == nil && t.inputSyntax.IsDeflate() {
+		// The inflated scratch file starts at the dataset, so the deflated file's
+		// own meta is read from the original. The parse stops before Pixel Data,
+		// so only the metadata is decompressed.
+		meta, metaErr := readSourceFileMeta(ctx, srcPath)
+		if metaErr != nil {
+			return metaErr
+		}
+		source.meta = meta
+	}
 	if !t.outputSyntax.IsEncapsulated() {
 		// Fail before staging a series whose native Pixel Data could never be
 		// written: a DICOM element value length is 32 bits (PS3.5 6.2.2).
-		if total := int64(source.frames) * int64(uncompressedFrameSize(source.info)); total > math.MaxUint32 {
+		if total := int64(source.frames) * int64(uncompressedFrameSize(source.info)); total > maxEvenValueLength {
 			return fmt.Errorf("%s: native Pixel Data would be %d bytes, past the 32-bit element length limit of DICOM; transcode to an encapsulated transfer syntax instead", srcPath, total)
 		}
 	}
@@ -115,7 +175,11 @@ func (t *Transcoder) TranscodeFile(ctx context.Context, srcPath, dstPath string)
 	if err != nil {
 		return fmt.Errorf("%s: %w", srcPath, err)
 	}
-	if err := writer.WriteFile(dstPath, newDS, writer.WithTransferSyntax(t.outputSyntax)); err != nil {
+	writeOptions := []writer.WriteOption{writer.WithTransferSyntax(t.outputSyntax)}
+	if source.meta != nil {
+		writeOptions = append(writeOptions, writer.WithFileMetaInfo(source.meta))
+	}
+	if err := writer.WriteFileContext(ctx, dstPath, newDS, writeOptions...); err != nil {
 		return fmt.Errorf("write %s: %w", dstPath, err)
 	}
 	return nil
@@ -141,7 +205,7 @@ func (t *Transcoder) openStreamSource(ctx context.Context, srcPath string, synta
 			srcPath, got, syntax.UID().UID())
 	}
 
-	_, pixelTag, hasPixelData := pixelDataElement(res.Dataset)
+	pixelData, pixelTag, hasPixelData := pixelDataElement(res.Dataset)
 	if !hasPixelData {
 		return nil, fmt.Errorf("%s has no pixel data to transcode", srcPath)
 	}
@@ -175,7 +239,23 @@ func (t *Transcoder) openStreamSource(ctx context.Context, srcPath string, synta
 		return nil, fmt.Errorf("%s declares %d frames", srcPath, frames)
 	}
 
-	source := &streamSource{ds: res.Dataset, pixelTag: pixelTag, info: info, frames: frames}
+	source := &streamSource{
+		ds:       res.Dataset,
+		pixelTag: pixelTag,
+		info:     info,
+		frames:   frames,
+		meta:     metaUsable(res.FileMetaInformationDataset()),
+	}
+	if !syntax.IsEncapsulated() {
+		// Keep the source's word VR the way the dataset-level path does
+		// (transcodeUncompressedToUncompressed), so an 8-bit OW source stays OW.
+		switch pixelData.(type) {
+		case *element.OtherWord:
+			source.usesWords = true
+		case *element.OtherByte:
+			source.usesWords = !syntax.IsExplicitVR() || info.BitDepth.BitsAllocated > 8
+		}
+	}
 	if syntax.IsEncapsulated() {
 		source.encapsulated, err = encapsulated.OpenDataset(res.Dataset)
 		if err != nil {
@@ -213,6 +293,7 @@ func (t *Transcoder) stageStreamFrames(
 	}
 
 	var running uint64
+	var packer *bitPacker
 	for i := 0; i < source.frames; i++ {
 		if err := ctx.Err(); err != nil {
 			return staged, err
@@ -239,16 +320,39 @@ func (t *Transcoder) stageStreamFrames(
 			return staged, fmt.Errorf("frame %d changes the pixel layout that frame 0 established", i)
 		}
 
-		if _, err := staging.Write(frame); err != nil {
-			return staged, fmt.Errorf("stage frame %d: %w", i, err)
-		}
 		if t.outputSyntax.IsEncapsulated() {
+			if _, err := staging.Write(frame); err != nil {
+				return staged, fmt.Errorf("stage frame %d: %w", i, err)
+			}
 			staged.offsets = append(staged.offsets, running)
 			staged.filePos = append(staged.filePos, staged.bytes)
 			staged.lengths = append(staged.lengths, uint64(len(frame)))
 			running += 8 + evenLength(uint64(len(frame)))
+			staged.bytes += int64(len(frame))
+			continue
+		}
+		if info.BitDepth.BitsAllocated == 1 {
+			// 1-bit frames share one continuous bit stream (PS3.5 8.1.1 / A.2),
+			// so they are packed rather than concatenated: padding each frame to
+			// a byte boundary would shift every later sample.
+			if packer == nil {
+				packer = &bitPacker{w: staging}
+			}
+			if err := packer.WriteSamples(frame, frameSamples(info)); err != nil {
+				return staged, fmt.Errorf("stage frame %d: %w", i, err)
+			}
+			continue
+		}
+		if _, err := staging.Write(frame); err != nil {
+			return staged, fmt.Errorf("stage frame %d: %w", i, err)
 		}
 		staged.bytes += int64(len(frame))
+	}
+	if packer != nil {
+		if err := packer.Close(); err != nil {
+			return staged, fmt.Errorf("stage 1-bit pixel stream: %w", err)
+		}
+		staged.bytes = packer.written
 	}
 	return staged, nil
 }
@@ -259,8 +363,12 @@ func (t *Transcoder) buildStreamDataset(source *streamSource, staged stagedStrea
 	if err := copyDatasetElements(newDS, source.ds); err != nil {
 		return nil, err
 	}
-	if err := newDS.AddOrUpdate(element.NewIntegerStringFromInt(tag.NumberOfFrames, []int{source.frames})); err != nil {
-		return nil, fmt.Errorf("set number of frames: %w", err)
+	// Number of Frames is only meaningful past one frame (PS3.3 C.7.6.6.1); the
+	// value for a single frame is already copied from the source.
+	if source.frames > 1 {
+		if err := newDS.AddOrUpdate(element.NewIntegerStringFromInt(tag.NumberOfFrames, []int{source.frames})); err != nil {
+			return nil, fmt.Errorf("set number of frames: %w", err)
+		}
 	}
 	if err := applyOutputFrameInfo(newDS, staged.info); err != nil {
 		return nil, err
@@ -274,7 +382,7 @@ func (t *Transcoder) buildStreamDataset(source *streamSource, staged stagedStrea
 	if t.outputSyntax.IsEncapsulated() {
 		pixelDataElement, err = t.newStagedFragmentSequence(newDS, source.pixelTag, stagingPath, staged)
 	} else {
-		pixelDataElement, err = t.newStagedNativePixelData(source.pixelTag, stagingPath, staged.bytes, staged.info)
+		pixelDataElement, err = t.newStagedNativePixelData(source, stagingPath, staged)
 	}
 	if err != nil {
 		return nil, err
@@ -419,29 +527,30 @@ func (t *Transcoder) encodeStreamFrame(
 // newStagedNativePixelData references the staged frames as one native Pixel Data
 // element, so the writer streams them instead of assembling the image in memory.
 func (t *Transcoder) newStagedNativePixelData(
-	pixelTag *tag.Tag,
+	source *streamSource,
 	path string,
-	staged int64,
-	info codec.FrameInfo,
+	staged stagedStream,
 ) (element.Element, error) {
-	if staged > math.MaxUint32 {
-		return nil, fmt.Errorf("native Pixel Data would be %d bytes, past the 32-bit element length limit of DICOM (PS3.5 6.2.2); transcode to an encapsulated transfer syntax instead", staged)
+	if staged.bytes > maxEvenValueLength {
+		return nil, fmt.Errorf("native Pixel Data would be %d bytes, past the 32-bit element length limit of DICOM (PS3.5 6.2.2); transcode to an encapsulated transfer syntax instead", staged.bytes)
 	}
-	buf, err := buffer.NewFileAt(path, 0, uint32(staged)) //nolint:gosec // range checked above
+	buf, err := buffer.NewFileAt(path, 0, uint32(staged.bytes)) //nolint:gosec // range checked above
 	if err != nil {
 		return nil, err
 	}
-	if floatSize := pixeldata.FloatPixelDataSampleSize(pixelTag); floatSize > 0 {
+	if floatSize := pixeldata.FloatPixelDataSampleSize(source.pixelTag); floatSize > 0 {
 		if floatSize != 4 {
-			return nil, fmt.Errorf("%s samples are %d-bit, which the frame-level API does not model", pixelTag, floatSize*8)
+			return nil, fmt.Errorf("%s samples are %d-bit, which the frame-level API does not model", source.pixelTag, floatSize*8)
 		}
 		// Float samples keep their OF VR; they are not word-swapped as OW.
-		return element.NewOtherFloatFromBuffer(pixelTag, buf), nil
+		return element.NewOtherFloatFromBuffer(source.pixelTag, buf), nil
 	}
-	if info.BitDepth.BitsAllocated > 8 || !t.outputSyntax.IsExplicitVR() {
-		return element.NewOtherWordFromBuffer(pixelTag, buf), nil
+	// A native source keeps its word VR, like transcodeUncompressedToUncompressed;
+	// a decoded source follows the same rule the dataset-level decode uses.
+	if source.usesWords || staged.info.BitDepth.BitsAllocated > 8 || !t.outputSyntax.IsExplicitVR() {
+		return element.NewOtherWordFromBuffer(source.pixelTag, buf), nil
 	}
-	return element.NewOtherByteFromBuffer(pixelTag, buf), nil
+	return element.NewOtherByteFromBuffer(source.pixelTag, buf), nil
 }
 
 // newStagedFragmentSequence references every staged frame as one fragment and
@@ -467,7 +576,7 @@ func (t *Transcoder) newStagedFragmentSequence(
 	}
 
 	for i, length := range staged.lengths {
-		if length > math.MaxUint32 {
+		if length > maxEvenValueLength {
 			return nil, fmt.Errorf("frame %d is %d bytes, past the 32-bit fragment length limit of DICOM (PS3.5 6.2.2)", i, length)
 		}
 		fragment, err := buffer.NewFileAt(path, staged.filePos[i], uint32(length)) //nolint:gosec // range checked above
@@ -496,11 +605,13 @@ func setFrameOffsetTables(
 	if len(offsets) != len(lengths) || len(offsets) == 0 {
 		return fmt.Errorf("offset table needs one offset and length per frame, got %d offsets and %d lengths", len(offsets), len(lengths))
 	}
-	end := offsets[len(offsets)-1] + 8 + evenLength(lengths[len(lengths)-1])
-	if end <= math.MaxUint32 {
+	// Only the offsets have to fit the Basic Offset Table, not the total length of
+	// the fragment stream; 0xFFFFFFFF is the undefined-length marker, so the last
+	// addressable offset stays below it.
+	if last := offsets[len(offsets)-1]; last < math.MaxUint32 {
 		basic := make([]uint32, len(offsets))
 		for i, offset := range offsets {
-			basic[i] = uint32(offset) //nolint:gosec // every offset is below the checked end
+			basic[i] = uint32(offset) //nolint:gosec // every offset is below the checked last
 		}
 		sequence.SetOffsetTable(basic)
 		ds.Remove(tag.ExtendedOffsetTable)
@@ -508,7 +619,8 @@ func setFrameOffsetTables(
 		return nil
 	}
 
-	// A 32-bit Basic Offset Table cannot address a frame past 4 GiB.
+	// A 32-bit Basic Offset Table cannot address the last frame, so the offsets
+	// move to the Extended Offset Table and the Basic Offset Table stays empty.
 	sequence.SetOffsetTable(nil)
 	if err := ds.AddOrUpdate(stagedUint64Element(tag.ExtendedOffsetTable, offsets, order)); err != nil {
 		return fmt.Errorf("set extended offset table: %w", err)
@@ -578,9 +690,98 @@ func sampleByteWidth(bitsAllocated uint16) int {
 }
 
 func uncompressedFrameSize(info codec.FrameInfo) int {
-	samples := int(info.Width) * int(info.Height) * int(info.SamplesPerPixel)
+	samples := frameSamples(info)
 	if info.BitDepth.BitsAllocated == 1 {
 		return (samples + 7) / 8
 	}
 	return samples * sampleByteWidth(info.BitDepth.BitsAllocated)
+}
+
+// frameSamples returns the number of samples one frame holds.
+func frameSamples(info codec.FrameInfo) int {
+	return int(info.Width) * int(info.Height) * int(info.SamplesPerPixel)
+}
+
+// bitPacker appends frame samples to one continuous least-significant-bit-first
+// stream. Native 1-bit Pixel Data is a single bit stream shared by every frame
+// (PS3.5 8.1.1 / A.2), so a frame must not be padded to a byte boundary before
+// the next one; only the last byte of the stream is padded.
+type bitPacker struct {
+	w       io.Writer
+	current byte
+	used    uint8
+	written int64
+}
+
+// WriteSamples appends the first samples bits of frame to the stream.
+func (p *bitPacker) WriteSamples(frame []byte, samples int) error {
+	for i := 0; i < samples; i++ {
+		if frame[i/8]&(1<<uint(i%8)) != 0 {
+			p.current |= 1 << p.used
+		}
+		p.used++
+		if p.used == 8 {
+			if err := p.flush(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Close writes the final partial byte, padded with zero bits.
+func (p *bitPacker) Close() error {
+	if p.used == 0 {
+		return nil
+	}
+	return p.flush()
+}
+
+func (p *bitPacker) flush() error {
+	if _, err := p.w.Write([]byte{p.current}); err != nil {
+		return err
+	}
+	p.current = 0
+	p.used = 0
+	p.written++
+	return nil
+}
+
+// metaUsable returns the source File Meta Information when the writer can reuse
+// it, or nil when the writer should synthesize a minimal meta group. A reusable
+// meta needs the Type 1 values the writer cannot invent and must not hold a VR UN
+// value (PS3.10 Table 7.1-1, PS3.5 6.2.2).
+func metaUsable(meta *dataset.Dataset) *dataset.Dataset {
+	if meta == nil || meta.Count() == 0 {
+		return nil
+	}
+	version, ok := meta.Get(tag.FileMetaInformationVersion)
+	if !ok || version.Buffer() == nil || version.Buffer().Size() == 0 {
+		return nil
+	}
+	if implementationClass, ok := meta.GetString(tag.ImplementationClassUID); !ok || implementationClass == "" {
+		return nil
+	}
+	for _, elem := range meta.Elements() {
+		if valueRepresentation := elem.ValueRepresentation(); valueRepresentation != nil && valueRepresentation.Code() == vr.CodeUN {
+			return nil
+		}
+	}
+	return meta
+}
+
+// readSourceFileMeta reads the File Meta Information of srcPath without reading
+// the image: the parse stops before Pixel Data, so a deflated source only
+// decompresses its metadata. It is used when the dataset itself was inflated
+// into a scratch file that starts at the first dataset element.
+func readSourceFileMeta(ctx context.Context, srcPath string) (*dataset.Dataset, error) {
+	res, err := parser.ParseFile(srcPath,
+		parser.WithContext(ctx),
+		parser.WithReadOption(parser.SkipLargeTags),
+		parser.WithStopBeforePixelData(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("read file meta information of %s: %w", srcPath, err)
+	}
+	return metaUsable(res.FileMetaInformationDataset()), nil
 }

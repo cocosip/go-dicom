@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 
+## [Unreleased]
+
+### Added
+
+- **imaging/transcode**: `Transcoder.TranscodeFile` transcodes a file from disk to disk one frame at a time. The source is parsed with its Pixel Data left in the file, every frame is read by range, decoded and encoded on its own, and the encoded frames are staged in a scratch file the writer streams into the output, so peak memory is one frame plus the codec scratch space instead of the whole series. The Basic Offset Table describes the emitted fragments while every frame offset fits in 32 bits; once one does not, the Extended Offset Table and its lengths are written and the Basic Offset Table is left empty (PS3.3 C.7.6.3.1.8). Float Pixel Data streams between native transfer syntaxes; 64-bit samples and encapsulated float destinations are rejected with an explicit error.
+- **imaging/transcode**: `WithScratchDir` chooses the directory for the staged encoded frames and for the inflated copy of a deflated source (default `os.TempDir()`). A deflated source is inflated into that scratch file first, because a deflate stream cannot be addressed by offset; the file's own File Meta Information is still carried into the output.
+- **dicom/writer**: `WriteFileContext` writes a file atomically like `WriteFile` and stops before the next write once the context is cancelled, so a multi-gigabyte element no longer has to finish before a deadline is observed.
+
+### Fixed
+
+- **imaging/transcode**: a streaming native-to-native transcode of a 1-bit multi-frame series wrote every frame padded to a byte boundary, so with samples per frame that are not a multiple of 8 every frame after the first was shifted and the data was silently corrupted. The frames are now packed into the single continuous bit stream that PS3.5 8.1.1 / A.2 requires, and only the final byte is padded.
+- **imaging/transcode**: `TranscodeFile` regenerated a minimal File Meta Information, dropping the source's Implementation Class/Version, Source Application Entity Title and private Group 0002 values. The source meta group is now reused when it is conformant (PS3.10 Table 7.1-1), including for a deflated source whose dataset is inflated into a scratch file.
+- **imaging/transcode**: the streaming path dropped the Basic Offset Table as soon as the last frame's data ended past 4 GiB, even when every frame offset was still addressable; the Extended Offset Table is now written only when an offset itself no longer fits 32 bits.
+- **dicom/parser**: `WithMaxElementSize` and the 2 GiB hard ceiling were applied to every element before the read decision, so a skipped or lazily referenced multi-gigabyte value was rejected. Both caps now guard only the eager allocation: `SkipLargeTags` and file-backed `ReadLargeOnDemand`/`ReadDefault` values are bounded by the 32-bit element length alone, while eager reads keep both limits. Fragment items follow the same rule, with the always-materialized Basic Offset Table still capped.
+
+### Changed
+
+- **imaging/transcode**: `TranscodeFile` now keeps the source's 8-bit OW Pixel Data VR, writes Number of Frames only when the series has more than one frame, records the lossy compression attributes from the staged sizes, emits the `transcode_completed`/`transcode_failed` slog records that `Transcode` emits, and honours context cancellation while writing the output.
+- **dicom/parser (semantic)**: `WithMaxElementSize` describes an in-memory cap, not a parse-time limit; a caller that wants every element buffered still gets the cap, but a lazy element may now be larger than the configured maximum.
+- **imaging/pixeldata**: `FrameFromDataset` (and `FromDatasetWithOptions` with a frame selection) reads only the requested frame's byte range, rather than reading the whole Pixel Data and slicing one frame out of it.
+
 ## [v1.2.2] - 2026-12-08
 
 ### Added

@@ -161,9 +161,11 @@ The source is parsed with its Pixel Data left in the file, each frame is read by
 file range, and encoded frames are staged in a temporary file that the writer
 streams into the output. Peak memory is one frame plus the codec scratch space,
 independent of the file size and the frame count. The Basic Offset Table is
-written while every frame offset fits in 32 bits; past 4 GiB the Extended Offset
-Table and its lengths are written instead, since 32-bit Basic Offset Table
-entries cannot address a frame there (PS3.3 C.7.6.3.1.8).
+written while every frame offset fits in 32 bits; once one does not, the Extended
+Offset Table and its lengths are written instead, since 32-bit Basic Offset Table
+entries cannot address that frame (PS3.3 C.7.6.3.1.8). The source File Meta
+Information is carried into the output when it is a conformant Part 10 meta
+group; otherwise the writer generates a minimal one.
 
 A deflated source is inflated into a scratch file first, because a deflate stream
 cannot be addressed by offset and the parser would otherwise hold the whole

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -67,6 +68,41 @@ func TestTranscodePassesContextToLogHandler(t *testing.T) {
 
 	if handler.contextValue != "transcode-request" {
 		t.Fatalf("handler context value = %#v, want transcode-request", handler.contextValue)
+	}
+}
+
+// TestTranscodeFileWritesSafeSlogRecord verifies the streaming entry point logs
+// the same completion event as Transcode, without leaking file paths or contents.
+func TestTranscodeFileWritesSafeSlogRecord(t *testing.T) {
+	var output bytes.Buffer
+	if err := logging.Configure(logging.Config{
+		Handler: slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug}),
+	}); err != nil {
+		t.Fatalf("Configure() error = %v", err)
+	}
+	t.Cleanup(logging.Disable)
+
+	frames := streamInputFrames(2)
+	ds := streamDataset(t, transfer.ExplicitVRLittleEndian, 4, 2, 8, len(frames))
+	streamAddNativePixelData(t, ds, 8, frames)
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "source.dcm")
+	transcoder := newTestTranscoder(t, transfer.ExplicitVRLittleEndian, transfer.ExplicitVRLittleEndian)
+	if err := transcoder.TranscodeFile(context.Background(), srcPath, filepath.Join(t.TempDir(), "out.dcm")); err != nil {
+		t.Fatalf("TranscodeFile() error = %v", err)
+	}
+
+	got := output.String()
+	for _, want := range []string{
+		`"component":"imaging.codec"`,
+		`"event":"transcode_completed"`,
+		`"frame_count":2`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("slog output missing %q: %s", want, got)
+		}
+	}
+	if strings.Contains(got, srcPath) {
+		t.Fatalf("slog output leaked the source path: %s", got)
 	}
 }
 

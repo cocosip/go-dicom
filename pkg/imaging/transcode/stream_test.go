@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,11 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/writer"
 	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
+)
+
+const (
+	testSOPClassUID    = "1.2.840.10008.5.1.4.1.1.7"
+	testSOPInstanceUID = "1.2.3.4.5.6.7"
 )
 
 // streamReversingCodec stands in for a compressed-frame codec: it reverses every
@@ -67,8 +73,8 @@ func streamDataset(t *testing.T, syntax *transfer.Syntax, width, height, bits in
 	t.Helper()
 	ds := dataset.NewWithTransferSyntax(syntax)
 	for _, elem := range []element.Element{
-		element.NewString(tag.SOPClassUID, vr.UI, []string{"1.2.840.10008.5.1.4.1.1.7"}),
-		element.NewString(tag.SOPInstanceUID, vr.UI, []string{"1.2.3.4.5.6.7"}),
+		element.NewString(tag.SOPClassUID, vr.UI, []string{testSOPClassUID}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{testSOPInstanceUID}),
 		element.NewUnsignedShort(tag.Rows, []uint16{uint16(height)}),
 		element.NewUnsignedShort(tag.Columns, []uint16{uint16(width)}),
 		element.NewUnsignedShort(tag.BitsAllocated, []uint16{uint16(bits)}),
@@ -309,8 +315,8 @@ func TestTranscodeFileConvertsNativeByteOrder(t *testing.T) {
 func TestTranscodeFileRejectsMissingPixelData(t *testing.T) {
 	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
 	for _, elem := range []element.Element{
-		element.NewString(tag.SOPClassUID, vr.UI, []string{"1.2.840.10008.5.1.4.1.1.7"}),
-		element.NewString(tag.SOPInstanceUID, vr.UI, []string{"1.2.3.4.5.6.7"}),
+		element.NewString(tag.SOPClassUID, vr.UI, []string{testSOPClassUID}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{testSOPInstanceUID}),
 	} {
 		if err := ds.Add(elem); err != nil {
 			t.Fatalf("add %s: %v", elem.Tag(), err)
@@ -394,45 +400,17 @@ func TestSetFrameOffsetTablesSmallLayoutUsesBasicTable(t *testing.T) {
 	}
 }
 
-// TestSetFrameOffsetTablesPastFourGiBUsesExtendedTable verifies a layout whose
-// offsets pass 4 GiB is described by the Extended Offset Table and its lengths,
-// with an empty Basic Offset Table (PS3.5 A.4).
+// TestSetFrameOffsetTablesPastFourGiBUsesExtendedTable verifies an offset that
+// no 32-bit Basic Offset Table entry can hold is described by the Extended Offset
+// Table and its lengths, with an empty Basic Offset Table (PS3.5 A.4).
 func TestSetFrameOffsetTablesPastFourGiBUsesExtendedTable(t *testing.T) {
-	if testing.Short() {
-		t.Skip("5 GiB sparse file")
-	}
-	// Two 2.5 GiB frames: each length fits 32 bits, but the layout ends past
-	// 4 GiB, which a 32-bit Basic Offset Table cannot address.
+	// Three 2.5 GiB frames: the third fragment item starts past 4 GiB.
 	const frameSize = 2_684_354_560
-	path := filepath.Join(t.TempDir(), "frames.bin")
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatalf("Create() error = %v", err)
-	}
-	// Only the buffer ranges are inspected, so the payload stays sparse.
-	if err := file.Truncate(2*frameSize + 16); err != nil {
-		_ = file.Close()
-		t.Skipf("cannot create a sparse 5 GiB file: %v", err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-
-	first, err := buffer.NewFileAt(path, 0, frameSize)
-	if err != nil {
-		t.Fatalf("NewFileAt(first) error = %v", err)
-	}
-	second, err := buffer.NewFileAt(path, frameSize, frameSize)
-	if err != nil {
-		t.Fatalf("NewFileAt(second) error = %v", err)
-	}
+	offsets := []uint64{0, frameSize + 8, 2 * (frameSize + 8)}
+	lengths := []uint64{frameSize, frameSize, frameSize}
 	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
 	sequence := element.NewOtherByteFragment(tag.PixelData)
-	sequence.AddFragment(first)
-	sequence.AddFragment(second)
 
-	offsets := []uint64{0, frameSize + 8}
-	lengths := []uint64{frameSize, frameSize}
 	if err := setFrameOffsetTables(ds, sequence.FragmentSequence, offsets, lengths, binary.LittleEndian); err != nil {
 		t.Fatalf("setFrameOffsetTables() error = %v", err)
 	}
@@ -444,6 +422,28 @@ func TestSetFrameOffsetTablesPastFourGiBUsesExtendedTable(t *testing.T) {
 	}
 	if got := streamReadUint64s(t, ds, tag.ExtendedOffsetTableLengths); !equalUint64s(got, lengths) {
 		t.Fatalf("extended offset table lengths = %v, want %v", got, lengths)
+	}
+}
+
+// TestSetFrameOffsetTablesKeepsBasicTableWhenOnlyTheEndPassesFourGiB verifies the
+// table follows the offsets, not the total length of the fragment stream: the last
+// frame may end past 4 GiB while its item tag is still addressable.
+func TestSetFrameOffsetTablesKeepsBasicTableWhenOnlyTheEndPassesFourGiB(t *testing.T) {
+	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
+	sequence := element.NewOtherByteFragment(tag.PixelData)
+	last := uint64(math.MaxUint32 - 8)
+	// The last frame's 16 bytes end past 4 GiB, but both item tags fit.
+	offsets := []uint64{0, last}
+	lengths := []uint64{8, 16}
+
+	if err := setFrameOffsetTables(ds, sequence.FragmentSequence, offsets, lengths, binary.LittleEndian); err != nil {
+		t.Fatalf("setFrameOffsetTables() error = %v", err)
+	}
+	if got, want := sequence.OffsetTable(), []uint32{0, uint32(last)}; !equalUint32s(got, want) {
+		t.Fatalf("basic offset table = %v, want %v", got, want)
+	}
+	if ds.Contains(tag.ExtendedOffsetTable) || ds.Contains(tag.ExtendedOffsetTableLengths) {
+		t.Fatal("layout whose offsets all fit wrote an extended offset table")
 	}
 }
 
@@ -694,5 +694,529 @@ func TestDeflateStreamOffsetRejectsMalformedSources(t *testing.T) {
 				t.Fatalf("deflateStreamOffset() error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// streamOneBitDataset builds a Bits Allocated=1 dataset whose Pixel Data is one
+// continuous bit stream shared by every frame (PS3.5 8.1.1 / A.2).
+func streamOneBitDataset(t *testing.T, syntax *transfer.Syntax, width, height, frameCount int, packed []byte) *dataset.Dataset {
+	t.Helper()
+	ds := dataset.NewWithTransferSyntax(syntax)
+	for _, elem := range []element.Element{
+		element.NewString(tag.SOPClassUID, vr.UI, []string{testSOPClassUID}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{testSOPInstanceUID}),
+		element.NewUnsignedShort(tag.Rows, []uint16{uint16(height)}),
+		element.NewUnsignedShort(tag.Columns, []uint16{uint16(width)}),
+		element.NewUnsignedShort(tag.BitsAllocated, []uint16{1}),
+		element.NewUnsignedShort(tag.BitsStored, []uint16{1}),
+		element.NewUnsignedShort(tag.HighBit, []uint16{0}),
+		element.NewUnsignedShort(tag.SamplesPerPixel, []uint16{1}),
+		element.NewUnsignedShort(tag.PixelRepresentation, []uint16{0}),
+		element.NewString(tag.PhotometricInterpretation, vr.CS, []string{pixel.Monochrome2.Value}),
+		element.NewIntegerStringFromInt(tag.NumberOfFrames, []int{frameCount}),
+		element.NewOtherByte(tag.PixelData, packed),
+	} {
+		if err := ds.Add(elem); err != nil {
+			t.Fatalf("add %s: %v", elem.Tag(), err)
+		}
+	}
+	return ds
+}
+
+// TestTranscodeFileStreamsPackedOneBitFrames verifies a 1-bit multi-frame source
+// keeps one continuous bit stream: frames whose samples do not fill a whole byte
+// must not be padded between frames, which would shift every later sample.
+func TestTranscodeFileStreamsPackedOneBitFrames(t *testing.T) {
+	// Two 9-sample (3x3) frames share three bytes: frame 0 = 1,0,1,0,1,0,1,0,1 and
+	// frame 1 = 0,1,0,1,0,1,0,1,0.
+	source := []byte{0x55, 0x55, 0x01}
+	ds := streamOneBitDataset(t, transfer.ExplicitVRLittleEndian, 3, 3, 2, source)
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "one-bit.dcm")
+
+	wants := [][]byte{
+		{1, 0, 1, 0, 1, 0, 1, 0, 1},
+		{0, 1, 0, 1, 0, 1, 0, 1, 0},
+	}
+
+	// 1-bit samples are byte-order independent, so both native destinations must
+	// carry the same continuous stream.
+	for _, output := range []*transfer.Syntax{transfer.ExplicitVRLittleEndian, transfer.ExplicitVRBigEndian} {
+		t.Run(output.UID().UID(), func(t *testing.T) {
+			manager, err := NewManager(codec.NewRegistry())
+			if err != nil {
+				t.Fatalf("NewManager() error = %v", err)
+			}
+			transcoder, err := manager.NewTranscoder(transfer.ExplicitVRLittleEndian, output)
+			if err != nil {
+				t.Fatalf("NewTranscoder() error = %v", err)
+			}
+			dstPath := filepath.Join(t.TempDir(), "one-bit-out.dcm")
+			if err := transcoder.TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
+				t.Fatalf("TranscodeFile() error = %v", err)
+			}
+
+			res, err := parser.ParseFile(dstPath)
+			if err != nil {
+				t.Fatalf("ParseFile(output) error = %v", err)
+			}
+			elem, ok := res.Dataset.Get(tag.PixelData)
+			if !ok {
+				t.Fatal("output has no Pixel Data")
+			}
+			stored := elem.Buffer().Data()
+			// The continuous stream may carry the one even-length padding byte.
+			if len(stored) < len(source) || len(stored) > len(source)+1 {
+				t.Fatalf("output Pixel Data = % x, want the %d-byte continuous stream % x", stored, len(source), source)
+			}
+			if !bytes.Equal(stored[:len(source)], source) {
+				t.Fatalf("output Pixel Data = % x, want the continuous stream % x", stored, source)
+			}
+			if len(stored) == len(source)+1 && stored[len(source)] != 0 {
+				t.Fatalf("output Pixel Data pad byte = %#x, want 0", stored[len(source)])
+			}
+
+			for frame, want := range wants {
+				frameData, err := pixeldata.FrameFromDataset(res.Dataset, frame)
+				if err != nil {
+					t.Fatalf("FrameFromDataset(%d) error = %v", frame, err)
+				}
+				got := frameData.AllFrames()
+				for sample := range want {
+					if got[sample/8]>>uint(sample%8)&1 != want[sample] {
+						t.Fatalf("frame %d sample %d = %d, want %d", frame, sample, got[sample/8]>>uint(sample%8)&1, want[sample])
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestTranscodeFileStreamsSingleOneBitFrame verifies a one-sample 1-bit frame:
+// the stream holds a single meaningful bit and the writer pads the odd value.
+func TestTranscodeFileStreamsSingleOneBitFrame(t *testing.T) {
+	ds := streamOneBitDataset(t, transfer.ExplicitVRLittleEndian, 1, 1, 1, []byte{0x01})
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "one-bit-single.dcm")
+
+	manager, err := NewManager(codec.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	transcoder, err := manager.NewTranscoder(transfer.ExplicitVRLittleEndian, transfer.ExplicitVRLittleEndian)
+	if err != nil {
+		t.Fatalf("NewTranscoder() error = %v", err)
+	}
+	dstPath := filepath.Join(t.TempDir(), "one-bit-single-out.dcm")
+	if err := transcoder.TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
+		t.Fatalf("TranscodeFile() error = %v", err)
+	}
+
+	res, err := parser.ParseFile(dstPath)
+	if err != nil {
+		t.Fatalf("ParseFile(output) error = %v", err)
+	}
+	elem, ok := res.Dataset.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("output has no Pixel Data")
+	}
+	stored := elem.Buffer().Data()
+	if len(stored) != 2 || stored[0] != 0x01 || stored[1] != 0 {
+		t.Fatalf("output Pixel Data = % x, want 01 00 (one bit plus even-length padding)", stored)
+	}
+	frameData, err := pixeldata.FrameFromDataset(res.Dataset, 0)
+	if err != nil {
+		t.Fatalf("FrameFromDataset(0) error = %v", err)
+	}
+	if got := frameData.AllFrames(); len(got) != 1 || got[0]&1 != 1 {
+		t.Fatalf("frame 0 = % x, want the single set sample", got)
+	}
+}
+
+// TestMetaUsableRejectsNonConformantMeta verifies the source meta group is only
+// reused when the writer can accept it, so a malformed one falls back to a
+// generated meta group instead of failing the write.
+func TestMetaUsableRejectsNonConformantMeta(t *testing.T) {
+	metaDataset := func(elems ...element.Element) *dataset.Dataset {
+		ds := dataset.New()
+		ds.SetAutoValidate(false)
+		for _, elem := range elems {
+			if err := ds.Add(elem); err != nil {
+				t.Fatalf("add %s: %v", elem.Tag(), err)
+			}
+		}
+		return ds
+	}
+	version := element.NewOtherByte(tag.FileMetaInformationVersion, []byte{0x00, 0x01})
+	classUID := element.NewString(tag.ImplementationClassUID, vr.UI, []string{"1.2.3.4"})
+
+	for _, tt := range []struct {
+		name string
+		meta *dataset.Dataset
+		want bool
+	}{
+		{name: "nil", meta: nil, want: false},
+		{name: "empty", meta: metaDataset(), want: false},
+		{name: "missing version", meta: metaDataset(classUID), want: false},
+		{name: "empty version", meta: metaDataset(element.NewOtherByte(tag.FileMetaInformationVersion, nil), classUID), want: false},
+		{name: "missing implementation class", meta: metaDataset(version), want: false},
+		{name: "VR UN in group 0002", meta: metaDataset(version, classUID, element.NewUnknown(tag.New(0x0002, 0x1100), []byte{1})), want: false},
+		{name: "conformant", meta: metaDataset(version, classUID), want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := metaUsable(tt.meta); (got != nil) != tt.want {
+				t.Fatalf("metaUsable() = %v, want nil=%v", got, !tt.want)
+			}
+		})
+	}
+}
+
+// TestTranscodeFileRecompressesEncapsulatedFrames verifies the compressed-to-
+// compressed path decodes and re-encodes frame by frame, writing offsets that
+// point at the emitted fragment items.
+func TestTranscodeFileRecompressesEncapsulatedFrames(t *testing.T) {
+	frames := streamInputFrames(3)
+	compressed := make([][]byte, len(frames))
+	for i, frame := range frames {
+		compressed[i] = streamReversed(frame)
+	}
+	ds := streamDataset(t, transfer.RLELossless, 4, 2, 8, len(frames))
+	streamAddEncapsulatedPixelData(t, ds, compressed)
+	srcPath := streamWriteFile(t, ds, transfer.RLELossless, "compressed.dcm")
+
+	registry := codec.NewRegistry()
+	for _, syntax := range []*transfer.Syntax{transfer.RLELossless, transfer.JPEG2000Lossless} {
+		if err := registry.Register(streamReversingCodec{syntax: syntax}); err != nil {
+			t.Fatalf("Register(%s) error = %v", syntax.UID().UID(), err)
+		}
+	}
+	manager, err := NewManager(registry)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	transcoder, err := manager.NewTranscoder(transfer.RLELossless, transfer.JPEG2000Lossless)
+	if err != nil {
+		t.Fatalf("NewTranscoder() error = %v", err)
+	}
+	dstPath := filepath.Join(t.TempDir(), "recompressed.dcm")
+	if err := transcoder.TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
+		t.Fatalf("TranscodeFile() error = %v", err)
+	}
+
+	res, err := parser.ParseFile(dstPath)
+	if err != nil {
+		t.Fatalf("ParseFile(output) error = %v", err)
+	}
+	if got := res.TransferSyntax.UID().UID(); got != transfer.JPEG2000Lossless.UID().UID() {
+		t.Fatalf("output transfer syntax = %s, want %s", got, transfer.JPEG2000Lossless.UID().UID())
+	}
+	elem, ok := res.Dataset.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("output has no Pixel Data")
+	}
+	fragments, ok := elem.(*element.OtherByteFragment)
+	if !ok {
+		t.Fatalf("output Pixel Data = %T, want encapsulated OB fragments", elem)
+	}
+	if got := fragments.FragmentCount(); got != len(compressed) {
+		t.Fatalf("fragment count = %d, want %d", got, len(compressed))
+	}
+	if got, want := fragments.OffsetTable(), []uint32{0, 16, 32}; !equalUint32s(got, want) {
+		t.Fatalf("basic offset table = %v, want %v", got, want)
+	}
+	// Decoding and encoding both reverse the frame, so the stored bytes match the
+	// source's compressed frames.
+	for i, want := range compressed {
+		if got := streamReadFrame(t, dstPath, i); !bytes.Equal(got, want) {
+			t.Fatalf("frame %d = % x, want % x", i, got, want)
+		}
+	}
+}
+
+// TestTranscodeFileAppliesLossyMetadata verifies a streaming encode records the
+// same lossy compression attributes as a dataset-level encode.
+func TestTranscodeFileAppliesLossyMetadata(t *testing.T) {
+	frames := streamInputFrames(2)
+	ds := streamDataset(t, transfer.ExplicitVRLittleEndian, 4, 2, 8, len(frames))
+	streamAddNativePixelData(t, ds, 8, frames)
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "source.dcm")
+
+	registry := codec.NewRegistry()
+	if err := registry.Register(streamReversingCodec{syntax: transfer.JPEGBaseline8Bit}); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	manager, err := NewManager(registry)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	transcoder, err := manager.NewTranscoder(transfer.ExplicitVRLittleEndian, transfer.JPEGBaseline8Bit)
+	if err != nil {
+		t.Fatalf("NewTranscoder() error = %v", err)
+	}
+	dstPath := filepath.Join(t.TempDir(), "lossy.dcm")
+	if err := transcoder.TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
+		t.Fatalf("TranscodeFile() error = %v", err)
+	}
+
+	res, err := parser.ParseFile(dstPath)
+	if err != nil {
+		t.Fatalf("ParseFile(output) error = %v", err)
+	}
+	if got, _ := res.Dataset.GetString(tag.LossyImageCompression); got != "01" {
+		t.Fatalf("Lossy Image Compression = %q, want 01", got)
+	}
+	methods, _ := res.Dataset.GetStrings(tag.LossyImageCompressionMethod)
+	if len(methods) == 0 || methods[len(methods)-1] != transfer.JPEGBaseline8Bit.LossyCompressionMethod() {
+		t.Fatalf("lossy methods = %v, want the destination method %q", methods, transfer.JPEGBaseline8Bit.LossyCompressionMethod())
+	}
+	ratios, _ := res.Dataset.GetStrings(tag.LossyImageCompressionRatio)
+	if len(ratios) != 1 {
+		t.Fatalf("lossy ratios = %v, want one entry", ratios)
+	}
+}
+
+// TestTranscodeFilePreservesFileMetaInformation verifies the source File Meta
+// Information is carried into the output, including for a deflated source whose
+// dataset is inflated into a scratch file.
+func TestTranscodeFilePreservesFileMetaInformation(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		syntax *transfer.Syntax
+	}{
+		{name: "plain", syntax: transfer.ExplicitVRLittleEndian},
+		{name: "deflated", syntax: transfer.DeflatedExplicitVRLittleEndian},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			frames := streamInputFrames(1)
+			ds := streamDataset(t, tt.syntax, 4, 2, 8, len(frames))
+			streamAddNativePixelData(t, ds, 8, frames)
+			srcPath := filepath.Join(t.TempDir(), "meta.dcm")
+			if err := writer.WriteFile(srcPath, ds,
+				writer.WithTransferSyntax(tt.syntax),
+				writer.WithImplementationVersionName("VENDORX_1"),
+			); err != nil {
+				t.Fatalf("WriteFile(source) error = %v", err)
+			}
+
+			manager, err := NewManager(codec.NewRegistry())
+			if err != nil {
+				t.Fatalf("NewManager() error = %v", err)
+			}
+			transcoder, err := manager.NewTranscoder(tt.syntax, transfer.ExplicitVRLittleEndian)
+			if err != nil {
+				t.Fatalf("NewTranscoder() error = %v", err)
+			}
+			dstPath := filepath.Join(t.TempDir(), "meta-out.dcm")
+			if err := transcoder.TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
+				t.Fatalf("TranscodeFile() error = %v", err)
+			}
+
+			res, err := parser.ParseFile(dstPath)
+			if err != nil {
+				t.Fatalf("ParseFile(output) error = %v", err)
+			}
+			if got, _ := res.FileMetaInformationDataset().GetString(tag.ImplementationVersionName); got != "VENDORX_1" {
+				t.Fatalf("Implementation Version Name = %q, want VENDORX_1", got)
+			}
+		})
+	}
+}
+
+// TestTranscodeFileKeepsPixelDataFileBacked verifies the streaming path never
+// materialises the whole Pixel Data: the source stays file-backed and the staged
+// frames become a file buffer the writer streams.
+func TestTranscodeFileKeepsPixelDataFileBacked(t *testing.T) {
+	const width, height, frames = 256, 256, 2
+	ds := streamDataset(t, transfer.ExplicitVRLittleEndian, width, height, 16, frames)
+	pixels := make([]byte, width*height*2*frames) // 256 KiB, above the lazy threshold
+	for i := range pixels {
+		pixels[i] = byte(i)
+	}
+	if err := ds.Add(element.NewOtherWord(tag.PixelData, pixels)); err != nil {
+		t.Fatalf("add pixel data: %v", err)
+	}
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "large.dcm")
+
+	manager, err := NewManager(codec.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	transcoder, err := manager.NewTranscoder(transfer.ExplicitVRLittleEndian, transfer.ExplicitVRLittleEndian)
+	if err != nil {
+		t.Fatalf("NewTranscoder() error = %v", err)
+	}
+	source, err := transcoder.openStreamSource(context.Background(), srcPath, transfer.ExplicitVRLittleEndian)
+	if err != nil {
+		t.Fatalf("openStreamSource() error = %v", err)
+	}
+	sourcePixelData, _, ok := pixelDataElement(source.ds)
+	if !ok {
+		t.Fatal("source has no Pixel Data")
+	}
+	if sourcePixelData.Buffer().IsMemory() {
+		t.Fatal("source Pixel Data was materialised in memory")
+	}
+
+	staging, err := os.CreateTemp(t.TempDir(), "stage-*")
+	if err != nil {
+		t.Fatalf("CreateTemp() error = %v", err)
+	}
+	defer func() { _ = staging.Close() }()
+	inputParams, outputParams, err := transcoder.streamParameters()
+	if err != nil {
+		t.Fatalf("streamParameters() error = %v", err)
+	}
+	staged, err := transcoder.stageStreamFrames(context.Background(), source, staging, inputParams, outputParams)
+	if err != nil {
+		t.Fatalf("stageStreamFrames() error = %v", err)
+	}
+	newDS, err := transcoder.buildStreamDataset(source, staged, staging.Name())
+	if err != nil {
+		t.Fatalf("buildStreamDataset() error = %v", err)
+	}
+	stagedPixelData, _, ok := pixelDataElement(newDS)
+	if !ok {
+		t.Fatal("staged dataset has no Pixel Data")
+	}
+	if stagedPixelData.Buffer().IsMemory() {
+		t.Fatal("staged Pixel Data was materialised in memory instead of streamed from the scratch file")
+	}
+	if got, want := stagedPixelData.Buffer().Size(), uint32(len(pixels)); got != want {
+		t.Fatalf("staged Pixel Data size = %d, want %d", got, want)
+	}
+}
+
+// TestTranscodeFileRejectsNativeOutputPastElementLimit verifies a native
+// destination is refused before staging when its Pixel Data cannot fit a 32-bit
+// element value length.
+func TestTranscodeFileRejectsNativeOutputPastElementLimit(t *testing.T) {
+	// 65535 x 65535 at 8 bits is 4 GiB per frame, so two frames cannot fit.
+	frames := [][]byte{make([]byte, 8), make([]byte, 8)}
+	ds := streamDataset(t, transfer.ExplicitVRLittleEndian, 65535, 65535, 8, len(frames))
+	streamAddNativePixelData(t, ds, 8, frames)
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "huge.dcm")
+
+	manager, err := NewManager(codec.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	transcoder, err := manager.NewTranscoder(transfer.ExplicitVRLittleEndian, transfer.ExplicitVRLittleEndian)
+	if err != nil {
+		t.Fatalf("NewTranscoder() error = %v", err)
+	}
+	err = transcoder.TranscodeFile(context.Background(), srcPath, filepath.Join(t.TempDir(), "out.dcm"))
+	if err == nil || !strings.Contains(err.Error(), "32-bit element length") {
+		t.Fatalf("TranscodeFile() error = %v, want the 32-bit element length error", err)
+	}
+}
+
+// TestTranscodeFileHonorsCancelledContext verifies a cancelled context stops the
+// transcode before it creates the destination file.
+func TestTranscodeFileHonorsCancelledContext(t *testing.T) {
+	frames := streamInputFrames(1)
+	ds := streamDataset(t, transfer.ExplicitVRLittleEndian, 4, 2, 8, len(frames))
+	streamAddNativePixelData(t, ds, 8, frames)
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "source.dcm")
+
+	manager, err := NewManager(codec.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	transcoder, err := manager.NewTranscoder(transfer.ExplicitVRLittleEndian, transfer.ExplicitVRLittleEndian)
+	if err != nil {
+		t.Fatalf("NewTranscoder() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dstPath := filepath.Join(t.TempDir(), "cancelled.dcm")
+	if err := transcoder.TranscodeFile(ctx, srcPath, dstPath); err == nil {
+		t.Fatal("TranscodeFile() error = nil, want a cancellation error")
+	}
+	if _, err := os.Stat(dstPath); !os.IsNotExist(err) {
+		t.Fatalf("cancelled transcode created %s", dstPath)
+	}
+}
+
+// TestTranscodeFileRejectsMismatchedInputSyntax verifies a file whose declared
+// transfer syntax differs from the transcoder input is reported, not transcoded
+// with the wrong byte order.
+func TestTranscodeFileRejectsMismatchedInputSyntax(t *testing.T) {
+	frames := streamInputFrames(1)
+	ds := streamDataset(t, transfer.ExplicitVRLittleEndian, 4, 2, 8, len(frames))
+	streamAddNativePixelData(t, ds, 8, frames)
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "source.dcm")
+
+	manager, err := NewManager(codec.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	transcoder, err := manager.NewTranscoder(transfer.ExplicitVRBigEndian, transfer.ExplicitVRLittleEndian)
+	if err != nil {
+		t.Fatalf("NewTranscoder() error = %v", err)
+	}
+	err = transcoder.TranscodeFile(context.Background(), srcPath, filepath.Join(t.TempDir(), "out.dcm"))
+	if err == nil || !strings.Contains(err.Error(), "uses transfer syntax") {
+		t.Fatalf("TranscodeFile() error = %v, want a transfer-syntax mismatch", err)
+	}
+}
+
+// TestTranscodeFileKeepsEightBitWordVR verifies a native 8-bit OW source keeps its
+// VR, like the dataset-level native conversion does.
+func TestTranscodeFileKeepsEightBitWordVR(t *testing.T) {
+	ds := streamDataset(t, transfer.ExplicitVRLittleEndian, 4, 2, 8, 1)
+	if err := ds.Add(element.NewOtherWord(tag.PixelData, make([]byte, 8))); err != nil {
+		t.Fatalf("add pixel data: %v", err)
+	}
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "word.dcm")
+
+	manager, err := NewManager(codec.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	transcoder, err := manager.NewTranscoder(transfer.ExplicitVRLittleEndian, transfer.ExplicitVRLittleEndian)
+	if err != nil {
+		t.Fatalf("NewTranscoder() error = %v", err)
+	}
+	dstPath := filepath.Join(t.TempDir(), "word-out.dcm")
+	if err := transcoder.TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
+		t.Fatalf("TranscodeFile() error = %v", err)
+	}
+	res, err := parser.ParseFile(dstPath)
+	if err != nil {
+		t.Fatalf("ParseFile(output) error = %v", err)
+	}
+	elem, ok := res.Dataset.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("output has no Pixel Data")
+	}
+	if _, isWord := elem.(*element.OtherWord); !isWord {
+		t.Fatalf("output Pixel Data = %T, want OW", elem)
+	}
+}
+
+// TestTranscodeFileOmitsSingleFrameNumberOfFrames verifies a single-frame output
+// does not gain a Number of Frames the source did not carry.
+func TestTranscodeFileOmitsSingleFrameNumberOfFrames(t *testing.T) {
+	ds := streamDataset(t, transfer.ExplicitVRLittleEndian, 4, 2, 8, 1)
+	ds.Remove(tag.NumberOfFrames)
+	streamAddNativePixelData(t, ds, 8, streamInputFrames(1))
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "single.dcm")
+
+	manager, err := NewManager(codec.NewRegistry())
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	transcoder, err := manager.NewTranscoder(transfer.ExplicitVRLittleEndian, transfer.ExplicitVRLittleEndian)
+	if err != nil {
+		t.Fatalf("NewTranscoder() error = %v", err)
+	}
+	dstPath := filepath.Join(t.TempDir(), "single-out.dcm")
+	if err := transcoder.TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
+		t.Fatalf("TranscodeFile() error = %v", err)
+	}
+	res, err := parser.ParseFile(dstPath)
+	if err != nil {
+		t.Fatalf("ParseFile(output) error = %v", err)
+	}
+	if res.Dataset.Contains(tag.NumberOfFrames) {
+		t.Fatal("single-frame output carries Number of Frames")
 	}
 }
