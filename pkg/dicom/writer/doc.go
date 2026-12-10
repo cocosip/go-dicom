@@ -42,6 +42,9 @@
 //	// Write without preamble (for network transmission)
 //	err := writer.Write(w, ds, writer.WithoutPreamble())
 //
+//	// Write a file and stop if the caller cancels the write
+//	err := writer.WriteFileContext(ctx, "output.dcm", ds)
+//
 //	// Custom File Meta Information. Caller-supplied File Meta Information must
 //	// contain the PS3.10 Type 1 elements the writer does not synthesize,
 //	// including FileMetaInformationVersion and ImplementationClassUID.
