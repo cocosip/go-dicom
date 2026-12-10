@@ -737,6 +737,13 @@ func addMediaStorageUID(ds, fileMetaInfo *dataset.Dataset, datasetTag, metaTag *
 //
 //	writer.WriteFile("output.dcm", ds, writer.WithTransferSyntax(ts))
 func WriteFile(path string, ds *dataset.Dataset, opts ...WriteOption) error {
+	return WriteFileContext(context.Background(), path, ds, opts...)
+}
+
+// WriteFileContext writes a DICOM dataset to a file like WriteFile and stops
+// before the next write once ctx is cancelled, so a large payload does not have
+// to finish before a deadline or a caller cancellation is observed.
+func WriteFileContext(ctx context.Context, path string, ds *dataset.Dataset, opts ...WriteOption) error {
 	// Clean the provided path to mitigate path traversal and ensure a canonical form.
 	// Cross-platform: filepath.Clean works on Windows, Linux, and macOS.
 	cleanPath := filepath.Clean(path)
@@ -751,7 +758,7 @@ func WriteFile(path string, ds *dataset.Dataset, opts ...WriteOption) error {
 	}
 	tempPath := file.Name()
 
-	if err := writeAndClose(file, ds, opts...); err != nil {
+	if err := writeAndClose(ctx, file, ds, opts...); err != nil {
 		_ = os.Remove(tempPath)
 		return err
 	}
@@ -780,8 +787,8 @@ func createSiblingTempFile(path string) (*os.File, error) {
 	return nil, lastErr
 }
 
-func writeAndClose(file io.WriteCloser, ds *dataset.Dataset, opts ...WriteOption) error {
-	writeErr := Write(file, ds, opts...)
+func writeAndClose(ctx context.Context, file io.WriteCloser, ds *dataset.Dataset, opts ...WriteOption) error {
+	writeErr := WriteContext(ctx, contextWriter{ctx: ctx, w: file}, ds, opts...)
 	closeErr := file.Close()
 	if writeErr != nil && closeErr != nil {
 		return errors.Join(writeErr, closeErr)
@@ -790,6 +797,20 @@ func writeAndClose(file io.WriteCloser, ds *dataset.Dataset, opts ...WriteOption
 		return writeErr
 	}
 	return closeErr
+}
+
+// contextWriter stops a write once ctx is cancelled, so a large element does not
+// have to finish before the caller's cancellation is observed.
+type contextWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (c contextWriter) Write(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.w.Write(p)
 }
 
 // generateFileMetaInformation generates a minimal File Meta Information dataset.

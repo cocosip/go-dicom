@@ -5,6 +5,7 @@ package writer
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -145,7 +146,7 @@ func TestWriteAndCloseReturnsCloseError(t *testing.T) {
 	ds := dataset.New()
 	_ = ds.Add(element.NewString(tag.PatientName, vr.PN, []string{"Close^Error"}))
 
-	err := writeAndClose(&closeErrorWriter{closeErr: closeErr}, ds)
+	err := writeAndClose(context.Background(), &closeErrorWriter{closeErr: closeErr}, ds)
 	if !errors.Is(err, closeErr) {
 		t.Fatalf("writeAndClose() error = %v, want close error %v", err, closeErr)
 	}

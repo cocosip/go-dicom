@@ -4,6 +4,8 @@
 package writer
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,5 +91,38 @@ func TestWritePreservesNonConformantSOPInstanceUID(t *testing.T) {
 	}
 	if strings.TrimRight(got, "\x00 ") != invalidUID {
 		t.Fatalf("MediaStorageSOPInstanceUID = %q, want %q", got, invalidUID)
+	}
+}
+
+// TestWriteFileContextStopsOnCancelledContext verifies a cancelled write leaves
+// neither the destination nor a temporary file behind.
+func TestWriteFileContextStopsOnCancelledContext(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "output.dcm")
+	ds := dataset.New()
+	addTestSOPUIDs(t, ds)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := WriteFileContext(ctx, path, ds)
+	if err == nil {
+		t.Fatal("WriteFileContext() error = nil, want the cancellation error")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("WriteFileContext() error = %v, want context.Canceled", err)
+	}
+	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+		t.Fatalf("cancelled write created %s", path)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir() error = %v", err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		t.Fatalf("temporary files left behind: %v", names)
 	}
 }
