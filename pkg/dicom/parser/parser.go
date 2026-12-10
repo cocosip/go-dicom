@@ -261,8 +261,12 @@ type privateCreatorScope map[uint32]*tag.PrivateCreator
 // Option is a functional option for configuring the parser.
 type Option func(*parseContext)
 
-// WithMaxElementSize sets the maximum element size to read.
-// Elements larger than this will cause an error.
+// WithMaxElementSize caps the size of an element value that is read into
+// memory. A value skipped with SkipLargeTags or referenced lazily by
+// ReadLargeOnDemand/ReadDefault holds no bytes in memory, so it is not limited;
+// the 32-bit element length of DICOM is the only bound there. 0 disables the cap
+// for eager reads too, but an element value is still never larger than 2 GiB in
+// one allocation.
 func WithMaxElementSize(size uint32) Option {
 	return func(ctx *parseContext) {
 		ctx.maxElementSize = size
@@ -1354,11 +1358,10 @@ func (p *parseContext) readElementData(t *tag.Tag, _ *vr.VR, length uint32) (buf
 	if length == 0xFFFFFFFF {
 		return nil, fmt.Errorf("element %s has undefined length, expected sequence or fragment handling", t)
 	}
-	// Hard ceiling prevents an unbounded allocation even when the caller disabled
-	// WithMaxElementSize (a declared length can otherwise reach 0xFFFFFFFF).
-	if length > maxHardElementSize {
-		return nil, fmt.Errorf("element %s value length %d exceeds hard limit %d", t, length, maxHardElementSize)
-	}
+	// Bodies longer than the largest allocatable element are still parseable and
+	// streamable when skipped or referenced lazily; the in-memory size caps are
+	// applied below, after that decision, so a multi-gigabyte PixelData (a 32-bit
+	// length allows up to 4 GiB) is not rejected outright.
 
 	if length > p.largeObjectSize {
 		switch p.readOption {
@@ -1390,6 +1393,17 @@ func (p *parseContext) readElementData(t *tag.Tag, _ *vr.VR, length uint32) (buf
 		case ReadAll:
 			// Force eager loading even for large elements; never create lazy buffers.
 		}
+	}
+
+	// In-memory size caps: they guard the eager allocation below, so a value that
+	// is skipped or referenced lazily (no bytes held) is not bounded by them.
+	if p.maxElementSize > 0 && length > p.maxElementSize {
+		return nil, fmt.Errorf("element size %d exceeds maximum %d for tag %s", length, p.maxElementSize, t)
+	}
+	// Hard ceiling prevents an unbounded make() even when the caller disabled
+	// WithMaxElementSize (a declared length can otherwise reach 0xFFFFFFFF).
+	if length > maxHardElementSize {
+		return nil, fmt.Errorf("element %s value length %d exceeds hard limit %d", t, length, maxHardElementSize)
 	}
 
 	data, err := p.readValueData(length)
@@ -1433,11 +1447,6 @@ func (p *parseContext) readElementBody(t *tag.Tag) (element.Element, error) {
 	length, err := p.readLength(vrValue)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read length for tag %s: %w", t, err)
-	}
-
-	// Check max element size
-	if p.maxElementSize > 0 && length > p.maxElementSize && length != 0xFFFFFFFF {
-		return nil, fmt.Errorf("element size %d exceeds maximum %d for tag %s", length, p.maxElementSize, t)
 	}
 
 	// Handle special case: Sequence
@@ -2228,9 +2237,6 @@ func (p *parseContext) skipFragmentSequence() error {
 		if itemLength == 0xFFFFFFFF {
 			return fmt.Errorf("undefined length fragment items are not supported")
 		}
-		if p.maxElementSize > 0 && itemLength > p.maxElementSize {
-			return fmt.Errorf("fragment item length %d exceeds maximum %d", itemLength, p.maxElementSize)
-		}
 
 		if err := p.skipRead(itemLength); err != nil {
 			return fmt.Errorf("failed to skip fragment item data: %w", err)
@@ -2311,14 +2317,17 @@ func (p *parseContext) readFragmentSequence(t *tag.Tag, vrValue *vr.VR) (element
 		if itemLength == 0xFFFFFFFF {
 			return nil, fmt.Errorf("undefined length fragment items are not supported")
 		}
-		if p.maxElementSize > 0 && itemLength > p.maxElementSize {
-			return nil, fmt.Errorf("fragment item length %d exceeds maximum %d", itemLength, p.maxElementSize)
-		}
-		if itemLength > maxHardElementSize {
-			return nil, fmt.Errorf("fragment item length %d exceeds hard limit %d", itemLength, maxHardElementSize)
-		}
 
 		if isFirstItem {
+			// The offset table is always materialized, so it is capped like any
+			// eager value; later fragments may be file-backed and are capped only
+			// when readFragmentItemBuffer falls back to an in-memory read.
+			if p.maxElementSize > 0 && itemLength > p.maxElementSize {
+				return nil, fmt.Errorf("fragment item length %d exceeds maximum %d", itemLength, p.maxElementSize)
+			}
+			if itemLength > maxHardElementSize {
+				return nil, fmt.Errorf("fragment item length %d exceeds hard limit %d", itemLength, maxHardElementSize)
+			}
 			// The first item is the Basic Offset Table and must be materialized
 			// so offsets can be parsed before reading fragments.
 			// Zero-length offset table is valid (empty).
@@ -2367,9 +2376,6 @@ func (p *parseContext) readFragmentSequence(t *tag.Tag, vrValue *vr.VR) (element
 }
 
 func (p *parseContext) readFragmentItemBuffer(itemLength uint32) (buffer.ByteBuffer, error) {
-	if itemLength > maxHardElementSize {
-		return nil, fmt.Errorf("fragment item length %d exceeds hard limit %d", itemLength, maxHardElementSize)
-	}
 	if (p.readOption == ReadLargeOnDemand || p.readOption == ReadDefault) && itemLength > p.largeObjectSize {
 		fragBuf, err := p.createLazyBuffer(itemLength)
 		if err == nil {
@@ -2379,6 +2385,14 @@ func (p *parseContext) readFragmentItemBuffer(itemLength uint32) (buffer.ByteBuf
 		// for non-seekable readers (e.g. deflated streams from flate.Reader). Falling through
 		// to eager loading here ensures the parse continues and the data is still available,
 		// just loaded eagerly instead of on-demand.
+	}
+
+	// Only the eager fallback allocates the fragment, so only it is capped.
+	if p.maxElementSize > 0 && itemLength > p.maxElementSize {
+		return nil, fmt.Errorf("fragment item length %d exceeds maximum %d", itemLength, p.maxElementSize)
+	}
+	if itemLength > maxHardElementSize {
+		return nil, fmt.Errorf("fragment item length %d exceeds hard limit %d", itemLength, maxHardElementSize)
 	}
 
 	itemData, err := p.readValueData(itemLength)
