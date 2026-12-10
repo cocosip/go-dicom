@@ -126,3 +126,43 @@ func TestWriteFileContextStopsOnCancelledContext(t *testing.T) {
 		t.Fatalf("temporary files left behind: %v", names)
 	}
 }
+
+// cancelOnFirstWrite cancels the write context on its first call, so the next
+// chunk must be refused instead of finishing the payload.
+type cancelOnFirstWrite struct {
+	cancel context.CancelFunc
+	writes int
+}
+
+func (w *cancelOnFirstWrite) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == 1 {
+		w.cancel()
+	}
+	return len(p), nil
+}
+
+// TestWriteContextStopsMidWriteOnCancel verifies a cancellation that arrives
+// while the dataset is streaming through the 16 KiB writer buffer stops the write
+// after the chunk already in flight, instead of finishing the payload.
+func TestWriteContextStopsMidWriteOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ds := dataset.New()
+	addTestSOPUIDs(t, ds)
+	// 64 KiB spans several writer buffers, so the destination is written more
+	// than once and the cancellation lands in the middle of the payload.
+	if err := ds.Add(element.NewOtherByte(tag.New(0x0009, 0x1001), make([]byte, 64<<10))); err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+
+	dest := &cancelOnFirstWrite{cancel: cancel}
+	err := WriteContext(ctx, contextWriter{ctx: ctx, w: dest}, ds)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("WriteContext() error = %v, want context.Canceled", err)
+	}
+	if dest.writes != 1 {
+		t.Fatalf("destination writes = %d, want 1 (no chunk written after the cancellation)", dest.writes)
+	}
+}
