@@ -149,7 +149,7 @@ func (t *Transcoder) TranscodeFile(ctx context.Context, srcPath, dstPath string)
 	if !t.outputSyntax.IsEncapsulated() {
 		// Fail before staging a series whose native Pixel Data could never be
 		// written: a DICOM element value length is 32 bits (PS3.5 6.2.2).
-		if total := int64(source.frames) * int64(uncompressedFrameSize(source.info)); total > maxEvenValueLength {
+		if total := nativeStreamSize(source.frames, source.info); total > maxEvenValueLength {
 			return fmt.Errorf("%s: native Pixel Data would be %d bytes, past the 32-bit element length limit of DICOM; transcode to an encapsulated transfer syntax instead", srcPath, total)
 		}
 	}
@@ -695,6 +695,17 @@ func uncompressedFrameSize(info codec.FrameInfo) int {
 		return (samples + 7) / 8
 	}
 	return samples * sampleByteWidth(info.BitDepth.BitsAllocated)
+}
+
+// nativeStreamSize returns the byte length the staged native Pixel Data will
+// hold. 1-bit frames share one continuous bit stream, so they are not rounded up
+// to a whole byte per frame (PS3.5 8.1.1 / A.2) the way uncompressedFrameSize
+// rounds a single frame.
+func nativeStreamSize(frames int, info codec.FrameInfo) int64 {
+	if info.BitDepth.BitsAllocated == 1 {
+		return (int64(frames)*int64(frameSamples(info)) + 7) / 8
+	}
+	return int64(frames) * int64(uncompressedFrameSize(info))
 }
 
 // frameSamples returns the number of samples one frame holds.
