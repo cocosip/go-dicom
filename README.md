@@ -53,7 +53,7 @@ references live next to the code:
 go get github.com/cocosip/go-dicom
 ```
 
-Requires Go 1.26 or later.
+Requires Go 1.27 or later.
 
 ## Quick Start
 
@@ -185,7 +185,7 @@ go test -bench='.' -benchmem -run='^$' ./pkg/dicom/... ./pkg/io/... ./pkg/imagin
 
 ## Development
 
-Prerequisites: Go 1.26+ and [golangci-lint](https://golangci-lint.run/).
+Prerequisites: Go 1.27+ and [golangci-lint](https://golangci-lint.run/).
 
 ```bash
 go build ./...

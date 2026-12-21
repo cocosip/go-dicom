@@ -20,8 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # go.mod declares 1.26 as the module minimum; CI pins 1.27 because that is
-        # the toolchain golangci-lint v2.14.0 requires. Every job tests 1.27.
+        # go.mod declares 1.27.0 as the module minimum, the same toolchain
+        # golangci-lint v2.14.0 requires. Every job tests 1.27.
         os: [ubuntu-latest, windows-latest, macos-latest]
         go: ['1.27']
     steps:
