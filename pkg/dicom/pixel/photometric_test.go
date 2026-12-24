@@ -87,6 +87,26 @@ func TestParsePhotometricInterpretation(t *testing.T) {
 			expected: RGBPhotometric,
 		},
 		{
+			name:     "with whitespace and NUL padding",
+			input:    "\t\x00" + photometricRGB + " \r\n\x00",
+			expected: RGBPhotometric,
+		},
+		{
+			name:     "legacy MONOCHROME with NUL",
+			input:    "MONOCHROME\x00",
+			expected: Monochrome2,
+		},
+		{
+			name:     photometricHSV,
+			input:    "HSV\x00",
+			expected: HSVPhotometric,
+		},
+		{
+			name:     photometricCMYK,
+			input:    "CMYK ",
+			expected: CMYKPhotometric,
+		},
+		{
 			name:      invalidTestName,
 			input:     "INVALID",
 			expectErr: true,
@@ -170,6 +190,22 @@ func TestPhotometricInterpretation_Properties(t *testing.T) {
 			isPalette:   false,
 			isYBR:       true,
 			description: "YBR Full",
+		},
+		{
+			name:        photometricHSV,
+			pi:          HSVPhotometric,
+			isColor:     true,
+			isPalette:   false,
+			isYBR:       false,
+			description: photometricHSV,
+		},
+		{
+			name:        photometricCMYK,
+			pi:          CMYKPhotometric,
+			isColor:     true,
+			isPalette:   false,
+			isYBR:       false,
+			description: photometricCMYK,
 		},
 	}
 

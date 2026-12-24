@@ -122,10 +122,10 @@ func frameInfoFromDataset(ds *dataset.Dataset, pixelTag *tag.Tag) (codec.FrameIn
 	}, nil
 }
 
-// datasetPhotometricInterpretation parses (0028,0004), tolerating space/NUL
+// datasetPhotometricInterpretation parses (0028,0004), tolerating whitespace/NUL
 // padding and the legacy MONOCHROME alias. When the element is absent, legacy
-// files are inferred the way fo-dicom does: RGB for multi-sample data,
-// palette color when a Red Palette Color Lookup Table is present, and
+// files are inferred the way radicom does: RGB for multi-sample data, palette
+// color when all three Palette Color Lookup Table descriptors are present, and
 // MONOCHROME2 otherwise.
 func datasetPhotometricInterpretation(ds *dataset.Dataset, samplesPerPixel uint16) (string, *pixel.PhotometricInterpretation, error) {
 	value := ds.TryGetString(tag.PhotometricInterpretation)
@@ -133,7 +133,9 @@ func datasetPhotometricInterpretation(ds *dataset.Dataset, samplesPerPixel uint1
 		switch {
 		case samplesPerPixel > 1:
 			value = pixel.RGBPhotometric.Value
-		case ds.Contains(tag.RedPaletteColorLookupTableData):
+		case ds.Contains(tag.RedPaletteColorLookupTableDescriptor) &&
+			ds.Contains(tag.GreenPaletteColorLookupTableDescriptor) &&
+			ds.Contains(tag.BluePaletteColorLookupTableDescriptor):
 			value = pixel.PaletteColor.Value
 		default:
 			value = pixel.Monochrome2.Value

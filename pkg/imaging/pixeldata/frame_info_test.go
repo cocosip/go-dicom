@@ -16,11 +16,12 @@ import (
 
 func TestFrameInfoFromDatasetPhotometricInterpretation(t *testing.T) {
 	tests := []struct {
-		name      string
-		raw       string
-		samples   uint16
-		palette   bool
-		wantValue string
+		name        string
+		raw         string
+		samples     uint16
+		palette     bool
+		partialLUTs bool
+		wantValue   string
 	}{
 		{
 			name:      "NUL-padded MONOCHROME1",
@@ -49,6 +50,12 @@ func TestFrameInfoFromDatasetPhotometricInterpretation(t *testing.T) {
 			wantValue: pixel.PaletteColor.Value,
 		},
 		{
+			name:        "missing single-sample with partial palette descriptors defaults to MONOCHROME2",
+			samples:     1,
+			partialLUTs: true,
+			wantValue:   pixel.Monochrome2.Value,
+		},
+		{
 			name:      "missing single-sample defaults to MONOCHROME2",
 			samples:   1,
 			wantValue: pixel.Monochrome2.Value,
@@ -72,7 +79,12 @@ func TestFrameInfoFromDatasetPhotometricInterpretation(t *testing.T) {
 					buffer.NewMemory([]byte(tt.raw)), nil))
 			}
 			if tt.palette {
-				add(element.NewOtherWord(tag.RedPaletteColorLookupTableData, []byte{0, 0}))
+				add(element.NewUnsignedShort(tag.RedPaletteColorLookupTableDescriptor, []uint16{0, 0, 0}))
+				add(element.NewUnsignedShort(tag.GreenPaletteColorLookupTableDescriptor, []uint16{0, 0, 0}))
+				add(element.NewUnsignedShort(tag.BluePaletteColorLookupTableDescriptor, []uint16{0, 0, 0}))
+			}
+			if tt.partialLUTs {
+				add(element.NewUnsignedShort(tag.RedPaletteColorLookupTableDescriptor, []uint16{0, 0, 0}))
 			}
 			add(element.NewOtherByte(tag.PixelData, []byte{0, 0}))
 

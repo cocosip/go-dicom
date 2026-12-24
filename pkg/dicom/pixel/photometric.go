@@ -6,6 +6,7 @@ package pixel
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // Photometric interpretation string constants
@@ -21,6 +22,8 @@ const (
 	photometricYBRPartial420 = "YBR_PARTIAL_420"
 	photometricYBRICT        = "YBR_ICT"
 	photometricYBRRCT        = "YBR_RCT"
+	photometricHSV           = "HSV"
+	photometricCMYK          = "CMYK"
 )
 
 // PhotometricInterpretation represents the photometric interpretation of pixel data.
@@ -50,8 +53,10 @@ func (pi *PhotometricInterpretation) Equals(other *PhotometricInterpretation) bo
 // ParsePhotometricInterpretation parses a photometric interpretation string.
 // The string is typically obtained from DICOM tag (0028,0004).
 func ParsePhotometricInterpretation(value string) (*PhotometricInterpretation, error) {
-	// Trim spaces and null characters
-	value = strings.Trim(value, " \x00")
+	// Trim whitespace and NUL padding.
+	value = strings.TrimFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '\x00'
+	})
 
 	switch value {
 	case photometricMonochrome1:
@@ -76,6 +81,10 @@ func ParsePhotometricInterpretation(value string) (*PhotometricInterpretation, e
 		return YbrIct, nil
 	case photometricYBRRCT:
 		return YbrRct, nil
+	case photometricHSV:
+		return HSVPhotometric, nil
+	case photometricCMYK:
+		return CMYKPhotometric, nil
 	default:
 		return nil, fmt.Errorf("unknown photometric interpretation: %s", value)
 	}
@@ -251,5 +260,28 @@ var YbrRct = &PhotometricInterpretation{
 	IsColor:     true,
 	IsPalette:   false,
 	IsYBR:       true,
+	ColorSpace:  nil,
+}
+
+// HSVPhotometric represents color images with hue, saturation and value samples.
+// This value may be used only when Samples per Pixel (0028,0002) has a value of 3.
+var HSVPhotometric = &PhotometricInterpretation{
+	Value:       photometricHSV,
+	Description: photometricHSV,
+	IsColor:     true,
+	IsPalette:   false,
+	IsYBR:       false,
+	ColorSpace:  nil,
+}
+
+// CMYKPhotometric represents color images with cyan, magenta, yellow and black
+// samples. This value may be used only when Samples per Pixel (0028,0002) has a
+// value of 4.
+var CMYKPhotometric = &PhotometricInterpretation{
+	Value:       photometricCMYK,
+	Description: photometricCMYK,
+	IsColor:     true,
+	IsPalette:   false,
+	IsYBR:       false,
 	ColorSpace:  nil,
 }

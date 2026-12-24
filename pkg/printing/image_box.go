@@ -9,6 +9,7 @@ import (
 
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
+	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
 )
@@ -227,7 +228,8 @@ func validateGrayscaleImageAttributes(sequence *dataset.Dataset) error {
 	if err != nil {
 		return err
 	}
-	if photometric != "MONOCHROME1" && photometric != "MONOCHROME2" {
+	parsedPhotometric, err := pixel.ParsePhotometricInterpretation(photometric)
+	if err != nil || (parsedPhotometric.Value != pixel.Monochrome1.Value && parsedPhotometric.Value != pixel.Monochrome2.Value) {
 		return fmt.Errorf("printing: grayscale image box requires MONOCHROME1 or MONOCHROME2, got %q", photometric)
 	}
 	bitsStored, err := uint16ImageAttribute(sequence, tag.BitsStored)
@@ -276,7 +278,8 @@ func validateColorImageAttributes(sequence *dataset.Dataset) error {
 	if err != nil {
 		return err
 	}
-	if photometric != "RGB" {
+	parsedPhotometric, err := pixel.ParsePhotometricInterpretation(photometric)
+	if err != nil || parsedPhotometric.Value != pixel.RGBPhotometric.Value {
 		return fmt.Errorf("printing: color image box requires Photometric Interpretation RGB, got %q", photometric)
 	}
 	if value, err := uint16ImageAttribute(sequence, tag.PlanarConfiguration); err != nil {
