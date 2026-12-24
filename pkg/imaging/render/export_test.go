@@ -112,6 +112,57 @@ func TestImageExporterRenderRGBAImageARGB(t *testing.T) {
 	}
 }
 
+// TestImageExporterNormalizesPhotometricInterpretation verifies that the
+// render path dispatches on parsed photometric values, so NUL-padded CS values
+// and the legacy MONOCHROME alias cannot select the wrong conversion or
+// polarity.
+func TestImageExporterNormalizesPhotometricInterpretation(t *testing.T) {
+	exporter := NewImageExporter(NewGrayscalePipeline(1, 0, 128, 256, 0, 255, false))
+	for _, tc := range []struct {
+		photometric string
+		want        [2]uint8
+	}{
+		{"MONOCHROME2", [2]uint8{0, 255}},
+		{"MONOCHROME2\x00", [2]uint8{0, 255}},
+		{"MONOCHROME1", [2]uint8{255, 0}},
+		{"MONOCHROME1\x00", [2]uint8{255, 0}},
+		{"MONOCHROME", [2]uint8{0, 255}},
+		{"MONOCHROME\x00", [2]uint8{0, 255}},
+	} {
+		t.Run("grayscale "+tc.photometric, func(t *testing.T) {
+			img, err := exporter.RenderGrayscaleImageWithBitDepth([]byte{0, 255}, 2, 1, 8, 8, 7, false, tc.photometric)
+			if err != nil {
+				t.Fatalf("RenderGrayscaleImageWithBitDepth(%q) error = %v", tc.photometric, err)
+			}
+			for x, want := range tc.want {
+				if got := img.GrayAt(x, 0).Y; got != want {
+					t.Fatalf("pixel %d = %d, want %d", x, got, want)
+				}
+			}
+		})
+	}
+
+	for _, photometric := range []string{"RGB", "RGB\x00", "RGB "} {
+		img, err := exporter.RenderRGBImageWithBitDepth([]byte{10, 20, 30}, 1, 1, photometric, 0, 8, 8, 7)
+		if err != nil {
+			t.Fatalf("RenderRGBImageWithBitDepth(%q) error = %v", photometric, err)
+		}
+		if got := color.RGBAModel.Convert(img.At(0, 0)).(color.RGBA); got != (color.RGBA{R: 10, G: 20, B: 30, A: 255}) {
+			t.Fatalf("RenderRGBImageWithBitDepth(%q) pixel = %#v", photometric, got)
+		}
+	}
+
+	for _, photometric := range []string{"ARGB", "ARGB\x00"} {
+		img, err := exporter.RenderRGBAImageWithConfig([]byte{40, 10, 20, 30}, 1, 1, photometric, 0)
+		if err != nil {
+			t.Fatalf("RenderRGBAImageWithConfig(%q) error = %v", photometric, err)
+		}
+		if got := img.NRGBAAt(0, 0); got != (color.NRGBA{R: 10, G: 20, B: 30, A: 40}) {
+			t.Fatalf("RenderRGBAImageWithConfig(%q) pixel = %#v", photometric, got)
+		}
+	}
+}
+
 func TestGrayscalePipelineCachesPrecalculatedLUT(t *testing.T) {
 	pipeline := NewGrayscalePipeline(1, 0, 128, 256, 0, 65535, false)
 	exporter := NewImageExporter(pipeline)

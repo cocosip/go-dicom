@@ -260,6 +260,20 @@ func TestConvertToRGBInterleavesPlanarRGB(t *testing.T) {
 	}
 }
 
+func TestConvertToRGBNormalizesPhotometricValue(t *testing.T) {
+	want := []byte{10, 20, 30}
+	for _, value := range []string{"RGB", "RGB\x00", " RGB "} {
+		got, err := ConvertToRGB([]byte{10, 20, 30}, 1, 1,
+			pixel.PhotometricInterpretation{Value: value}, pixel.InterleavedPlanar)
+		if err != nil {
+			t.Fatalf("ConvertToRGB(%q) error = %v", value, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("ConvertToRGB(%q) = %v, want %v", value, got, want)
+		}
+	}
+}
+
 func TestConvertToRGBWithBitDepthHonorsStoredBits(t *testing.T) {
 	// Two RGB pixels of 12-bit samples 4095 and 2048, right-justified in
 	// 16-bit words (High Bit = 11).

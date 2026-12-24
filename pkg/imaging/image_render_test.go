@@ -19,6 +19,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
 	"github.com/cocosip/go-dicom/pkg/imaging/pixeldata"
 	"github.com/cocosip/go-dicom/pkg/imaging/render"
+	"github.com/cocosip/go-dicom/pkg/io/buffer"
 )
 
 func TestRenderFrameImageMatchesExistingPNGExport(t *testing.T) {
@@ -309,6 +310,44 @@ func paddingTestDataset(t *testing.T, photometric string, pixels []byte, withPad
 		}
 	}
 	return ds
+}
+
+// TestRenderFrameImageTrimsNullPaddedPhotometricInterpretation verifies that a
+// CS value padded with NUL instead of a trailing space (as some non-conformant
+// encoders write) still selects the intended photometric polarity.
+func TestRenderFrameImageTrimsNullPaddedPhotometricInterpretation(t *testing.T) {
+	tests := []struct {
+		name         string
+		raw          string
+		wantRedPixel [2]uint8
+	}{
+		{pixel.Monochrome2.Value, "MONOCHROME2\x00", [2]uint8{0, 255}},
+		{pixel.Monochrome1.Value, "MONOCHROME1\x00", [2]uint8{255, 0}},
+		{"MONOCHROME (legacy alias)", "MONOCHROME\x00", [2]uint8{0, 255}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := paddingTestDataset(t, pixel.Monochrome2.Value, []byte{0, 255}, false)
+			ds.Remove(tag.PhotometricInterpretation)
+			if err := ds.Add(element.NewStringFromBuffer(tag.PhotometricInterpretation, vr.CS,
+				buffer.NewMemory([]byte(tt.raw)), nil)); err != nil {
+				t.Fatalf("add PhotometricInterpretation: %v", err)
+			}
+			dicomImage, err := NewDicomImageFromDataset(ds)
+			if err != nil {
+				t.Fatalf("NewDicomImageFromDataset() error = %v", err)
+			}
+			rendered, err := dicomImage.RenderFrameImage(0)
+			if err != nil {
+				t.Fatalf("RenderFrameImage(0) error = %v", err)
+			}
+			for x, want := range tt.wantRedPixel {
+				if got := color.GrayModel.Convert(rendered.At(x, 0)).(color.Gray).Y; got != want {
+					t.Fatalf("pixel %d = %d, want %d", x, got, want)
+				}
+			}
+		})
+	}
 }
 
 // TestSetWindowClampsWidthBelowOne verifies PS3.3 C.11.2.1.2: a LINEAR window

@@ -207,7 +207,11 @@ func convertToRGB(data []byte, width, height int, photometric pixel.PhotometricI
 	}
 	expectedLength := width * height * 3 * bytesPerSample
 
-	switch photometric.Value {
+	value := photometric.Value
+	if parsed, err := pixel.ParsePhotometricInterpretation(value); err == nil {
+		value = parsed.Value
+	}
+	switch value {
 	case "RGB":
 		if len(data) < expectedLength {
 			return nil, fmt.Errorf("RGB: data length %d, need at least %d for %dx%d", len(data), expectedLength, width, height)

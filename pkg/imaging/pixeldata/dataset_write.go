@@ -55,13 +55,9 @@ func NewForDataset(ds *dataset.Dataset) (*Data, error) {
 		samplesPerPixel = 1
 	}
 
-	photometricValue, _ := ds.GetString(tag.PhotometricInterpretation)
-	if photometricValue == "" {
-		photometricValue = pixel.Monochrome2.Value
-	}
-	photometric, err := pixel.ParsePhotometricInterpretation(photometricValue)
+	photometricText, photometric, err := datasetPhotometricInterpretation(ds, samplesPerPixel)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Photometric Interpretation %q: %w", photometricValue, err)
+		return nil, fmt.Errorf("invalid Photometric Interpretation %q: %w", photometricText, err)
 	}
 
 	info := &Info{
@@ -189,9 +185,13 @@ func validateWriteMetadata(ds *dataset.Dataset, info *Info) error {
 			return fmt.Errorf("pixel data %s %d does not match Dataset %s %d", item.name, item.want, item.name, got)
 		}
 	}
-	photometric, ok := ds.GetString(tag.PhotometricInterpretation)
-	if !ok || info.PhotometricInterpretation == nil || photometric != info.PhotometricInterpretation.Value {
-		return fmt.Errorf("pixel data Photometric Interpretation %q does not match Dataset %q", photometric, info.PhotometricInterpretation)
+	photometricText, ok := ds.GetString(tag.PhotometricInterpretation)
+	if !ok || info.PhotometricInterpretation == nil {
+		return fmt.Errorf("pixel data Photometric Interpretation %q does not match Dataset %q", photometricText, info.PhotometricInterpretation)
+	}
+	photometric, err := pixel.ParsePhotometricInterpretation(photometricText)
+	if err != nil || photometric.Value != info.PhotometricInterpretation.Value {
+		return fmt.Errorf("pixel data Photometric Interpretation %q does not match Dataset %q", info.PhotometricInterpretation.Value, photometricText)
 	}
 	return nil
 }

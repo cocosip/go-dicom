@@ -121,6 +121,7 @@ func (e *ImageExporter) RenderGrayscaleImageWithBitDepth(
 	isSigned bool,
 	photometric string,
 ) (*image.Gray, error) {
+	photometric = canonicalPhotometric(photometric)
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("image dimensions must be positive")
 	}
@@ -323,6 +324,7 @@ func (e *ImageExporter) RenderRGBImageWithBitDepth(
 	planarConfig int,
 	bitsAllocated, bitsStored, highBit int,
 ) (*image.RGBA, error) {
+	photometric = canonicalPhotometric(photometric)
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("image dimensions must be positive")
 	}
@@ -389,6 +391,7 @@ func (e *ImageExporter) RenderRGBAImageWithConfig(
 	photometric string,
 	planarConfig int,
 ) (*image.NRGBA, error) {
+	photometric = canonicalPhotometric(photometric)
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("image dimensions must be positive")
 	}
@@ -423,6 +426,16 @@ func (e *ImageExporter) RenderRGBAImageWithConfig(
 	}
 	copy(result.Pix, interleaved)
 	return result, nil
+}
+
+// canonicalPhotometric resolves a raw photometric interpretation value through
+// the shared parser so space/NUL padding and the legacy MONOCHROME alias do
+// not change the render path. Unknown values are returned unchanged.
+func canonicalPhotometric(value string) string {
+	if parsed, err := pixel.ParsePhotometricInterpretation(value); err == nil {
+		return parsed.Value
+	}
+	return value
 }
 
 func (e *ImageExporter) encodeImage(writer io.Writer, img image.Image, options *ExportOptions) error {

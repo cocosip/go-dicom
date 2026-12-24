@@ -363,6 +363,23 @@ func TestWriteToDatasetRejectsRGBWithAlphaSamples(t *testing.T) {
 	}
 }
 
+func TestWriteToDatasetAcceptsLegacyPhotometricAlias(t *testing.T) {
+	ds := newWritablePixelDataset(t, transfer.ExplicitVRLittleEndian, 8)
+	if err := ds.AddOrUpdateValueWithVR(tag.PhotometricInterpretation, vr.CS, "MONOCHROME"); err != nil {
+		t.Fatalf("update Photometric Interpretation: %v", err)
+	}
+	pixels, err := NewForDataset(ds)
+	if err != nil {
+		t.Fatalf("NewForDataset() error = %v", err)
+	}
+	if err := pixels.AddFrame(context.Background(), []byte{0, 0}); err != nil {
+		t.Fatalf("AddFrame() error = %v", err)
+	}
+	if err := pixels.WriteToDataset(ds); err != nil {
+		t.Fatalf("WriteToDataset() rejected legacy MONOCHROME alias: %v", err)
+	}
+}
+
 func newWritablePixelDataset(t *testing.T, syntax *transfer.Syntax, bitsAllocated uint16) *dataset.Dataset {
 	t.Helper()
 	ds := dataset.NewWithTransferSyntax(syntax)

@@ -105,11 +105,7 @@ func frameInfoFromDataset(ds *dataset.Dataset, pixelTag *tag.Tag) (codec.FrameIn
 		samplesPerPixel = 1
 	}
 
-	photometric := ds.TryGetString(tag.PhotometricInterpretation)
-	if photometric == "" {
-		photometric = pixel.Monochrome2.Value
-	}
-	photometricValue, err := pixel.ParsePhotometricInterpretation(photometric)
+	photometric, photometricValue, err := datasetPhotometricInterpretation(ds, samplesPerPixel)
 	if err != nil {
 		return codec.FrameInfo{}, fmt.Errorf("invalid photometric interpretation %q: %w", photometric, err)
 	}
@@ -124,4 +120,28 @@ func frameInfoFromDataset(ds *dataset.Dataset, pixelTag *tag.Tag) (codec.FrameIn
 		PlanarConfiguration:       pixel.PlanarConfiguration(ds.TryGetUInt16(tag.PlanarConfiguration, 0)),
 		PhotometricInterpretation: *photometricValue,
 	}, nil
+}
+
+// datasetPhotometricInterpretation parses (0028,0004), tolerating space/NUL
+// padding and the legacy MONOCHROME alias. When the element is absent, legacy
+// files are inferred the way fo-dicom does: RGB for multi-sample data,
+// palette color when a Red Palette Color Lookup Table is present, and
+// MONOCHROME2 otherwise.
+func datasetPhotometricInterpretation(ds *dataset.Dataset, samplesPerPixel uint16) (string, *pixel.PhotometricInterpretation, error) {
+	value := ds.TryGetString(tag.PhotometricInterpretation)
+	if value == "" {
+		switch {
+		case samplesPerPixel > 1:
+			value = pixel.RGBPhotometric.Value
+		case ds.Contains(tag.RedPaletteColorLookupTableData):
+			value = pixel.PaletteColor.Value
+		default:
+			value = pixel.Monochrome2.Value
+		}
+	}
+	pi, err := pixel.ParsePhotometricInterpretation(value)
+	if err != nil {
+		return value, nil, err
+	}
+	return value, pi, nil
 }
