@@ -121,7 +121,6 @@ func (e *ImageExporter) RenderGrayscaleImageWithBitDepth(
 	isSigned bool,
 	photometric string,
 ) (*image.Gray, error) {
-	photometric = canonicalPhotometric(photometric)
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("image dimensions must be positive")
 	}
@@ -135,7 +134,9 @@ func (e *ImageExporter) RenderGrayscaleImageWithBitDepth(
 		}
 		img := image.NewGray(image.Rect(0, 0, width, height))
 		pipelineLUT := e.pipeline.LUT()
-		invertOutput := photometric == "MONOCHROME1" && !pipelineInverts(e.pipeline)
+		parsedPhotometric, err := pixel.ParsePhotometricInterpretation(photometric)
+		invertOutput := err == nil && parsedPhotometric.Value == pixel.Monochrome1.Value &&
+			!pipelineInverts(e.pipeline)
 		for index := 0; index < width*height; index++ {
 			pixelValue := float64((pixelData[index/8] >> uint(index%8)) & 1)
 			// Signed one-bit samples are two's complement, so a set bit is -1.
@@ -165,7 +166,9 @@ func (e *ImageExporter) RenderGrayscaleImageWithBitDepth(
 	// MONOCHROME1 displays minimum sample values as white. A Presentation LUT
 	// Shape of INVERSE (or an explicit SetInvert) encodes that same display
 	// polarity, so the photometric inversion must not be applied on top of it.
-	invertOutput := photometric == "MONOCHROME1" && !pipelineInverts(e.pipeline)
+	parsedPhotometric, parseErr := pixel.ParsePhotometricInterpretation(photometric)
+	invertOutput := parseErr == nil && parsedPhotometric.Value == pixel.Monochrome1.Value &&
+		!pipelineInverts(e.pipeline)
 	effectiveStored := bitsStored
 	if effectiveStored <= 0 || effectiveStored > bitsAllocated {
 		effectiveStored = bitsAllocated
@@ -324,7 +327,6 @@ func (e *ImageExporter) RenderRGBImageWithBitDepth(
 	planarConfig int,
 	bitsAllocated, bitsStored, highBit int,
 ) (*image.RGBA, error) {
-	photometric = canonicalPhotometric(photometric)
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("image dimensions must be positive")
 	}
@@ -391,7 +393,6 @@ func (e *ImageExporter) RenderRGBAImageWithConfig(
 	photometric string,
 	planarConfig int,
 ) (*image.NRGBA, error) {
-	photometric = canonicalPhotometric(photometric)
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("image dimensions must be positive")
 	}
@@ -412,7 +413,8 @@ func (e *ImageExporter) RenderRGBAImageWithConfig(
 	}
 
 	result := image.NewNRGBA(image.Rect(0, 0, width, height))
-	if photometric == pixel.ARGBPhotometric.Value {
+	parsedPhotometric, parseErr := pixel.ParsePhotometricInterpretation(photometric)
+	if parseErr == nil && parsedPhotometric.Value == pixel.ARGBPhotometric.Value {
 		// Store as A,R,G,B; reorder to R,G,B,A for NRGBA.
 		for index := 0; index < width*height; index++ {
 			src := index * 4
@@ -426,16 +428,6 @@ func (e *ImageExporter) RenderRGBAImageWithConfig(
 	}
 	copy(result.Pix, interleaved)
 	return result, nil
-}
-
-// canonicalPhotometric resolves a raw photometric interpretation value through
-// the shared parser so space/NUL padding and the legacy MONOCHROME alias do
-// not change the render path. Unknown values are returned unchanged.
-func canonicalPhotometric(value string) string {
-	if parsed, err := pixel.ParsePhotometricInterpretation(value); err == nil {
-		return parsed.Value
-	}
-	return value
 }
 
 func (e *ImageExporter) encodeImage(writer io.Writer, img image.Image, options *ExportOptions) error {
