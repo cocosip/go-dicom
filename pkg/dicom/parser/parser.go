@@ -235,6 +235,12 @@ type parseContext struct {
 	// multiplicity. Off by default because real-world files routinely violate
 	// Type rules that the dictionary describes.
 	validateVM bool
+
+	// convertWrongLengthToUN reinterprets fixed-width numeric and Other values
+	// whose byte length is not a whole multiple of their value unit as UN,
+	// preserving the raw wire bytes. Off by default so malformed values still
+	// fail as before.
+	convertWrongLengthToUN bool
 }
 
 // parseReadBufferSize is the read buffer used for the sequential parse path.
@@ -403,6 +409,16 @@ func WithStrictDuplicates(strict bool) Option {
 func WithVMValidation(validate bool) Option {
 	return func(ctx *parseContext) {
 		ctx.validateVM = validate
+	}
+}
+
+// WithConvertWrongLengthToUN reinterprets fixed-width numeric and Other values
+// (AT, US, SS, UL, SL, FL, FD, SV, UV, OD, OF, OL, OV) whose byte length is not
+// a whole multiple of their value unit as UN, preserving the raw wire bytes.
+// It is off by default so malformed values still fail as before.
+func WithConvertWrongLengthToUN(convert bool) Option {
+	return func(ctx *parseContext) {
+		ctx.convertWrongLengthToUN = convert
 	}
 }
 
@@ -2067,9 +2083,15 @@ func (p *parseContext) consumeBounded(length uint32) {
 
 // createElement creates an element from tag, VR, and buffer.
 func (p *parseContext) createElement(t *tag.Tag, v *vr.VR, buf buffer.ByteBuffer) (element.Element, error) {
-	elem, err := element.NewElementFromBuffer(t, v, buf, p.textEncodings)
-	if err != nil {
-		return nil, err
+	var elem element.Element
+	if p.convertWrongLengthToUN && hasWrongLengthToUN(v, buf) {
+		elem = element.NewUnknownFromBuffer(t, buf)
+	} else {
+		var err error
+		elem, err = element.NewElementFromBuffer(t, v, buf, p.textEncodings)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// Native Pixel Data can use a byte order different from the dataset when
 	// the syntax swaps pixel data (GE private implicit VR big endian). Record
@@ -2080,6 +2102,23 @@ func (p *parseContext) createElement(t *tag.Tag, v *vr.VR, buf buffer.ByteBuffer
 	}
 	element.SetByteOrder(elem, order)
 	return elem, nil
+}
+
+// hasWrongLengthToUN reports whether v is one of the fixed-width numeric or
+// Other VRs whose value length in buf is not a whole multiple of its value
+// unit. OW is excluded: it is a word stream rather than a numeric value.
+func hasWrongLengthToUN(v *vr.VR, buf buffer.ByteBuffer) bool {
+	if v == nil || buf == nil {
+		return false
+	}
+	switch v.Code() {
+	case vr.CodeAT, vr.CodeUS, vr.CodeSS, vr.CodeUL, vr.CodeSL, vr.CodeFL,
+		vr.CodeFD, vr.CodeSV, vr.CodeUV, vr.CodeOD, vr.CodeOF, vr.CodeOL, vr.CodeOV:
+		unit := v.UnitSize()
+		return unit > 1 && int(buf.Size())%unit != 0
+	default:
+		return false
+	}
 }
 
 // createLazyBuffer creates a lazy-loading buffer for large elements.
