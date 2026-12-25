@@ -20,8 +20,12 @@ files.
   - MONOCHROME1, MONOCHROME2 (grayscale)
   - PALETTE COLOR (indexed color)
   - RGB (true color)
+  - HSV (Samples per Pixel 3), CMYK (Samples per Pixel 4)
   - YBR_FULL, YBR_FULL_422, YBR_PARTIAL_422, YBR_PARTIAL_420 (YCbCr variants)
   - YBR_ICT, YBR_RCT (JPEG 2000 color transforms)
+
+  `ParsePhotometricInterpretation` trims surrounding whitespace and NUL padding
+  and maps the legacy `MONOCHROME` value to MONOCHROME2.
 
 - **Representation / PlanarConfiguration** (`pixel/config.go`): Pixel representation and planar configuration
   - PixelRepresentation: Unsigned vs Signed integers
@@ -208,6 +212,10 @@ The `pixeldata.Data` type provides the high-level DICOM pixel-data API:
   - Multi-frame support
   - Photometric interpretation
   - Validation and size calculation helpers
+
+  When Photometric Interpretation (0028,0004) is absent, `pixeldata` infers RGB
+  for multi-sample data, PALETTE COLOR when all three Palette Color LUT
+  descriptors are present, and MONOCHROME2 otherwise.
 
 - **pixeldata.Data**: Pixel data storage and operations
   - Frame-based storage

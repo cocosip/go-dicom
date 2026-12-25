@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 
+## [v1.2.5] - 2026-12-25
+
+### Added
+
+- **dicom/parser**: `WithConvertWrongLengthToUN` (off by default) reinterprets a fixed-width numeric or Other value whose byte length is not a whole multiple of its value unit (AT, US, SS, UL, SL, FL, FD, SV, UV, OD, OF, OL, OV) as UN and keeps the raw wire bytes, so JSON and XML serialize the value as InlineBinary. Whole-unit values keep their declared VR, and without the option a malformed value is rejected as before.
+- **dicom/pixel**: `HSVPhotometric` and `CMYKPhotometric` are recognized by `ParsePhotometricInterpretation`.
+- **imaging/colorconv**: `ConvertYBRPartial420ToRGB` decodes 8-bit YBR_PARTIAL_420 (4:2:0) blocks to interleaved RGB. The `ConvertToRGB`, `ConvertToRGBWithBytesPerSample` and `ConvertToRGBWithBitDepth` entry points now also convert YBR_PARTIAL_420, YBR_ICT and YBR_RCT.
+
+### Fixed
+
+- **dicom/parser**: a Part 10 file whose File Meta Information is missing `TransferSyntaxUID` (0002,0010) no longer silently defaults to Explicit VR Little Endian; it now fails unless `WithAssumedTransferSyntax` supplies the syntax.
+- **dicom/parser**: retired variable-group Pixel Data (groups `7F00`-`7FFF`, element `0010`) is recognized as encapsulated Pixel Data the same way as the `7FE0` variants (PS3.5 historical compatibility).
+- **dicom/writer, dicom/dataset, imaging/transcode**: `FileMetaInformationVersion` (0002,0001) must be exactly `{0x00, 0x01}` (PS3.10 Table 7.1-1). The writer and `FileMetaInformation.Validate` reject other values, and `TranscodeFile` reuses a source meta group only when it passes the same check.
+- **dicom/dicomlut**: `ByteOrder` takes the transfer syntax's Pixel Data byte order, so LUT data follows the big-endian pixel words of the GE private implicit VR syntax instead of the little-endian dataset.
+- **imaging, printing**: rendering, color conversion, Pixel Data write checks and Image Box validation compare parsed photometric values, so whitespace/NUL-padded CS values and the legacy `MONOCHROME` alias no longer select the wrong polarity or ARGB channel order or fail validation.
+- **imaging/pixeldata**: a missing Photometric Interpretation (0028,0004) is inferred as RGB for multi-sample data, PALETTE COLOR when all three Palette Color LUT descriptors are present, and MONOCHROME2 otherwise, matching how radicom reads legacy files.
+- **imaging/transcode**: transcoding to the same lossy syntax as the last recorded stage no longer appends a duplicate Lossy Image Compression Method (0028,2114); the existing stage's ratio is updated instead of appending a second Lossy Image Compression Ratio (0028,2112).
+
+### Changed
+
+- **dicom/codec (breaking)**: `NewNativeCodec` now takes only the transfer syntax (`NewNativeCodec(ts *transfer.Syntax)`); the byte order comes from `ts.PixelDataByteOrder()`, which also covers the GE private implicit VR syntax.
+- **dicom/daterange**: `DateRange.Format` and `String` return `"-"` for an empty (unbounded) range instead of `""`.
+- **dicom/pixel**: `ParsePhotometricInterpretation` trims all surrounding whitespace and NUL padding, not only spaces and NUL.
+- **dicom/element**: string decoding trims only the VR's declared padding byte plus a legacy trailing NUL, so trailing spaces are no longer removed from a UI value (PS3.5 6.2).
+
+## [v1.2.4] - 2026-12-21
+
+### Changed
+
+- **build**: the module minimum is now Go 1.27.0 (`go.mod` `go` directive); README, CI, benchmark notes and example requirements were aligned.
+- **repo**: `.gitattributes` pins LF line endings for `go.mod` and `go.sum`, so `go mod tidy -diff` stays clean on Windows.
+
 ## [v1.2.3] - 2026-12-10
 
 ### Added

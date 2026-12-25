@@ -88,9 +88,15 @@ r, g, b = colorconv.YBRPartial422ToRGB(y, cb, cr)
 y, cb, cr := colorconv.RGBToYBRICT(r, g, b)
 r, g, b = colorconv.YBRICTToRGB(y, cb, cr)
 
+// YBR_PARTIAL_420 (4:2:0, 8-bit) to interleaved RGB
+rgb, err := colorconv.ConvertYBRPartial420ToRGB(ybr420Data, width, height)
+
 // Batch conversion
 rgbData, err := colorconv.ConvertToRGB(ybrData, width, height, *pixel.YbrFull, planarConfig)
 ```
+
+The batch entry points (`ConvertToRGB`, `ConvertToRGBWithBytesPerSample`,
+`ConvertToRGBWithBitDepth`) also accept YBR_PARTIAL_420, YBR_ICT and YBR_RCT.
 
 ### Rendering Pipeline
 

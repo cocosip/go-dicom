@@ -146,6 +146,12 @@ are no non-context wrappers and no constructor that bypasses `Manager`.
 Native-to-native conversion does not require a registered codec. Encapsulated
 input or output requires the matching compressed codec.
 
+Lossy output records the destination compression method in Lossy Image
+Compression Method (0028,2114) and the input/output size ratio in Lossy Image
+Compression Ratio (0028,2112). When the last recorded method is already the
+destination method, that stage's ratio is updated instead of appending a
+duplicate entry.
+
 ## Streaming a Whole File
 
 `Transcode` returns a Dataset, so it holds every decoded and encoded frame in
