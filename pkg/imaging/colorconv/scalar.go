@@ -271,6 +271,18 @@ func convertToRGB(data []byte, width, height int, photometric pixel.PhotometricI
 		}
 		return result, nil
 
+	case "YBR_PARTIAL_420", "YBR_ICT", "YBR_RCT":
+		return convertYBRSpecialToRGB(value, data, width, height, planarConfig, bytesPerSample)
+
+	default:
+		return nil, fmt.Errorf("unsupported photometric interpretation %q for RGB conversion", photometric.Value)
+	}
+}
+
+// convertYBRSpecialToRGB handles the JPEG 2000 / 4:2:0 YBR photometric
+// interpretations that need a dedicated conversion path.
+func convertYBRSpecialToRGB(value string, data []byte, width, height int, planarConfig pixel.PlanarConfiguration, bytesPerSample int) ([]byte, error) {
+	switch value {
 	case "YBR_PARTIAL_420":
 		if planarConfig != pixel.InterleavedPlanar {
 			return nil, fmt.Errorf("YBR_PARTIAL_420 requires interleaved planar configuration")
@@ -283,23 +295,12 @@ func convertToRGB(data []byte, width, height int, photometric pixel.PhotometricI
 			return nil, fmt.Errorf("YBR_PARTIAL_420: decoded length %d, want %d for %dx%d", len(result), width*height*3, width, height)
 		}
 		return result, nil
-
 	case "YBR_ICT":
-		result, err := ConvertYBRICTToRGB(data, bytesPerSample*8)
-		if err != nil {
-			return nil, err
-		}
-		return result, nil
-
+		return ConvertYBRICTToRGB(data, bytesPerSample*8)
 	case "YBR_RCT":
-		result, err := ConvertYBRRCTToRGB(data, bytesPerSample*8)
-		if err != nil {
-			return nil, err
-		}
-		return result, nil
-
+		return ConvertYBRRCTToRGB(data, bytesPerSample*8)
 	default:
-		return nil, fmt.Errorf("unsupported photometric interpretation %q for RGB conversion", photometric.Value)
+		return nil, fmt.Errorf("unsupported YBR photometric interpretation %q", value)
 	}
 }
 

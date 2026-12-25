@@ -967,10 +967,8 @@ func applyLossyMetadataForSizes(ds *dataset.Dataset, outputTS *transfer.Syntax, 
 	}
 	methods, _ := ds.GetStrings(tag.LossyImageCompressionMethod)
 	newMethod := outputTS.LossyCompressionMethod()
-	if len(methods) > 0 && methods[len(methods)-1] == newMethod {
-		// Avoid duplicating the same compression stage when a dataset is
-		// transcoded repeatedly with the same lossy syntax.
-	} else {
+	sameStage := len(methods) > 0 && methods[len(methods)-1] == newMethod
+	if !sameStage {
 		methods = append(methods, newMethod)
 	}
 	if err := ds.AddOrUpdate(element.NewString(tag.LossyImageCompressionMethod, vr.CS, methods)); err != nil {

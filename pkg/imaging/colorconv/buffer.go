@@ -409,6 +409,8 @@ func ConvertYBRPartial420ToRGB(data []byte, width, height int) ([]byte, error) {
 	}
 	return result[:j], nil
 }
+
+// ConvertRGBToYBRFull converts interleaved RGB samples to YBR_FULL.
 func ConvertRGBToYBRFull(data []byte) ([]byte, error) {
 	if len(data)%3 != 0 {
 		return nil, fmt.Errorf("invalid RGB length %d", len(data))
