@@ -10,14 +10,13 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
-	dicomendian "github.com/cocosip/go-dicom/pkg/io/endian"
 )
 
 // ByteOrder returns the byte order of a Dataset's internal transfer syntax.
 func ByteOrder(ds *dataset.Dataset) binary.ByteOrder {
 	if ds != nil {
-		if syntax := ds.InternalTransferSyntax(); syntax != nil && syntax.Endian() == dicomendian.Big {
-			return binary.BigEndian
+		if syntax := ds.InternalTransferSyntax(); syntax != nil {
+			return syntax.PixelDataByteOrder()
 		}
 	}
 	return binary.LittleEndian

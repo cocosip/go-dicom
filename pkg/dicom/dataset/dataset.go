@@ -448,6 +448,8 @@ func (ds *Dataset) Merge(other *Dataset, overwrite bool) error {
 }
 
 // Filter returns a new dataset containing only elements that match the predicate.
+// The returned dataset shares the matched element instances (including nested
+// sequence items) with the source; clone the result before mutating it.
 func (ds *Dataset) Filter(predicate func(element.Element) bool) *Dataset {
 	if ds == nil {
 		return New()

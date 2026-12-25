@@ -380,7 +380,35 @@ func ConvertYBRPartialToRGB(data []byte) ([]byte, error) {
 	return newPixels, nil
 }
 
-// ConvertRGBToYBRFull converts interleaved RGB samples to YBR_FULL.
+// ConvertYBRPartial420ToRGB converts YBR_PARTIAL_420 (8-bit, 4:2:0 subsampling) to RGB.
+// Each 6-byte block contains four Y samples followed by one Cb and one Cr value that
+// are shared by the 2x2 block.
+func ConvertYBRPartial420ToRGB(data []byte, width, height int) ([]byte, error) {
+	if width <= 0 || height <= 0 {
+		return nil, fmt.Errorf("dimensions must be positive")
+	}
+	if len(data)%6 != 0 {
+		return nil, fmt.Errorf("invalid YBR_PARTIAL_420 length %d", len(data))
+	}
+	pixels := (len(data) / 6) * 4
+	result := make([]byte, pixels*3)
+	j := 0
+	for i := 0; i < len(data); i += 6 {
+		cb := float64(data[i+4])
+		cr := float64(data[i+5])
+		for k := 0; k < 4; k++ {
+			y := float64(data[i+k])
+			r := 1.1644*(y-16) + 1.5960*(cr-128)
+			g := 1.1644*(y-16) - 0.3918*(cb-128) - 0.8130*(cr-128)
+			b := 1.1644*(y-16) + 2.0172*(cb-128)
+			result[j+0] = clampByte(int(r + 0.5))
+			result[j+1] = clampByte(int(g + 0.5))
+			result[j+2] = clampByte(int(b + 0.5))
+			j += 3
+		}
+	}
+	return result[:j], nil
+}
 func ConvertRGBToYBRFull(data []byte) ([]byte, error) {
 	if len(data)%3 != 0 {
 		return nil, fmt.Errorf("invalid RGB length %d", len(data))

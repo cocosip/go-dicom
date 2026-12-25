@@ -210,10 +210,17 @@ func (s *String) decodeBuffer() (string, []string, error) {
 		return "", nil, fmt.Errorf("read string value: %w", io.ErrUnexpectedEOF)
 	}
 
-	// Remove DICOM padding before decoding (UI uses a trailing NUL byte, other
-	// VRs a trailing space) instead of converting the decoded string back to
-	// bytes just to trim it.
-	decoded, err := charset.DecodeStringForVR(bytes.TrimRight(data, "\x00 "), s.encodingList(), s.vrCode())
+	// Remove DICOM padding before decoding. UI uses a trailing NUL byte, text
+	// VRs use a trailing space; trim only the VR's declared padding byte so
+	// significant trailing spaces are preserved (PS3.5 §6.2).
+	padByte := byte(' ')
+	if s.vr != nil {
+		padByte = s.vr.PaddingValue()
+	}
+	// Always trim a trailing NUL (legacy padding) in addition to the VR's
+	// declared padding byte, so historical NUL-padded values decode cleanly.
+	trimSet := "\x00" + string([]byte{padByte})
+	decoded, err := charset.DecodeStringForVR(bytes.TrimRight(data, trimSet), s.encodingList(), s.vrCode())
 	if err != nil {
 		return "", nil, err
 	}

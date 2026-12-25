@@ -24,7 +24,11 @@ type NativeCodec struct {
 }
 
 // NewNativeCodec creates a new Native (uncompressed) codec.
-func NewNativeCodec(ts *transfer.Syntax, isBigEndian bool) *NativeCodec {
+func NewNativeCodec(ts *transfer.Syntax) *NativeCodec {
+	isBigEndian := false
+	if ts != nil {
+		isBigEndian = ts.PixelDataByteOrder() == binary.BigEndian
+	}
 	return &NativeCodec{
 		transferSyntax: ts,
 		isBigEndian:    isBigEndian,

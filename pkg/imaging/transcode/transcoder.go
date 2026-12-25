@@ -966,12 +966,24 @@ func applyLossyMetadataForSizes(ds *dataset.Dataset, outputTS *transfer.Syntax, 
 		return fmt.Errorf("set lossy image compression: %w", err)
 	}
 	methods, _ := ds.GetStrings(tag.LossyImageCompressionMethod)
-	methods = append(methods, outputTS.LossyCompressionMethod())
+	newMethod := outputTS.LossyCompressionMethod()
+	if len(methods) > 0 && methods[len(methods)-1] == newMethod {
+		// Avoid duplicating the same compression stage when a dataset is
+		// transcoded repeatedly with the same lossy syntax.
+	} else {
+		methods = append(methods, newMethod)
+	}
 	if err := ds.AddOrUpdate(element.NewString(tag.LossyImageCompressionMethod, vr.CS, methods)); err != nil {
 		return fmt.Errorf("set lossy image compression method: %w", err)
 	}
 	ratios, _ := ds.GetStrings(tag.LossyImageCompressionRatio)
-	ratios = append(ratios, fmt.Sprintf("%.3f", float64(inputBytes)/float64(outputBytes)))
+	newRatio := fmt.Sprintf("%.3f", float64(inputBytes)/float64(outputBytes))
+	if len(methods) > 0 && len(ratios) >= len(methods) && methods[len(methods)-1] == newMethod {
+		// Update the ratio for the repeated stage instead of appending a duplicate.
+		ratios[len(ratios)-1] = newRatio
+	} else {
+		ratios = append(ratios, newRatio)
+	}
 	if err := ds.AddOrUpdate(element.NewString(tag.LossyImageCompressionRatio, vr.DS, ratios)); err != nil {
 		return fmt.Errorf("set lossy image compression ratio: %w", err)
 	}

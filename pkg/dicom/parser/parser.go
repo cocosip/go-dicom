@@ -1085,15 +1085,13 @@ func (p *parseContext) normalizeImplicitVRDataset(ds *dataset.Dataset, inherited
 func (p *parseContext) setTransferSyntax(metaDS *dataset.Dataset) error {
 	tsUID, exists := metaDS.GetString(tag.TransferSyntaxUID)
 	if !exists {
-		if p.detectedFormat == FormatDICOM3NoFileMetaInfo {
-			if p.assumedTransferSyntax == nil {
-				return fmt.Errorf("raw dataset without file meta requires an assumed transfer syntax")
-			}
+		if p.assumedTransferSyntax != nil {
 			return p.applyTransferSyntax(p.assumedTransferSyntax)
 		}
-
-		// Default to Explicit VR Little Endian
-		return p.applyTransferSyntax(transfer.ExplicitVRLittleEndian)
+		if p.detectedFormat == FormatDICOM3NoFileMetaInfo {
+			return fmt.Errorf("raw dataset without file meta requires an assumed transfer syntax")
+		}
+		return fmt.Errorf("file meta information is missing required TransferSyntaxUID (0002,0010)")
 	}
 
 	// Look up transfer syntax
@@ -1281,7 +1279,14 @@ func (p *parseContext) consumeZeroTrailingPadding() error {
 // (conventional, float, or double-float), the only elements that use
 // undefined-length OB/OW encapsulation (PS3.5 §7.5).
 func isEncapsulatedPixelDataTag(t *tag.Tag) bool {
-	return t.Group() == 0x7FE0 && (t.Element() == 0x0010 || t.Element() == 0x0008 || t.Element() == 0x0009)
+	if t == nil {
+		return false
+	}
+	if t.Group() == 0x7FE0 && (t.Element() == 0x0010 || t.Element() == 0x0008 || t.Element() == 0x0009) {
+		return true
+	}
+	// Retired variable-group pixel data (PS3.5 historical compatibility).
+	return t.Group()&0xFF00 == 0x7F00 && t.Element() == 0x0010
 }
 
 // readValueData reads exactly length bytes.

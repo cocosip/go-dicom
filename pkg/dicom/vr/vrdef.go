@@ -363,7 +363,7 @@ var (
 		isStringEncoded: false,
 		is16bitLength:   false,
 		isMultiValue:    false,
-		paddingValue:    padSpace,
+		paddingValue:    padZero,
 		maximumLength:   0,
 		unitSize:        0,
 		byteSwap:        0,

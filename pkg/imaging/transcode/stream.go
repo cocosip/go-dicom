@@ -771,6 +771,9 @@ func metaUsable(meta *dataset.Dataset) *dataset.Dataset {
 	if !ok || version.Buffer() == nil || version.Buffer().Size() == 0 {
 		return nil
 	}
+	if data := version.Buffer().Data(); len(data) != 2 || data[0] != 0x00 || data[1] != 0x01 {
+		return nil
+	}
 	if implementationClass, ok := meta.GetString(tag.ImplementationClassUID); !ok || implementationClass == "" {
 		return nil
 	}

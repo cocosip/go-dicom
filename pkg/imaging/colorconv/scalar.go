@@ -271,6 +271,33 @@ func convertToRGB(data []byte, width, height int, photometric pixel.PhotometricI
 		}
 		return result, nil
 
+	case "YBR_PARTIAL_420":
+		if planarConfig != pixel.InterleavedPlanar {
+			return nil, fmt.Errorf("YBR_PARTIAL_420 requires interleaved planar configuration")
+		}
+		result, err := ConvertYBRPartial420ToRGB(data, width, height)
+		if err != nil {
+			return nil, err
+		}
+		if len(result) != width*height*3 {
+			return nil, fmt.Errorf("YBR_PARTIAL_420: decoded length %d, want %d for %dx%d", len(result), width*height*3, width, height)
+		}
+		return result, nil
+
+	case "YBR_ICT":
+		result, err := ConvertYBRICTToRGB(data, bytesPerSample*8)
+		if err != nil {
+			return nil, err
+		}
+		return result, nil
+
+	case "YBR_RCT":
+		result, err := ConvertYBRRCTToRGB(data, bytesPerSample*8)
+		if err != nil {
+			return nil, err
+		}
+		return result, nil
+
 	default:
 		return nil, fmt.Errorf("unsupported photometric interpretation %q for RGB conversion", photometric.Value)
 	}

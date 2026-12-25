@@ -4,6 +4,7 @@
 package dataset
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 
@@ -277,6 +278,9 @@ func (fmi *FileMetaInformation) Validate() error {
 	version, ok := fmi.Version()
 	if !ok || len(version) == 0 {
 		return fmt.Errorf("missing required non-empty FileMetaInformationVersion")
+	}
+	if !bytes.Equal(version, []byte{0x00, 0x01}) {
+		return fmt.Errorf("invalid FileMetaInformationVersion: want {0x00,0x01}, got %v", version)
 	}
 
 	requiredString := func(name string, get func() (string, bool)) error {

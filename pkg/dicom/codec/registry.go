@@ -168,19 +168,19 @@ func registerBuiltinCodecs(registry *Registry) {
 	// Register Native codec for uncompressed transfer syntaxes
 
 	// Explicit VR Little Endian
-	explicitLECodec := NewNativeCodec(transfer.ExplicitVRLittleEndian, false)
+	explicitLECodec := NewNativeCodec(transfer.ExplicitVRLittleEndian)
 	if err := registry.Register(explicitLECodec); err != nil {
 		panic(err)
 	}
 
 	// Implicit VR Little Endian
-	implicitLECodec := NewNativeCodec(transfer.ImplicitVRLittleEndian, false)
+	implicitLECodec := NewNativeCodec(transfer.ImplicitVRLittleEndian)
 	if err := registry.Register(implicitLECodec); err != nil {
 		panic(err)
 	}
 
 	// Explicit VR Big Endian
-	explicitBECodec := NewNativeCodec(transfer.ExplicitVRBigEndian, true)
+	explicitBECodec := NewNativeCodec(transfer.ExplicitVRBigEndian)
 	if err := registry.Register(explicitBECodec); err != nil {
 		panic(err)
 	}

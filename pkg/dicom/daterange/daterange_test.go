@@ -159,7 +159,7 @@ func TestDateRange_String(t *testing.T) {
 			name: testEmptyRangeName,
 			min:  "",
 			max:  "",
-			want: "",
+			want: "-",
 		},
 	}
 

@@ -150,7 +150,7 @@ func (dr *DateRange) Format(layout string) string {
 	}
 
 	if minStr == "" && maxStr == "" {
-		return ""
+		return "-"
 	}
 
 	return minStr + "-" + maxStr

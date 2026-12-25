@@ -638,6 +638,10 @@ func validateFileMetaInformation(fileMetaInfo *dataset.Dataset) error {
 	if !exists || version.Buffer() == nil || version.Buffer().Size() == 0 {
 		return fmt.Errorf("file meta information is missing required non-empty FileMetaInformationVersion (0002,0001)")
 	}
+	data := version.Buffer().Data()
+	if len(data) != 2 || data[0] != 0x00 || data[1] != 0x01 {
+		return fmt.Errorf("file meta information has invalid FileMetaInformationVersion (0002,0001): want {0x00,0x01}")
+	}
 	implementationClassUID, ok := fileMetaInfo.GetString(tag.ImplementationClassUID)
 	if !ok || implementationClassUID == "" {
 		return fmt.Errorf("file meta information is missing required non-empty ImplementationClassUID (0002,0012)")
