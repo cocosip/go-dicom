@@ -872,6 +872,19 @@ func TestNativeStreamSize(t *testing.T) {
 	}
 }
 
+func TestByteOrderHelpersDoNotAllocate(t *testing.T) {
+	if got := testing.AllocsPerRun(100, func() {
+		_ = sameByteOrder(binary.BigEndian, binary.LittleEndian)
+	}); got != 0 {
+		t.Fatalf("sameByteOrder allocates %v times per call, want 0", got)
+	}
+	if got := testing.AllocsPerRun(100, func() {
+		_ = isLittleEndian(binary.BigEndian)
+	}); got != 0 {
+		t.Fatalf("isLittleEndian allocates %v times per call, want 0", got)
+	}
+}
+
 // TestMetaUsableRejectsNonConformantMeta verifies the source meta group is only
 // reused when the writer can accept it, so a malformed one falls back to a
 // generated meta group instead of failing the write.

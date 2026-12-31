@@ -448,7 +448,7 @@ func (t *Transcoder) streamFrame(
 // compressed bytes for an encapsulated source, native samples otherwise.
 func (t *Transcoder) sourceFrame(ctx context.Context, source *streamSource, index int) ([]byte, error) {
 	if source.encapsulated == nil {
-		return t.extractUncompressedFrame(source.ds, index)
+		return t.extractUncompressedFrameWithMetadata(source.ds, index, source.info, source.frames)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -692,8 +692,13 @@ func sameByteOrder(a, b binary.ByteOrder) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.Uint16([]byte{1, 2}) == b.Uint16([]byte{1, 2})
+	return a.Uint16(byteOrderProbe[:]) == b.Uint16(byteOrderProbe[:])
 }
+
+// byteOrderProbe is the two-byte value sameByteOrder and isLittleEndian compare
+// through the binary.ByteOrder interface. A package-level array keeps it off the
+// heap; a per-call slice literal escapes and allocates once per frame.
+var byteOrderProbe = [2]byte{0x01, 0x02}
 
 func evenLength(length uint64) uint64 {
 	if length%2 != 0 {

@@ -363,13 +363,13 @@ func TestFromDatasetAndToElementUseOWWordsForTwentyFourAndThirtyTwoBits(t *testi
 		littleOrder []byte
 	}{
 		{
-			name:        "24-bit",
+			name:        "24 bits allocated",
 			bits:        24,
 			bigEndian:   []byte{0x02, 0x03, 0x06, 0x01, 0x04, 0x05},
 			littleOrder: []byte{0x03, 0x02, 0x01, 0x06, 0x05, 0x04},
 		},
 		{
-			name:        "32-bit",
+			name:        "32 bits allocated",
 			bits:        32,
 			bigEndian:   []byte{0x03, 0x04, 0x01, 0x02},
 			littleOrder: []byte{0x04, 0x03, 0x02, 0x01},
@@ -881,35 +881,79 @@ func TestDataEncodeKeepsFramesLittleEndianForBigEndianCodec(t *testing.T) {
 }
 
 func TestDataBigEndianCodecEncodeDecodeRoundTripPreservesSamples(t *testing.T) {
-	info := grayscaleSampleInfo(16, 16, 15, pixel.UnsignedPixels)
-	pd, err := NewFromBytes(&info, []byte{0x02, 0x01}) // sample 0x0102 little-endian
+	tests := []struct {
+		name          string
+		bitsAllocated uint16
+		highBit       uint16
+		leBytes       []byte
+		wantSample    int64
+	}{
+		{name: "16-bit", bitsAllocated: 16, highBit: 15, leBytes: []byte{0x02, 0x01}, wantSample: 0x0102},
+		{name: "24-bit", bitsAllocated: 24, highBit: 23, leBytes: []byte{0x03, 0x02, 0x01}, wantSample: 0x010203},
+		{name: "32-bit", bitsAllocated: 32, highBit: 31, leBytes: []byte{0x04, 0x03, 0x02, 0x01}, wantSample: 0x01020304},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := grayscaleSampleInfo(tt.bitsAllocated, tt.bitsAllocated, tt.highBit, pixel.UnsignedPixels)
+			pd, err := NewFromBytes(&info, append([]byte(nil), tt.leBytes...))
+			if err != nil {
+				t.Fatalf("NewFromBytes() error = %v", err)
+			}
+			bigEndianCodec := codec.NewExplicitVRBigEndianCodec()
+
+			encoded, err := pd.Encode(context.Background(), bigEndianCodec, nil)
+			if err != nil {
+				t.Fatalf("Encode() error = %v", err)
+			}
+			frame, err := encoded.Frame(context.Background(), 0)
+			if err != nil {
+				t.Fatalf("encoded Frame() error = %v", err)
+			}
+			if !bytes.Equal(frame, tt.leBytes) {
+				t.Fatalf("encoded frame = %x, want internal little-endian %x", frame, tt.leBytes)
+			}
+
+			decoded, err := encoded.Decode(context.Background(), bigEndianCodec, nil)
+			if err != nil {
+				t.Fatalf("Decode() error = %v", err)
+			}
+			got, err := decoded.Sample(0, 0, 0, 0)
+			if err != nil {
+				t.Fatalf("Sample() error = %v", err)
+			}
+			if got != tt.wantSample {
+				t.Fatalf("Sample() = %#x, want %#x", got, tt.wantSample)
+			}
+			frame, err = decoded.Frame(context.Background(), 0)
+			if err != nil {
+				t.Fatalf("Frame() error = %v", err)
+			}
+			if !bytes.Equal(frame, tt.leBytes) {
+				t.Fatalf("decoded frame = %x, want little-endian %x", frame, tt.leBytes)
+			}
+		})
+	}
+}
+
+func TestDataBigEndianCodecHonorsByteSwapDisabled(t *testing.T) {
+	info := grayscaleSampleInfo(32, 32, 31, pixel.UnsignedPixels)
+	pd, err := NewFromBytes(&info, []byte{0x04, 0x03, 0x02, 0x01})
 	if err != nil {
 		t.Fatalf("NewFromBytes() error = %v", err)
 	}
-	bigEndianCodec := codec.NewExplicitVRBigEndianCodec()
 
-	encoded, err := pd.Encode(context.Background(), bigEndianCodec, nil)
+	encoded, err := pd.Encode(context.Background(), codec.NewExplicitVRBigEndianCodec(),
+		codec.NativeParameters{ByteSwap: codec.ByteSwapDisabled})
 	if err != nil {
 		t.Fatalf("Encode() error = %v", err)
 	}
-	decoded, err := encoded.Decode(context.Background(), bigEndianCodec, nil)
-	if err != nil {
-		t.Fatalf("Decode() error = %v", err)
-	}
-
-	got, err := decoded.Sample(0, 0, 0, 0)
-	if err != nil {
-		t.Fatalf("Sample() error = %v", err)
-	}
-	if got != 0x0102 {
-		t.Fatalf("Sample() = %#x, want 0x0102", got)
-	}
-	frame, err := decoded.Frame(context.Background(), 0)
+	frame, err := encoded.Frame(context.Background(), 0)
 	if err != nil {
 		t.Fatalf("Frame() error = %v", err)
 	}
-	if !bytes.Equal(frame, []byte{0x02, 0x01}) {
-		t.Fatalf("decoded frame = %x, want little-endian 0201", frame)
+	if want := []byte{0x04, 0x03, 0x02, 0x01}; !bytes.Equal(frame, want) {
+		t.Fatalf("encoded frame = %x, want unchanged %x", frame, want)
 	}
 }
 

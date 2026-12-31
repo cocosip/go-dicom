@@ -62,14 +62,14 @@ func TestNew(t *testing.T) {
 
 func TestConvertWrongLengthToUNPropagation(t *testing.T) {
 	server := New()
-	if !server.serviceSettings().ConvertWrongLengthToUN {
+	if server.serviceSettings().DisableConvertWrongLengthToUN {
 		t.Fatal("default server service settings did not enable ConvertWrongLengthToUN")
 	}
 	server = New(WithConvertWrongLengthToUN(false))
 	if server.GetConfig().ConvertWrongLengthToUN {
 		t.Fatal("WithConvertWrongLengthToUN(false) did not update server config")
 	}
-	if server.serviceSettings().ConvertWrongLengthToUN {
+	if !server.serviceSettings().DisableConvertWrongLengthToUN {
 		t.Fatal("WithConvertWrongLengthToUN(false) did not reach service settings")
 	}
 }

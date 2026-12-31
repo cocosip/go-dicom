@@ -12,11 +12,15 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 )
 
-// ByteOrder returns the byte order of a Dataset's internal transfer syntax.
+// ByteOrder returns the byte order of a Dataset's metadata and non-pixel
+// elements. It follows the transfer syntax's dataset endianness, which differs
+// from the native Pixel Data word order under GE's private implicit VR syntax:
+// that syntax keeps the dataset little-endian while storing pixel words
+// big-endian, so LUT Data (a Dataset element) stays little-endian.
 func ByteOrder(ds *dataset.Dataset) binary.ByteOrder {
 	if ds != nil {
 		if syntax := ds.InternalTransferSyntax(); syntax != nil {
-			return syntax.PixelDataByteOrder()
+			return syntax.Endian().ByteOrder()
 		}
 	}
 	return binary.LittleEndian

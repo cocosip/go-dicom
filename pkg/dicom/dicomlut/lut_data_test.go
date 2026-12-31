@@ -10,6 +10,7 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
+	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
 )
 
 func TestReadLUTDataReadsSingleEightBitBigEndianCompactWord(t *testing.T) {
@@ -119,5 +120,37 @@ func TestReadLUTDataStrictRejectsOtherByteVR(t *testing.T) {
 	}
 	if _, err := ReadDataStrict(ds, tag.LUTData, Descriptor{EntryCount: 1, BitsPerEntry: 8}, binary.LittleEndian); err == nil {
 		t.Fatal("ReadDataStrict() accepted LUT Data with non-standard OB VR")
+	}
+}
+
+func TestByteOrderAndLUTDataUseDatasetEndianForGEPrivateSyntax(t *testing.T) {
+	ds := dataset.NewWithTransferSyntax(transfer.GEPrivateImplicitVRBigEndian)
+	if got := ByteOrder(ds); got != binary.LittleEndian {
+		t.Fatalf("ByteOrder(GE private) = %v, want LittleEndian", got)
+	}
+
+	ow := element.NewOtherWord(tag.LUTData, []byte{0x12, 0x34})
+	if err := ds.Add(ow); err != nil {
+		t.Fatalf("add OW LUT Data: %v", err)
+	}
+	got, err := ReadData(ds, tag.LUTData, Descriptor{EntryCount: 1, BitsPerEntry: 16}, ByteOrder(ds))
+	if err != nil {
+		t.Fatalf("ReadData(OW) error = %v", err)
+	}
+	if len(got) != 1 || got[0] != 0x3412 {
+		t.Fatalf("ReadData(OW) = %v, want [0x3412]", got)
+	}
+
+	obDataset := dataset.NewWithTransferSyntax(transfer.GEPrivateImplicitVRBigEndian)
+	obDataset.SetAutoValidate(false)
+	if err := obDataset.Add(element.NewOtherByte(tag.LUTData, []byte{0x12, 0x34})); err != nil {
+		t.Fatalf("add OB LUT Data: %v", err)
+	}
+	got, err = ReadData(obDataset, tag.LUTData, Descriptor{EntryCount: 1, BitsPerEntry: 16}, ByteOrder(obDataset))
+	if err != nil {
+		t.Fatalf("ReadData(OB) error = %v", err)
+	}
+	if len(got) != 1 || got[0] != 0x3412 {
+		t.Fatalf("ReadData(OB) = %v, want [0x3412]", got)
 	}
 }

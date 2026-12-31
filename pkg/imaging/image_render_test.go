@@ -116,6 +116,21 @@ func TestRenderFrameImageARGB(t *testing.T) {
 	}
 }
 
+func TestRenderFrameImageRejectsCMYK(t *testing.T) {
+	pixelData, err := pixeldata.NewFromBytes(&pixeldata.Info{
+		Width: 1, Height: 1, NumberOfFrames: 1,
+		BitsAllocated: 8, BitsStored: 8, HighBit: 7, SamplesPerPixel: 4,
+		PixelRepresentation: pixel.UnsignedPixels, PhotometricInterpretation: pixel.CMYKPhotometric,
+		PlanarConfiguration: pixel.InterleavedPlanar,
+	}, []byte{10, 20, 30, 40})
+	if err != nil {
+		t.Fatalf("pixeldata.NewFromBytes() error = %v", err)
+	}
+	if img, err := NewDicomImage(pixelData).RenderFrameImage(0); err == nil {
+		t.Fatalf("RenderFrameImage(CMYK) = %T, want error instead of treating samples as RGBA", img)
+	}
+}
+
 func TestRenderFrameImageRGBSixteenBit(t *testing.T) {
 	pixelData, err := pixeldata.NewFromBytes(&pixeldata.Info{
 		Width: 2, Height: 1, NumberOfFrames: 1,

@@ -112,6 +112,19 @@ func TestImageExporterRenderRGBAImageARGB(t *testing.T) {
 	}
 }
 
+func TestImageExporterRejectsCMYKAndHSVFourSampleRender(t *testing.T) {
+	exporter := NewImageExporter(nil)
+	for _, photometric := range []string{"CMYK", "HSV"} {
+		t.Run(photometric, func(t *testing.T) {
+			if _, err := exporter.RenderRGBAImageWithConfig(
+				[]byte{10, 20, 30, 40}, 1, 1, photometric, 0,
+			); err == nil {
+				t.Fatalf("RenderRGBAImageWithConfig(%s) returned no error", photometric)
+			}
+		})
+	}
+}
+
 // TestImageExporterNormalizesPhotometricInterpretation verifies that the
 // render path dispatches on parsed photometric values, so NUL-padded CS values
 // and the legacy MONOCHROME alias cannot select the wrong conversion or

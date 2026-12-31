@@ -1252,24 +1252,48 @@ func (pd *Data) Encode(ctx context.Context, c codec.Codec, params codec.Paramete
 	if err := c.Encode(ctx, pd, newPD, ownedParams); err != nil {
 		return nil, fmt.Errorf("failed to encode pixel data: %w", err)
 	}
-	normalizeNativeFrameByteOrder(newPD, c.TransferSyntax())
+	normalizeNativeFrameByteOrder(newPD, c.TransferSyntax(), ownedParams)
 
 	return newPD, nil
 }
 
 // normalizeNativeFrameByteOrder restores the internal little-endian frame order
-// after a native codec wrote frames in its transfer syntax's pixel-data byte
-// order (a big-endian native codec). Encapsulated frames are opaque and must
-// stay untouched: the decoder already yields little-endian native samples.
-func normalizeNativeFrameByteOrder(pd *Data, syntax *transfer.Syntax) {
+// after a native codec swapped whole logical samples to its transfer-syntax
+// byte order (a big-endian native codec, or an explicit ByteSwap override).
+// Encapsulated frames are opaque and must stay untouched: the decoder already
+// yields little-endian native samples.
+func normalizeNativeFrameByteOrder(pd *Data, syntax *transfer.Syntax, params codec.Parameters) {
 	if pd == nil || pd.Info == nil || pd.Info.Encapsulated || syntax == nil || syntax.IsEncapsulated() {
 		return
 	}
-	if syntax.PixelDataByteOrder() != binary.BigEndian {
+	bytesPerSample := pd.Info.BytesAllocated()
+	if bytesPerSample <= 1 {
 		return
 	}
-	for index, frame := range pd.frames {
-		pd.frames[index] = swapPixelDataBytes(frame, pd.Info)
+	swapped := syntax.PixelDataByteOrder() == binary.BigEndian
+	switch value := params.(type) {
+	case codec.NativeParameters:
+		switch value.ByteSwap {
+		case codec.ByteSwapDisabled:
+			swapped = false
+		case codec.ByteSwapEnabled:
+			swapped = true
+		}
+	case *codec.NativeParameters:
+		if value != nil {
+			switch value.ByteSwap {
+			case codec.ByteSwapDisabled:
+				swapped = false
+			case codec.ByteSwapEnabled:
+				swapped = true
+			}
+		}
+	}
+	if !swapped {
+		return
+	}
+	for _, frame := range pd.frames {
+		swapSamplesInPlace(frame, bytesPerSample)
 	}
 }
 
@@ -1326,7 +1350,7 @@ func (pd *Data) Decode(ctx context.Context, c codec.Codec, params codec.Paramete
 	if err := c.Decode(ctx, pd, newPD, ownedParams); err != nil {
 		return nil, fmt.Errorf("failed to decode pixel data: %w", err)
 	}
-	normalizeNativeFrameByteOrder(newPD, c.TransferSyntax())
+	normalizeNativeFrameByteOrder(newPD, c.TransferSyntax(), ownedParams)
 
 	return newPD, nil
 }

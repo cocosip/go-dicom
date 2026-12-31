@@ -414,6 +414,12 @@ func (e *ImageExporter) RenderRGBAImageWithConfig(
 
 	result := image.NewNRGBA(image.Rect(0, 0, width, height))
 	parsedPhotometric, parseErr := pixel.ParsePhotometricInterpretation(photometric)
+	if parseErr == nil {
+		switch parsedPhotometric.Value {
+		case pixel.CMYKPhotometric.Value, pixel.HSVPhotometric.Value:
+			return nil, fmt.Errorf("%s conversion to RGBA is not implemented", parsedPhotometric.Value)
+		}
+	}
 	if parseErr == nil && parsedPhotometric.Value == pixel.ARGBPhotometric.Value {
 		// Store as A,R,G,B; reorder to R,G,B,A for NRGBA.
 		for index := 0; index < width*height; index++ {

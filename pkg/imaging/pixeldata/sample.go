@@ -206,6 +206,21 @@ func swapPixelDataBytes(data []byte, info *Info) []byte {
 	return out
 }
 
+// swapSamplesInPlace reverses the byte order of each whole logical sample of
+// width bytesPerSample. The frame-level NativeCodec swaps whole samples rather
+// than 16-bit OW words, so normalizing its output back to internal little-endian
+// frames must use the same sample width.
+func swapSamplesInPlace(data []byte, bytesPerSample int) {
+	if bytesPerSample <= 1 {
+		return
+	}
+	for offset := 0; offset+bytesPerSample <= len(data); offset += bytesPerSample {
+		for i, j := offset, offset+bytesPerSample-1; i < j; i, j = i+1, j-1 {
+			data[i], data[j] = data[j], data[i]
+		}
+	}
+}
+
 // swapEffectivePixelDataBytes swaps native Pixel Data using its effective VR.
 // A native OB element with Bits Allocated above 8 is a mislabeled OW stream
 // (PS3.5 8.2), so its words follow the transfer syntax byte order even though

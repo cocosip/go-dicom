@@ -1013,21 +1013,16 @@ func applyLossyMetadataForSizes(ds *dataset.Dataset, outputTS *transfer.Syntax, 
 	}
 	methods, _ := ds.GetStrings(tag.LossyImageCompressionMethod)
 	newMethod := outputTS.LossyCompressionMethod()
-	sameStage := len(methods) > 0 && methods[len(methods)-1] == newMethod
-	if !sameStage {
-		methods = append(methods, newMethod)
-	}
+	// Every lossy encode is a new successive compression step (PS3.3
+	// C.7.6.1.1.5), even when it uses the same method as the previous step, so
+	// Method and Ratio always append one value per stage in matching order.
+	methods = append(methods, newMethod)
 	if err := ds.AddOrUpdate(element.NewString(tag.LossyImageCompressionMethod, vr.CS, methods)); err != nil {
 		return fmt.Errorf("set lossy image compression method: %w", err)
 	}
 	ratios, _ := ds.GetStrings(tag.LossyImageCompressionRatio)
 	newRatio := fmt.Sprintf("%.3f", float64(inputBytes)/float64(outputBytes))
-	if len(methods) > 0 && len(ratios) >= len(methods) && methods[len(methods)-1] == newMethod {
-		// Update the ratio for the repeated stage instead of appending a duplicate.
-		ratios[len(ratios)-1] = newRatio
-	} else {
-		ratios = append(ratios, newRatio)
-	}
+	ratios = append(ratios, newRatio)
 	if err := ds.AddOrUpdate(element.NewString(tag.LossyImageCompressionRatio, vr.DS, ratios)); err != nil {
 		return fmt.Errorf("set lossy image compression ratio: %w", err)
 	}
@@ -1072,9 +1067,20 @@ func (t *Transcoder) extractUncompressedFrame(ds *dataset.Dataset, frameIndex in
 		return nil, err
 	}
 
-	// Get frame count
 	frameCount := pixeldata.FrameCountFromDataset(ds)
+	return t.extractUncompressedFrameWithMetadata(ds, frameIndex, frameInfo, frameCount)
+}
 
+// extractUncompressedFrameWithMetadata extracts one native frame using frame
+// metadata the caller already parsed. The streaming transcoder caches both
+// values once per source, so it does not re-read the dataset attributes for
+// every frame.
+func (t *Transcoder) extractUncompressedFrameWithMetadata(
+	ds *dataset.Dataset,
+	frameIndex int,
+	frameInfo codec.FrameInfo,
+	frameCount int,
+) ([]byte, error) {
 	if frameIndex < 0 || frameIndex >= frameCount {
 		return nil, fmt.Errorf("frame index %d out of range (0-%d)",
 			frameIndex, frameCount-1)
@@ -1145,8 +1151,7 @@ func (t *Transcoder) extractUncompressedFrame(ds *dataset.Dataset, frameIndex in
 
 // isLittleEndian reports whether order encodes 0x0102 as 0x02, 0x01.
 func isLittleEndian(order binary.ByteOrder) bool {
-	probe := []byte{0x01, 0x02}
-	return order.Uint16(probe) == binary.LittleEndian.Uint16(probe)
+	return order.Uint16(byteOrderProbe[:]) == binary.LittleEndian.Uint16(byteOrderProbe[:])
 }
 
 // swapNativeSamples reverses the byte order of each group in place. Native OW

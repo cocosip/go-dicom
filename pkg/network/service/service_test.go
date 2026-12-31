@@ -304,14 +304,19 @@ func TestServiceOptions(t *testing.T) {
 	if config.convertWrongLengthToUN {
 		t.Fatal("WithConvertWrongLengthToUN(false) did not disable conversion")
 	}
-	for _, want := range []bool{true, false} {
-		config = defaultServiceConfig()
-		for _, opt := range (Settings{ConvertWrongLengthToUN: want}).Options() {
-			opt(config)
-		}
-		if config.convertWrongLengthToUN != want {
-			t.Fatalf("Settings.Options() ConvertWrongLengthToUN = %v, want %v", config.convertWrongLengthToUN, want)
-		}
+	config = defaultServiceConfig()
+	for _, opt := range (Settings{}).Options() {
+		opt(config)
+	}
+	if !config.convertWrongLengthToUN {
+		t.Fatal("zero Settings disabled ConvertWrongLengthToUN, want default enabled")
+	}
+	config = defaultServiceConfig()
+	for _, opt := range (Settings{DisableConvertWrongLengthToUN: true}).Options() {
+		opt(config)
+	}
+	if config.convertWrongLengthToUN {
+		t.Fatal("Settings.DisableConvertWrongLengthToUN did not disable conversion")
 	}
 	config = defaultServiceConfig()
 	registry := transfer.NewRegistry()

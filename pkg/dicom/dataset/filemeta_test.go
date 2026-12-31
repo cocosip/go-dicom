@@ -251,6 +251,28 @@ func TestFileMetaInformationValidateRejectsEmptyRequiredValues(t *testing.T) {
 	}
 }
 
+func TestFileMetaInformationValidateAcceptsCompatibleFutureVersion(t *testing.T) {
+	newValidFMI := func(version []byte) *FileMetaInformation {
+		fmi := NewDefaultFileMetaInformation()
+		_ = fmi.SetVersion(version)
+		_ = fmi.SetMediaStorageSOPClassUID(testSOPClassUID)
+		_ = fmi.SetMediaStorageSOPInstanceUID(testMediaStorageSOPInstanceUID)
+		_ = fmi.SetTransferSyntaxUID(transfer.ExplicitVRLittleEndian.UID().UID())
+		return fmi
+	}
+
+	for _, version := range [][]byte{{0x00, 0x01}, {0x00, 0x03}, {0x01, 0x01}, {0xff, 0xff}} {
+		if err := newValidFMI(version).Validate(); err != nil {
+			t.Errorf("Validate() rejected compatible version %x: %v", version, err)
+		}
+	}
+	for _, version := range [][]byte{{0x00}, {0x00, 0x01, 0x00}, {0x00, 0x02}, {0x00, 0x00}} {
+		if err := newValidFMI(version).Validate(); err == nil {
+			t.Errorf("Validate() accepted incompatible version %x", version)
+		}
+	}
+}
+
 func TestNewFileMetaInformationFromMainDataset(t *testing.T) {
 	// Create main dataset
 	ds := New()

@@ -169,6 +169,11 @@ type Writer struct {
 	// field; the Writer is used by a single goroutine.
 	header [6]byte
 
+	// swapScratch is reused by writeByteSwappedValue so converting many
+	// multi-byte elements in one Write does not allocate a chunk per element.
+	// The Writer is used by a single goroutine.
+	swapScratch []byte
+
 	// Write options. New and Write both configure these directly through
 	// WriteOption, so there is no parallel config struct to keep in sync.
 	includePreamble             bool   // Whether to include 128-byte preamble + DICM
@@ -459,6 +464,9 @@ func WriteContext(ctx context.Context, w io.Writer, ds *dataset.Dataset, opts ..
 		// dataset. Its TransferSyntaxUID must always match the dataset bytes
 		// written below, even when the caller supplied stale metadata.
 		fileMetaInfo = fileMetaInfo.Clone()
+		if err := normalizeFileMetaInformationVersion(fileMetaInfo); err != nil {
+			return err
+		}
 		if err := fileMetaInfo.AddOrUpdate(element.NewString(tag.TransferSyntaxUID, vr.UI,
 			[]string{config.transferSyntax.UID().String()})); err != nil {
 			return fmt.Errorf("failed to set TransferSyntaxUID in file meta information: %w", err)
@@ -670,6 +678,29 @@ func validatePixelDataTransferSyntax(ds *dataset.Dataset, ts *transfer.Syntax) e
 	if ts.IsEncapsulated() && !hasTopLevelPixelData {
 		return fmt.Errorf("transfer syntax %s encapsulates pixel data but the dataset has no top-level Pixel Data (7FE0,0010)",
 			ts.UID().String())
+	}
+	return nil
+}
+
+// normalizeFileMetaInformationVersion rewrites a compatible future version
+// (two bytes with bit 0 of the second byte set, PS3.10 Table 7.1-1) to the
+// canonical {0x00,0x01} before validation and writing. Missing, empty, or
+// incompatible values are left untouched so validateFileMetaInformation reports
+// them.
+func normalizeFileMetaInformationVersion(fileMetaInfo *dataset.Dataset) error {
+	version, exists := fileMetaInfo.Get(tag.FileMetaInformationVersion)
+	if !exists || version.Buffer() == nil || version.Buffer().Size() == 0 {
+		return nil
+	}
+	data := version.Buffer().Data()
+	if len(data) != 2 || data[1]&0x01 == 0 {
+		return nil
+	}
+	if data[0] == 0x00 && data[1] == 0x01 {
+		return nil
+	}
+	if err := fileMetaInfo.AddOrUpdate(element.NewOtherByte(tag.FileMetaInformationVersion, []byte{0x00, 0x01})); err != nil {
+		return fmt.Errorf("failed to normalize FileMetaInformationVersion in file meta information: %w", err)
 	}
 	return nil
 }
@@ -1263,7 +1294,11 @@ func (w *Writer) writeByteSwappedValue(buf buffer.ByteBuffer, valueLength uint32
 	const maxChunkSize uint32 = 1024 * 1024
 
 	chunkCapacity := maxChunkSize - maxChunkSize%uint32(swapUnit) //nolint:gosec // swap units are positive
-	chunk := make([]byte, min(valueLength, chunkCapacity))
+	chunkSize := min(valueLength, chunkCapacity)
+	if uint32(len(w.swapScratch)) < chunkSize {
+		w.swapScratch = make([]byte, chunkSize)
+	}
+	chunk := w.swapScratch[:chunkSize]
 	for offset := uint32(0); offset < valueLength; {
 		count := valueLength - offset
 		if count > chunkCapacity {

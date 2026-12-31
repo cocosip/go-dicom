@@ -339,6 +339,56 @@ func TestConvertToRGBWithBytesPerSampleSixteenBit(t *testing.T) {
 	})
 }
 
+func TestConvertToRGBWithBytesPerSampleSixteenBitYBRSpecial(t *testing.T) {
+	// Y=12800, Cb=Cr=0 as little-endian 16-bit samples. Both JPEG 2000
+	// transforms return 16-bit RGB with equal channels; the public conversion
+	// contract still requires 8-bit interleaved RGB (12800 >> 8 == 50).
+	data := []byte{0x00, 0x32, 0x00, 0x00, 0x00, 0x00}
+	tests := []struct {
+		name        string
+		photometric pixel.PhotometricInterpretation
+	}{
+		{name: "YBR_ICT", photometric: *pixel.YbrIct},
+		{name: "YBR_RCT", photometric: *pixel.YbrRct},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ConvertToRGBWithBytesPerSample(
+				append([]byte(nil), data...), 1, 1, tt.photometric, pixel.InterleavedPlanar, 2,
+			)
+			if err != nil {
+				t.Fatalf("ConvertToRGBWithBytesPerSample() error = %v", err)
+			}
+			if want := []byte{50, 50, 50}; !bytes.Equal(got, want) {
+				t.Fatalf("ConvertToRGBWithBytesPerSample() = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestConvertToRGBWithBitDepthSixteenBitYBRICT(t *testing.T) {
+	// A 12-bit sample 4095, right-justified in a 16-bit word (High Bit = 11),
+	// is reduced to the 8-bit display range after the YBR_ICT transform.
+	data := []byte{0xFF, 0x0F, 0x00, 0x00, 0x00, 0x00}
+	got, err := ConvertToRGBWithBitDepth(
+		data, 1, 1, *pixel.YbrIct, pixel.InterleavedPlanar, 16, 12, 11,
+	)
+	if err != nil {
+		t.Fatalf("ConvertToRGBWithBitDepth() error = %v", err)
+	}
+	if want := []byte{255, 255, 255}; !bytes.Equal(got, want) {
+		t.Fatalf("ConvertToRGBWithBitDepth() = %v, want %v", got, want)
+	}
+}
+
+func TestConvertToRGBRejectsSixteenBitYBRPartial420(t *testing.T) {
+	if _, err := ConvertToRGBWithBytesPerSample(
+		make([]byte, 12), 1, 1, *pixel.YbrPartial420, pixel.InterleavedPlanar, 2,
+	); err == nil {
+		t.Fatal("ConvertToRGBWithBytesPerSample() accepted 16-bit YBR_PARTIAL_420")
+	}
+}
+
 // clampUint8Reference is the previous implementation: clamp, then math.Round.
 // NaN is pinned to 0 because that is what the old conversion produced on this
 // platform.

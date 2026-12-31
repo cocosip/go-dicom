@@ -4,7 +4,6 @@
 package dataset
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 
@@ -279,8 +278,11 @@ func (fmi *FileMetaInformation) Validate() error {
 	if !ok || len(version) == 0 {
 		return fmt.Errorf("missing required non-empty FileMetaInformationVersion")
 	}
-	if !bytes.Equal(version, []byte{0x00, 0x01}) {
-		return fmt.Errorf("invalid FileMetaInformationVersion: want {0x00,0x01}, got %v", version)
+	// PS3.10 Table 7.1-1 defines two version bytes and says readers shall
+	// ignore every bit except bit 0 of the second byte, so a compatible future
+	// version with that bit set is valid input and is normalized on write.
+	if len(version) != 2 || version[1]&0x01 == 0 {
+		return fmt.Errorf("invalid FileMetaInformationVersion: want 2 bytes with bit 0 of the second byte set, got %v", version)
 	}
 
 	requiredString := func(name string, get func() (string, bool)) error {

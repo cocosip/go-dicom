@@ -822,6 +822,58 @@ func TestWriteValidatesCallerSuppliedFileMetaInformation(t *testing.T) {
 	})
 }
 
+func TestWriteNormalizesCompatibleFutureFileMetaInformationVersion(t *testing.T) {
+	ds := dataset.New()
+	addTestSOPUIDs(t, ds)
+	fmi := dataset.New()
+	_ = fmi.Add(element.NewOtherByte(tag.FileMetaInformationVersion, []byte{0x00, 0x01}))
+	_ = fmi.Add(element.NewString(tag.ImplementationClassUID, vr.UI, []string{testImplementationClassUID}))
+
+	var first bytes.Buffer
+	if err := Write(&first, ds, WithFileMetaInfo(fmi)); err != nil {
+		t.Fatalf("Write(source) error = %v", err)
+	}
+	raw := append([]byte(nil), first.Bytes()...)
+	header := []byte{
+		0x02, 0x00, 0x01, 0x00,
+		'O', 'B', 0x00, 0x00,
+		0x02, 0x00, 0x00, 0x00,
+	}
+	idx := bytes.Index(raw, header)
+	if idx < 0 {
+		t.Fatal("FileMetaInformationVersion element header not found")
+	}
+	copy(raw[idx+len(header):idx+len(header)+2], []byte{0x00, 0x03})
+
+	parsed, err := parser.Parse(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("Parse(future version) error = %v", err)
+	}
+	if version := parsed.FileMetaInformationDataset().GetOrNil(tag.FileMetaInformationVersion); version == nil ||
+		!bytes.Equal(version.Buffer().Data(), []byte{0x00, 0x03}) {
+		t.Fatalf("parsed version = %v, want 0003", version)
+	}
+	if err := parsed.FileMetaInformation.Validate(); err != nil {
+		t.Fatalf("FileMetaInformation.Validate() rejected compatible future version: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := Write(&out, parsed.Dataset, WithFileMetaInfo(parsed.FileMetaInformationDataset())); err != nil {
+		t.Fatalf("Write(future version) error = %v", err)
+	}
+	written, err := parser.Parse(bytes.NewReader(out.Bytes()))
+	if err != nil {
+		t.Fatalf("Parse(output) error = %v", err)
+	}
+	outVersion := written.FileMetaInformationDataset().GetOrNil(tag.FileMetaInformationVersion)
+	if outVersion == nil || !bytes.Equal(outVersion.Buffer().Data(), []byte{0x00, 0x01}) {
+		t.Fatalf("output version = %v, want normalized 0001", outVersion)
+	}
+	if got := parsed.FileMetaInformationDataset().GetOrNil(tag.FileMetaInformationVersion).Buffer().Data(); !bytes.Equal(got, []byte{0x00, 0x03}) {
+		t.Fatalf("caller File Meta Information mutated to %x, want source 0003", got)
+	}
+}
+
 func TestWriteRejectsEncapsulatedTransferSyntaxWithoutPixelData(t *testing.T) {
 	ds := dataset.New()
 	addTestSOPUIDs(t, ds)

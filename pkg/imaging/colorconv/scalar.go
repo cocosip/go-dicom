@@ -11,6 +11,8 @@ import (
 	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 )
 
+const photometricYBRICT = "YBR_ICT"
+
 // RGBToYBRFull converts RGB to YBR_FULL color space
 // Y = +0.299*R + 0.587*G + 0.114*B
 // Cb = -0.168736*R - 0.331264*G + 0.5*B + 128
@@ -271,8 +273,13 @@ func convertToRGB(data []byte, width, height int, photometric pixel.PhotometricI
 		}
 		return result, nil
 
-	case "YBR_PARTIAL_420", "YBR_ICT", "YBR_RCT":
-		return convertYBRSpecialToRGB(value, data, width, height, planarConfig, bytesPerSample)
+	case "YBR_PARTIAL_420", photometricYBRICT, "YBR_RCT":
+		return convertYBRSpecialToRGB(
+			value, data, width, height, planarConfig, bytesPerSample, bitsStored, highBit,
+		)
+
+	case "HSV", "CMYK":
+		return nil, fmt.Errorf("%s conversion to RGB is not implemented", value)
 
 	default:
 		return nil, fmt.Errorf("unsupported photometric interpretation %q for RGB conversion", photometric.Value)
@@ -281,9 +288,18 @@ func convertToRGB(data []byte, width, height int, photometric pixel.PhotometricI
 
 // convertYBRSpecialToRGB handles the JPEG 2000 / 4:2:0 YBR photometric
 // interpretations that need a dedicated conversion path.
-func convertYBRSpecialToRGB(value string, data []byte, width, height int, planarConfig pixel.PlanarConfiguration, bytesPerSample int) ([]byte, error) {
+func convertYBRSpecialToRGB(
+	value string,
+	data []byte,
+	width, height int,
+	planarConfig pixel.PlanarConfiguration,
+	bytesPerSample, bitsStored, highBit int,
+) ([]byte, error) {
 	switch value {
 	case "YBR_PARTIAL_420":
+		if bytesPerSample != 1 {
+			return nil, fmt.Errorf("YBR_PARTIAL_420 conversion supports 8-bit samples only")
+		}
 		if planarConfig != pixel.InterleavedPlanar {
 			return nil, fmt.Errorf("YBR_PARTIAL_420 requires interleaved planar configuration")
 		}
@@ -295,10 +311,34 @@ func convertYBRSpecialToRGB(value string, data []byte, width, height int, planar
 			return nil, fmt.Errorf("YBR_PARTIAL_420: decoded length %d, want %d for %dx%d", len(result), width*height*3, width, height)
 		}
 		return result, nil
-	case "YBR_ICT":
-		return ConvertYBRICTToRGB(data, bytesPerSample*8)
-	case "YBR_RCT":
-		return ConvertYBRRCTToRGB(data, bytesPerSample*8)
+	case photometricYBRICT, "YBR_RCT":
+		if planarConfig != pixel.InterleavedPlanar {
+			return nil, fmt.Errorf("%s requires interleaved planar configuration", value)
+		}
+		expectedLength := width * height * 3 * bytesPerSample
+		if len(data) < expectedLength {
+			return nil, fmt.Errorf("%s: data length %d, need at least %d for %dx%d",
+				value, len(data), expectedLength, width, height)
+		}
+		data = data[:expectedLength]
+		var (
+			converted []byte
+			err       error
+		)
+		if value == photometricYBRICT {
+			converted, err = ConvertYBRICTToRGB(data, bytesPerSample*8)
+		} else {
+			converted, err = ConvertYBRRCTToRGB(data, bytesPerSample*8)
+		}
+		if err != nil {
+			return nil, err
+		}
+		result := toRGB8(converted, bytesPerSample, bitsStored, highBit)
+		if len(result) != width*height*3 {
+			return nil, fmt.Errorf("%s: decoded length %d, want %d for %dx%d",
+				value, len(result), width*height*3, width, height)
+		}
+		return result, nil
 	default:
 		return nil, fmt.Errorf("unsupported YBR photometric interpretation %q", value)
 	}

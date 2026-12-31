@@ -906,21 +906,21 @@ func (c *Client) dial(ctx context.Context, host string, port int) error {
 // settings every Service accepts.
 func (c *Client) serviceSettings() service.Settings {
 	return service.Settings{
-		ConnectionID:              c.connectionID,
-		EventObserver:             c.config.EventObserver,
-		MetricsObserver:           c.config.MetricsObserver,
-		TranscodeManager:          c.config.TranscodeManager,
-		TransferSyntaxRegistry:    c.config.TransferSyntaxRegistry,
-		ImplementationClassUID:    c.config.ImplementationClassUID,
-		ImplementationVersionName: c.config.ImplementationVersionName,
-		MaxPDULength:              c.config.MaxPDULength,
-		MaxMessageSize:            c.config.MaxMessageSize,
-		ConvertWrongLengthToUN:    c.config.ConvertWrongLengthToUN,
-		RequestTimeout:            c.config.RequestTimeout,
-		ReadTimeout:               c.config.TransportReadTimeout,
-		WriteTimeout:              c.config.TransportWriteTimeout,
-		AsynchronousOperations:    c.config.AsynchronousOperations,
-		AssociationRequestor:      true,
+		ConnectionID:                  c.connectionID,
+		EventObserver:                 c.config.EventObserver,
+		MetricsObserver:               c.config.MetricsObserver,
+		TranscodeManager:              c.config.TranscodeManager,
+		TransferSyntaxRegistry:        c.config.TransferSyntaxRegistry,
+		ImplementationClassUID:        c.config.ImplementationClassUID,
+		ImplementationVersionName:     c.config.ImplementationVersionName,
+		MaxPDULength:                  c.config.MaxPDULength,
+		MaxMessageSize:                c.config.MaxMessageSize,
+		DisableConvertWrongLengthToUN: !c.config.ConvertWrongLengthToUN,
+		RequestTimeout:                c.config.RequestTimeout,
+		ReadTimeout:                   c.config.TransportReadTimeout,
+		WriteTimeout:                  c.config.TransportWriteTimeout,
+		AsynchronousOperations:        c.config.AsynchronousOperations,
+		AssociationRequestor:          true,
 	}
 }
 

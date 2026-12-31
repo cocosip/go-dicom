@@ -1081,20 +1081,20 @@ func (s *Server) untrackPendingConnection(id string) {
 // settings every Service accepts.
 func (s *Server) serviceSettings() service.Settings {
 	return service.Settings{
-		EventObserver:             s.config.EventObserver,
-		MetricsObserver:           s.config.MetricsObserver,
-		TranscodeManager:          s.config.TranscodeManager,
-		TransferSyntaxRegistry:    s.config.TransferSyntaxRegistry,
-		ImplementationClassUID:    s.config.ImplementationClassUID,
-		ImplementationVersionName: s.config.ImplementationVersionName,
-		MaxPDULength:              s.config.MaxPDULength,
-		MaxMessageSize:            s.config.MaxMessageSize,
-		ConvertWrongLengthToUN:    s.config.ConvertWrongLengthToUN,
-		RequestTimeout:            s.config.RequestTimeout,
-		ReadTimeout:               s.config.TransportReadTimeout,
-		WriteTimeout:              s.config.TransportWriteTimeout,
-		SupportedSOPClasses:       s.config.SupportedSOPClasses,
-		AsynchronousOperations:    s.config.AsynchronousOperations,
+		EventObserver:                 s.config.EventObserver,
+		MetricsObserver:               s.config.MetricsObserver,
+		TranscodeManager:              s.config.TranscodeManager,
+		TransferSyntaxRegistry:        s.config.TransferSyntaxRegistry,
+		ImplementationClassUID:        s.config.ImplementationClassUID,
+		ImplementationVersionName:     s.config.ImplementationVersionName,
+		MaxPDULength:                  s.config.MaxPDULength,
+		MaxMessageSize:                s.config.MaxMessageSize,
+		DisableConvertWrongLengthToUN: !s.config.ConvertWrongLengthToUN,
+		RequestTimeout:                s.config.RequestTimeout,
+		ReadTimeout:                   s.config.TransportReadTimeout,
+		WriteTimeout:                  s.config.TransportWriteTimeout,
+		SupportedSOPClasses:           s.config.SupportedSOPClasses,
+		AsynchronousOperations:        s.config.AsynchronousOperations,
 	}
 }
 

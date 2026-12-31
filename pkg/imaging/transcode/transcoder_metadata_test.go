@@ -21,11 +21,16 @@ import (
 	"github.com/cocosip/go-dicom/pkg/io/buffer"
 )
 
+const (
+	testJPEG2000LossyMethod = "ISO_15444_1"
+	testLossyRatioTwo       = "2.000"
+)
+
 func TestTranscoderEncodeAppliesCodecMetadataAndAppendsLossyHistory(t *testing.T) {
 	ds := metadataTestDataset(t, transfer.ExplicitVRLittleEndian, "YBR_FULL_422", 2)
 	for _, elem := range []element.Element{
 		element.NewString(tag.LossyImageCompression, vr.CS, []string{"01"}),
-		element.NewString(tag.LossyImageCompressionMethod, vr.CS, []string{"ISO_15444_1"}),
+		element.NewString(tag.LossyImageCompressionMethod, vr.CS, []string{testJPEG2000LossyMethod}),
 		element.NewString(tag.LossyImageCompressionRatio, vr.DS, []string{"1.500"}),
 	} {
 		if err := ds.Add(elem); err != nil {
@@ -55,7 +60,7 @@ func TestTranscoderEncodeAppliesCodecMetadataAndAppendsLossyHistory(t *testing.T
 	if got := result.TryGetString(tag.LossyImageCompression); got != "01" {
 		t.Fatalf("LossyImageCompression = %q, want 01", got)
 	}
-	if got, _ := result.GetStrings(tag.LossyImageCompressionMethod); !reflect.DeepEqual(got, []string{"ISO_15444_1", "ISO_10918_1"}) {
+	if got, _ := result.GetStrings(tag.LossyImageCompressionMethod); !reflect.DeepEqual(got, []string{testJPEG2000LossyMethod, "ISO_10918_1"}) {
 		t.Fatalf("LossyImageCompressionMethod = %v, want prior and current methods", got)
 	}
 	if got, _ := result.GetStrings(tag.LossyImageCompressionRatio); !reflect.DeepEqual(got, []string{"1.500", "4.000"}) {
@@ -86,6 +91,46 @@ func TestTranscoderDecodeAppliesCodecOutputMetadata(t *testing.T) {
 	}
 	if got := result.TryGetUInt16(tag.PlanarConfiguration, 99); got != 0 {
 		t.Fatalf("PlanarConfiguration = %d, want 0", got)
+	}
+}
+
+func TestApplyLossyMetadataAppendsRepeatedSameMethod(t *testing.T) {
+	ds := dataset.New()
+	if err := ds.Add(element.NewString(tag.LossyImageCompressionMethod, vr.CS, []string{testJPEG2000LossyMethod})); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds.Add(element.NewString(tag.LossyImageCompressionRatio, vr.DS, []string{testLossyRatioTwo})); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := applyLossyMetadataForSizes(ds, transfer.JPEG2000, 1000, 250); err != nil {
+		t.Fatalf("applyLossyMetadataForSizes() error = %v", err)
+	}
+	if got, _ := ds.GetStrings(tag.LossyImageCompressionMethod); !reflect.DeepEqual(got, []string{testJPEG2000LossyMethod, testJPEG2000LossyMethod}) {
+		t.Fatalf("LossyImageCompressionMethod = %v, want both successive stages", got)
+	}
+	if got, _ := ds.GetStrings(tag.LossyImageCompressionRatio); !reflect.DeepEqual(got, []string{testLossyRatioTwo, "4.000"}) {
+		t.Fatalf("LossyImageCompressionRatio = %v, want both ratios", got)
+	}
+}
+
+func TestApplyLossyMetadataAppendsRatioWhenExistingHistoryMismatched(t *testing.T) {
+	ds := dataset.New()
+	if err := ds.Add(element.NewString(tag.LossyImageCompressionMethod, vr.CS, []string{testJPEG2000LossyMethod})); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds.Add(element.NewString(tag.LossyImageCompressionRatio, vr.DS, []string{testLossyRatioTwo, "9.000"})); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := applyLossyMetadataForSizes(ds, transfer.JPEGBaseline8Bit, 1000, 500); err != nil {
+		t.Fatalf("applyLossyMetadataForSizes() error = %v", err)
+	}
+	if got, _ := ds.GetStrings(tag.LossyImageCompressionMethod); !reflect.DeepEqual(got, []string{testJPEG2000LossyMethod, "ISO_10918_1"}) {
+		t.Fatalf("LossyImageCompressionMethod = %v, want prior and new method", got)
+	}
+	if got, _ := ds.GetStrings(tag.LossyImageCompressionRatio); !reflect.DeepEqual(got, []string{testLossyRatioTwo, "9.000", testLossyRatioTwo}) {
+		t.Fatalf("LossyImageCompressionRatio = %v, want prior ratios plus new ratio", got)
 	}
 }
 

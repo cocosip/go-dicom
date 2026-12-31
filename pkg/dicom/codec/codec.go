@@ -69,6 +69,20 @@ func (info FrameInfo) Validate() error {
 		return fmt.Errorf("PALETTE COLOR requires exactly 1 sample per pixel, got %d", info.SamplesPerPixel)
 	}
 	switch info.PhotometricInterpretation.Value {
+	case pixel.HSVPhotometric.Value:
+		if info.SamplesPerPixel != 3 {
+			return fmt.Errorf("HSV requires exactly 3 samples per pixel, got %d", info.SamplesPerPixel)
+		}
+	case pixel.CMYKPhotometric.Value:
+		if info.SamplesPerPixel != 4 {
+			return fmt.Errorf("CMYK requires exactly 4 samples per pixel, got %d", info.SamplesPerPixel)
+		}
+	case pixel.ARGBPhotometric.Value:
+		if info.SamplesPerPixel != 4 {
+			return fmt.Errorf("ARGB requires exactly 4 samples per pixel, got %d", info.SamplesPerPixel)
+		}
+	}
+	switch info.PhotometricInterpretation.Value {
 	case pixel.YbrFull422.Value, pixel.YbrPartial422.Value, pixel.YbrIct.Value, pixel.YbrRct.Value, pixel.YbrPartial420.Value:
 		if info.PlanarConfiguration != pixel.InterleavedPlanar {
 			return fmt.Errorf("%s requires Planar Configuration 0 (interleaved)", info.PhotometricInterpretation.Value)
@@ -124,7 +138,8 @@ func (NoParameters) Clone() Parameters { return NoParameters{} }
 // Validate reports that NoParameters is always valid.
 func (NoParameters) Validate() error { return nil }
 
-// ByteSwapMode controls whether NativeCodec swaps bytes within native OW words.
+// ByteSwapMode controls whether NativeCodec swaps the bytes of each whole
+// logical native sample.
 type ByteSwapMode uint8
 
 const (
@@ -132,7 +147,7 @@ const (
 	ByteSwapDefault ByteSwapMode = iota
 	// ByteSwapDisabled preserves the source byte order.
 	ByteSwapDisabled
-	// ByteSwapEnabled swaps bytes within every 16-bit OW word.
+	// ByteSwapEnabled swaps the bytes of every multi-byte logical sample.
 	ByteSwapEnabled
 )
 

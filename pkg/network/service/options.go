@@ -46,7 +46,10 @@ type Settings struct {
 	SupportedSOPClasses       []string
 	AsynchronousOperations    *pdu.AsynchronousOperationsWindow
 	AssociationRequestor      bool
-	ConvertWrongLengthToUN    bool
+	// DisableConvertWrongLengthToUN disables decoding received data set values
+	// with a wrong-length fixed-width VR as UN. The zero value keeps the default
+	// conversion enabled.
+	DisableConvertWrongLengthToUN bool
 }
 
 // Options returns the service options described by s.
@@ -59,7 +62,7 @@ func (s Settings) Options() []Option {
 		WithMetricsObserver(s.MetricsObserver),
 		WithMaxPDULength(s.MaxPDULength),
 		WithMaxMessageSize(s.MaxMessageSize),
-		WithConvertWrongLengthToUN(s.ConvertWrongLengthToUN),
+		WithConvertWrongLengthToUN(!s.DisableConvertWrongLengthToUN),
 		WithImplementationClassUID(s.ImplementationClassUID),
 		WithImplementationVersionName(s.ImplementationVersionName),
 		WithRequestTimeout(s.RequestTimeout),

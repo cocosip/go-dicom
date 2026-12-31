@@ -286,6 +286,49 @@ func TestNativeCodec_BigEndianDecodeSwapsThirtyTwoBitSamples(t *testing.T) {
 	}
 }
 
+func TestNativeCodec_BigEndianSwapsTwentyFourBitSamples(t *testing.T) {
+	frameInfo := FrameInfo{
+		Width:                     1,
+		Height:                    1,
+		BitDepth:                  *pixel.NewBitDepth(24, 24, 23, false),
+		SamplesPerPixel:           1,
+		PixelRepresentation:       pixel.UnsignedPixels,
+		PlanarConfiguration:       pixel.InterleavedPlanar,
+		PhotometricInterpretation: *pixel.Monochrome2,
+	}
+	source := newTestPixelData(frameInfo)
+	if err := source.AddFrame(context.Background(), []byte{0x03, 0x02, 0x01}); err != nil {
+		t.Fatal(err)
+	}
+	encoded := newTestPixelData(frameInfo)
+	if err := NewExplicitVRBigEndianCodec().Encode(
+		context.Background(), source, encoded, NativeParameters{},
+	); err != nil {
+		t.Fatalf("Encode() error = %v", err)
+	}
+	got, err := encoded.Frame(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []byte{0x01, 0x02, 0x03}; !bytes.Equal(got, want) {
+		t.Fatalf("Encode() frame = %x, want %x", got, want)
+	}
+
+	decoded := newTestPixelData(frameInfo)
+	if err := NewExplicitVRBigEndianCodec().Decode(
+		context.Background(), encoded, decoded, NativeParameters{},
+	); err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	got, err = decoded.Frame(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []byte{0x03, 0x02, 0x01}; !bytes.Equal(got, want) {
+		t.Fatalf("Decode() frame = %x, want %x", got, want)
+	}
+}
+
 func TestNativeCodec_BigEndianDecodeHonorsByteSwapMode(t *testing.T) {
 	frameInfo := FrameInfo{
 		Width:                     1,

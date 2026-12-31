@@ -192,8 +192,8 @@ func (c *NativeCodec) convertFrame(ctx context.Context, src []byte, info FrameIn
 }
 
 // swapSampleBytes reverses the byte order of each native sample. A 16-bit
-// sample is one OW word; a 32-bit sample spans two words and must be reversed
-// as a whole so its numeric value survives the transfer syntax change.
+// sample is one OW word; a 24- or 32-bit sample spans multiple bytes and must be
+// reversed as a whole so its numeric value survives the transfer syntax change.
 func (c *NativeCodec) swapSampleBytes(ctx context.Context, src, dst []byte, bytesPerSample int) error {
 	if len(src) != len(dst) {
 		return fmt.Errorf("source and destination buffers must be same length")
@@ -204,6 +204,22 @@ func (c *NativeCodec) swapSampleBytes(ctx context.Context, src, dst []byte, byte
 			return fmt.Errorf("data length %d is not aligned to 16-bit OW words", len(src))
 		}
 		return c.swap16(ctx, src, dst)
+	case 3:
+		if len(src)%3 != 0 {
+			return fmt.Errorf("data length %d is not aligned to 24-bit samples", len(src))
+		}
+		const chunkSize = contextCopyChunkSize - contextCopyChunkSize%3
+		for i := 0; i < len(src); i += 3 {
+			if i%chunkSize == 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
+			dst[i] = src[i+2]
+			dst[i+1] = src[i+1]
+			dst[i+2] = src[i]
+		}
+		return nil
 	case 4:
 		if len(src)%4 != 0 {
 			return fmt.Errorf("data length %d is not aligned to 32-bit samples", len(src))
