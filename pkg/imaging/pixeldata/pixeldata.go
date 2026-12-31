@@ -217,6 +217,13 @@ func New(info *Info) (*Data, error) {
 // NewFromBytes creates Data from raw pixel bytes.
 // The data is assumed to contain all frames concatenated.
 func NewFromBytes(info *Info, data []byte) (*Data, error) {
+	return newFromBytes(info, data, false)
+}
+
+// newFromBytes creates Data from raw pixel bytes. When normalized is true the
+// bytes are already in the internal little-endian sample order and must not be
+// byte-swapped again.
+func newFromBytes(info *Info, data []byte, normalized bool) (*Data, error) {
 	if info == nil {
 		return nil, fmt.Errorf("pixel data info must not be nil")
 	}
@@ -229,10 +236,16 @@ func NewFromBytes(info *Info, data []byte) (*Data, error) {
 	if err != nil {
 		return nil, err
 	}
-	if pixelDataNeedsByteSwap(&ownedInfo) {
-		data = swapPixelDataBytes(data, &ownedInfo)
+	if !normalized && pixelDataNeedsByteSwap(&ownedInfo) {
+		data = swapEffectivePixelDataBytes(data, &ownedInfo)
 	}
-
+	if nativePixelDataVR(&ownedInfo) == "OW" && len(data)%2 == 1 &&
+		len(data) == nativeDataExpectedSize(&ownedInfo)+1 {
+		// Odd-size logical OW streams (including 1-bit/8-bit and odd 24-bit
+		// samples) carry one even-length padding byte on the wire. Keep it out
+		// of the logical sample buffers; ToElement re-applies it once.
+		data = data[:len(data)-1]
+	}
 	frameSize := ownedInfo.UncompressedFrameSize()
 	if err := validateNativeDataLength(&ownedInfo, len(data)); err != nil {
 		return nil, err
@@ -1113,6 +1126,19 @@ func (pd *Data) ToElement() (element.Element, error) {
 			}
 		}
 	}
+	expectedNative := nativeDataExpectedSize(pd.Info)
+	if len(all) > expectedNative {
+		// Single even-length padding bytes belong to the wire value, not to
+		// the logical samples; keep ToElement from turning a trailing pad into
+		// an extra sample.
+		all = all[:expectedNative]
+	}
+	if nativePixelDataVR(pd.Info) == "OW" && len(all)%2 != 0 {
+		// OW is a stream of 16-bit words and every DICOM element has an even
+		// value length (PS3.5 6.2, 7.1.1). Pad the logical stream once before
+		// any word-order conversion; this also covers odd 24-bit samples.
+		all = append(all, 0)
+	}
 	if len(all) == 0 {
 		return nil, fmt.Errorf("pixel data is empty")
 	}
@@ -1121,15 +1147,25 @@ func (pd *Data) ToElement() (element.Element, error) {
 		// Frames are normalized to little-endian internally. Restore the
 		// requested native transfer syntax when materializing the element.
 		if pixelDataNeedsByteSwap(pd.Info) {
-			all = swapPixelDataBytes(all, pd.Info)
+			all = swapEffectivePixelDataBytes(all, pd.Info)
 		}
-		return element.NewOtherWord(tag.PixelData, all), nil
+		pixelElement := element.NewOtherWord(tag.PixelData, all)
+		// Record the byte order of the materialized words so a writer targeting
+		// another transfer syntax can convert them later.
+		element.SetByteOrder(pixelElement, pixelDataByteOrder(pd.Info.TransferSyntaxUID))
+		return pixelElement, nil
 	}
 	return element.NewOtherByte(tag.PixelData, all), nil
 }
 
 func nativePixelDataVR(info *Info) string {
-	if info.TransferSyntaxUID == transfer.ImplicitVRLittleEndian.UID().UID() || info.BitsAllocated > 8 || info.VRCode == "OW" {
+	if info == nil {
+		return "OB"
+	}
+	if info.BitsAllocated > 8 || info.VRCode == "OW" {
+		return "OW"
+	}
+	if !transferSyntaxIsExplicitVR(info.TransferSyntaxUID) {
 		return "OW"
 	}
 	return "OB"
@@ -1467,7 +1503,10 @@ func FromDatasetWithOptions(ds *dataset.Dataset, options ...ReadOption) (*Data, 
 				},
 			})
 		}
-		info.VRCode = "OB"
+		// A native OB above 8 Bits Allocated is a mislabeled OW stream in
+		// compatibility mode (PS3.5 8.2), so its effective VR is OW for frame
+		// padding and byte order, just like the transcoder.
+		info.VRCode = nativePixelDataVR(info)
 		info.Encapsulated = false
 		pd, err = newNativePixelData(info, elem.Buffer(), config.frame)
 		if err != nil {
@@ -1552,9 +1591,18 @@ func newNativePixelData(info *Info, buf buffer.ByteBuffer, frame int) (*Data, er
 		firstBit := frame * samplesPerFrame
 		startByte := firstBit / 8
 		endByte := (firstBit + samplesPerFrame + 7) / 8
-		chunk := make([]byte, endByte-startByte)
-		if err := buf.GetByteRange(uint32(startByte), uint32(len(chunk)), chunk); err != nil {
-			return nil, err
+		var chunk []byte
+		if nativeOWWordSwap(info) {
+			var err error
+			chunk, err = readWordSwappedRange(buf, startByte, endByte)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			chunk = make([]byte, endByte-startByte)
+			if err := buf.GetByteRange(uint32(startByte), uint32(len(chunk)), chunk); err != nil {
+				return nil, err
+			}
 		}
 		frameData := make([]byte, frameSize)
 		for sample := 0; sample < samplesPerFrame; sample++ {
@@ -1563,17 +1611,56 @@ func newNativePixelData(info *Info, buf buffer.ByteBuffer, frame int) (*Data, er
 				frameData[sample/8] |= 1 << uint(sample%8)
 			}
 		}
-		return NewFromBytes(&single, frameData)
+		return newFromBytes(&single, frameData, true)
 	}
 	start := frame * frameSize
+	end := start + frameSize
+	if nativeOWWordSwap(info) {
+		frameData, err := readWordSwappedRange(buf, start, end)
+		if err != nil {
+			return nil, err
+		}
+		return newFromBytes(&single, frameData, true)
+	}
 	if buf.IsMemory() {
-		return NewFromBytes(&single, buf.Data()[start:start+frameSize])
+		return NewFromBytes(&single, buf.Data()[start:end])
 	}
 	frameData := make([]byte, frameSize)
 	if err := buf.GetByteRange(uint32(start), uint32(frameSize), frameData); err != nil {
 		return nil, err
 	}
 	return NewFromBytes(&single, frameData)
+}
+
+// nativeOWWordSwap reports whether single-frame reads of info need aligned word
+// swapping. Native OW is a 16-bit word stream for every allocated sample width,
+// including compatibility 24- and 32-bit data.
+func nativeOWWordSwap(info *Info) bool {
+	if info == nil || nativePixelDataVR(info) != "OW" {
+		return false
+	}
+	return pixelDataNeedsByteSwap(info)
+}
+
+// readWordSwappedRange reads logical bytes [start, end) from a native OW buffer
+// whose words are stored big-endian. Words span the whole pixel stream, so only
+// the enclosing even-aligned range is read and swapped before slicing to the
+// requested range.
+func readWordSwappedRange(buf buffer.ByteBuffer, start, end int) ([]byte, error) {
+	readStart := start &^ 1
+	readEnd := (end + 1) &^ 1
+	if size := int(buf.Size()); readEnd > size {
+		readEnd = size
+	}
+	chunk := make([]byte, readEnd-readStart)
+	if err := buf.GetByteRange(uint32(readStart), uint32(len(chunk)), chunk); err != nil { //nolint:gosec // offsets fit the buffer size
+		return nil, err
+	}
+	for i := 0; i+1 < len(chunk); i += 2 {
+		chunk[i], chunk[i+1] = chunk[i+1], chunk[i]
+	}
+	from, to := start-readStart, end-readStart
+	return chunk[from:to:to], nil
 }
 
 // newEncapsulatedPixelData builds Data for every encoded frame or, when frame
@@ -1717,7 +1804,11 @@ func buildPaletteLUTWithVRMode(ds *dataset.Dataset, mode LUTVRMode) (*paletteLUT
 		return nil, fmt.Errorf("unsupported LUT VR mode: %d", mode)
 	}
 	byteOrder := dicomlut.ByteOrder(ds)
-	signed := ds.TryGetUInt16(tag.PixelRepresentation, 0) == uint16(pixel.SignedPixels)
+	representation, err := optionalDatasetUInt16(ds, tag.PixelRepresentation)
+	if err != nil {
+		return nil, err
+	}
+	signed := representation == uint16(pixel.SignedPixels)
 	for _, sequenceTag := range []*tag.Tag{
 		tag.EnhancedPaletteColorLookupTableSequence,
 		tag.PaletteColorLookupTableSequence,
@@ -2129,8 +2220,14 @@ func frameCountFromDataset(ds *dataset.Dataset) (int, error) {
 	if ds == nil {
 		return 1, nil
 	}
-	nfStr, ok := ds.GetString(tag.NumberOfFrames)
-	if !ok || strings.TrimSpace(nfStr) == "" {
+	if !ds.Contains(tag.NumberOfFrames) {
+		return 1, nil
+	}
+	nfStr, err := ds.GetStringWithError(tag.NumberOfFrames)
+	if err != nil {
+		return 0, fmt.Errorf("invalid Number of Frames: %w", err)
+	}
+	if strings.TrimSpace(nfStr) == "" {
 		return 1, nil
 	}
 	parsed, err := strconv.Atoi(strings.TrimSpace(nfStr))

@@ -136,9 +136,16 @@ func encodeCommandDataset(msg dimse.Message, hasDataSet bool) ([]byte, error) {
 }
 
 // DecodeDIMSEMessage decodes raw command and data Dataset bytes. Command bytes
-// always use Implicit VR Little Endian; data bytes use the negotiated syntax.
+// always use Implicit VR Little Endian and are decoded strictly; data bytes use
+// the negotiated syntax and decode malformed fixed-width values as UN by default.
 func DecodeDIMSEMessage(commandData, datasetData []byte, transferSyntax *transfer.Syntax) (*dataset.Dataset, *dataset.Dataset, error) {
-	commandDS, err := decodeRawDataset(commandData, transfer.ImplicitVRLittleEndian)
+	return decodeDIMSEMessage(commandData, datasetData, transferSyntax, true)
+}
+
+// decodeDIMSEMessage is the service-configurable form of DecodeDIMSEMessage.
+// Command bytes are always decoded with wrong-length conversion disabled.
+func decodeDIMSEMessage(commandData, datasetData []byte, transferSyntax *transfer.Syntax, convertWrongLengthToUN bool) (*dataset.Dataset, *dataset.Dataset, error) {
+	commandDS, err := decodeRawDataset(commandData, transfer.ImplicitVRLittleEndian, false)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to decode command dataset: %w", err)
 	}
@@ -148,7 +155,7 @@ func DecodeDIMSEMessage(commandData, datasetData []byte, transferSyntax *transfe
 		if transferSyntax == nil {
 			transferSyntax = transfer.ExplicitVRLittleEndian
 		}
-		dataDS, err = decodeRawDataset(datasetData, transferSyntax)
+		dataDS, err = decodeRawDataset(datasetData, transferSyntax, convertWrongLengthToUN)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to decode data dataset: %w", err)
 		}
@@ -196,7 +203,7 @@ func validateCEchoResponseStatus(msg dimse.Message) error {
 	return nil
 }
 
-func decodeRawDataset(data []byte, ts *transfer.Syntax) (*dataset.Dataset, error) {
+func decodeRawDataset(data []byte, ts *transfer.Syntax, convertWrongLengthToUN bool) (*dataset.Dataset, error) {
 	if len(data) == 0 {
 		return dataset.New(), nil
 	}
@@ -206,6 +213,7 @@ func decodeRawDataset(data []byte, ts *transfer.Syntax) (*dataset.Dataset, error
 	result, err := parser.Parse(bytes.NewReader(data),
 		parser.WithAssumedTransferSyntax(ts),
 		parser.WithReadOption(parser.ReadAll),
+		parser.WithConvertWrongLengthToUN(convertWrongLengthToUN),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse raw Dataset: %w", err)

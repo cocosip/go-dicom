@@ -16,11 +16,12 @@ type IconGenerator interface {
 }
 
 type config struct {
-	transferSyntax *transfer.Syntax
-	iconGenerator  IconGenerator
-	imageIcons     bool
-	fileSetID      string
-	fileSetIDErr   error
+	transferSyntax  *transfer.Syntax
+	iconGenerator   IconGenerator
+	imageIcons      bool
+	strictStudyKeys bool
+	fileSetID       string
+	fileSetIDErr    error
 }
 
 // Option configures a newly created Directory.
@@ -59,6 +60,17 @@ func WithIconGenerator(generator IconGenerator) Option {
 func WithImageIcons(enabled bool) Option {
 	return func(config *config) {
 		config.imageIcons = enabled
+	}
+}
+
+// WithStrictStudyKeys controls whether AddFile rejects present STUDY record
+// keys (Study Date, Study Time, Study ID) that are empty, whitespace, or
+// padding-only. By default they are preserved with a DiagnosticEmptyStudyKey
+// warning, matching v1.2.5 compatibility; strict mode rejects them like other
+// required keys.
+func WithStrictStudyKeys(enabled bool) Option {
+	return func(config *config) {
+		config.strictStudyKeys = enabled
 	}
 }
 

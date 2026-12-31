@@ -33,10 +33,31 @@ Recent conformance hardening is documented in the full guide; the short version:
 - Outgoing requests are validated before encoding (`dimse.ValidateRequestForSend`);
   present-but-empty mandatory UIDs are rejected, never written as zero-length
   Type-1 elements.
+- Incoming data sets decode malformed fixed-width numeric/AT/Other values (byte
+  length not a whole multiple of the value unit) as `UN` while preserving the
+  raw wire bytes, so slightly non-conformant peers stay readable by default.
+  Disable this per service, client, or server with
+  `service.WithConvertWrongLengthToUN(false)`,
+  `client.WithConvertWrongLengthToUN(false)`, or
+  `server.WithConvertWrongLengthToUN(false)`. DIMSE command sets are always
+  decoded strictly and reject malformed values regardless of this setting;
+  valid elements keep their declared VR.
 - C-STORE-RSP/C-FIND-RSP optional UIDs (Type U(=)) may be omitted by peers and are
   omitted by the response constructors when empty.
 - Unrequested role selections in an AC are ignored and over-granted roles are
   clamped (PS3.7 D.3.3.4) instead of closing the association.
+- Extended Negotiation application information (PS3.7 D.3.3.5) treats nil as
+  omitted and copies nonempty values unchanged. For DICOM standard-root SOP
+  Classes (`1.2.840.10008.*`) the high-level Association APIs conservatively
+  omit optional empty application information when emitting RQ/AC (as in
+  v1.2.5); private SOP Classes may opt in with `[]byte{}`. This is go-dicom
+  policy, not a general DICOM requirement (PS3.4 B.3.1/C.5 make nonempty fields
+  meaningful). Legacy inbound zero-length RQ/AC values are preserved nonnil for
+  inspection; unsolicited AC responses for offers omitted by this policy are
+  ignored, and the low-level PDU representation stays raw.
+- Role conflicts: local explicit selections use last-wins and emit a structured
+  non-PHI warning; repeated identical peer role selections are coalesced and
+  conflicting peer duplicates are rejected.
 - Handler panics are recovered per request and abort only that association; the
   process keeps serving other associations.
 - `Close`/`GracefulRelease` are bounded by the caller's context; a peer A-ABORT

@@ -246,25 +246,79 @@ General byte-order conversion is owned by `io/endian`:
 swapped, err := endian.ConvertEndianness(pixelBytes, bytesPerSample)
 ```
 
-Native DICOM Pixel Data with VR OW is different: 16-bit data is converted by
-reversing each 16-bit word, while a 32-bit sample spans two words and is
-reversed as a whole so its numeric value survives the transfer-syntax change.
-The transcoder handles that conversion per sample; callers should not mix an
-`io/endian` word swap with it.
+Native DICOM Pixel Data with VR OW is a stream of 16-bit words (PS3.5 6.2), so
+the in-memory transcoder, streaming file transcoder, `pixeldata` conversion,
+DICOM JSON/XML InlineBinary, and direct `writer` all exchange each 2-byte OW
+word when the transfer syntax changes byte order. This also applies to 24- and
+32-bit allocated samples, where one sample occupies multiple OW words. Float
+Pixel Data keeps its OF/OD VR and converts whole numeric samples. The
+frame-level `NativeCodec` still converts whole logical samples for codec frame
+ports; OW converted back into a dataset follows the same word ordering. The
+legacy whole-sample OW swap is removed and is not selectable by configuration.
+
+### 24/32-bit Big Endian OW Ordering
+
+PS3.5 Section 8.2 and Annex D describe native Pixel Data with VR OW as 16-bit
+words subject to the transfer-syntax byte order. fo-dicom 6.0.0-alpha1 uses
+the same `VR.UnitSize` word conversion. go-dicom follows that rule consistently
+across memory and file transcoding.
+
+Reference byte vectors for two 24-bit samples (`0x010203`, `0x040506`) and one
+32-bit sample (`0x01020304`):
+
+| Samples | LE | BE (16-bit OW word order) |
+| --- | --- | --- |
+| 2 x 24 bits | `03 02 01 06 05 04` | `02 03 06 01 04 05` |
+| 1 x 32 bits | `04 03 02 01` | `03 04 01 02` |
+
+An odd logical OW stream (for example a single 24-bit sample or an odd subword
+frame stream) is padded once with zero to even length; when converting to Big
+Endian the pad takes part in the final word exchange. A partial 16-bit word is
+rejected rather than silently truncated.
+
+The bidirectional vectors are pinned by tests for in-memory `Transcode`, file
+`TranscodeFile`, single-frame decoding, `pixeldata` read/write, and
+`writer.Write`, including odd-length 24-bit padding. The legacy whole-sample
+swap is intentionally removed; no configuration re-enables it because it does
+not interoperate with OW decoders that follow the standard 16-bit word order.
 
 ## Pixel Data VR
 
-- Reads default to compatibility mode; non-standard native OB and encapsulated
-  OW are accepted with a structured warning.
-- Encapsulated OW is treated as an opaque compressed byte stream in compatibility
-  mode; it is not endian-swapped. Standard output normalizes it to OB.
-- Writes default to standard mode; encapsulated Pixel Data uses OB.
-- Standard read mode rejects native OB where OW is required and rejects
-  encapsulated OW.
-- Compatibility write mode may emit OW for multi-byte encapsulated data.
-- Implicit VR Little Endian native Pixel Data uses OW.
-- Explicit VR native Pixel Data uses OW above 8 Bits Allocated and may use OB
-  or OW at 8 Bits Allocated or below.
+Library policy follows PS3.5 Section 8.2 and Annexes A.1, A.2, and A.4.
+
+- `parser.Parse` preserves the declared VR of explicit VR Pixel Data OB and OW.
+  Implicit VR has no on-wire VR and resolves Pixel Data to OW (PS3.5 A.1).
+- Native Pixel Data with Bits Allocated 8 or below may use OB or OW under
+  explicit VR. Both are legal and both are preserved. Under implicit VR the
+  on-wire element has no VR and is treated as OW.
+- Native Pixel Data above 8 Bits Allocated requires OW under explicit VR
+  (PS3.5 8.2). Compatibility reads interpret native OB above 8 as mislabeled OW
+  bytes ordered by the input transfer syntax. Neither that mislabeling nor
+  incorrect byte order in such an OB element can be detected from the bytes
+  alone, so the VR policy must be explicit.
+- Standard read mode rejects implicit native OB, explicit native OB above 8 Bits
+  Allocated, and encapsulated OW. Select it with
+  `pixeldata.FromDatasetWithOptions(ds, pixeldata.WithPixelDataVRMode(pixeldata.PixelDataStandard))`
+  or `transcode.WithPixelDataReadMode(pixeldata.PixelDataStandard)`. Compatibility
+  mode (`pixeldata.PixelDataCompatible`, the default for `pixeldata.FromDataset`,
+  `pixeldata.FrameFromDataset`, and `Manager.NewTranscoder` reads) accepts these
+  recoverable cases and emits a structured warning.
+- Encapsulated Pixel Data requires VR OB (PS3.5 A.4) and its compressed fragments
+  are opaque bytes that are never byte-swapped. Compatibility mode may hold
+  encapsulated OW in memory only, for example through
+  `pixeldata.FragmentSequence(frames, bitsAllocated, pixeldata.PixelDataCompatible)`
+  or `WithStrictDICOMVR(false)` / `WithPixelDataWriteMode(pixeldata.PixelDataCompatible)`.
+  The actual binary writer always encodes OB, normalizing an in-memory OW fragment
+  to OB in `fragmentValueRepresentation`, and writes the fragment bytes unchanged.
+  Standard write mode is the default.
+- Direct binary writing through `writer.Write` writes native Pixel Data with
+  Bits Allocated above 8 as OW, correcting a declared OB locally without
+  mutating the source dataset. Under explicit VR output, valid native OB or OW
+  with Bits Allocated 8 or below keeps its VR; implicit VR output writes OW.
+  Byte order conversion follows the target transfer syntax pixel-data order
+  and exchanges 16-bit OW words, including 24- and 32-bit samples. In-memory VR
+  selection in
+  `pixeldata.Data.ToElement` and transcoder output remains separate.
 
 ## Verification
 

@@ -32,6 +32,14 @@ component contains one to eight uppercase ASCII letters, digits, or underscores.
 The reserved `DICOMDIR` name and File IDs already referenced by another record
 are rejected.
 
+Missing required directory record keys are always rejected. For v1.2.5
+compatibility, `AddFile` accepts present Study Date, Study Time, or Study ID
+values that are empty, whitespace, or padding-only on a newly created STUDY record, preserving
+the value without fabricating data and reporting one
+`DiagnosticEmptyStudyKey` (`SeverityWarning`) per affected tag through
+`Directory.Diagnostics()`. Pass `media.WithStrictStudyKeys(true)` to
+`NewDirectory` to reject those values with a rollback instead.
+
 Writing always uses Explicit VR Little Endian because PS3.10 §8.6 requires it for
 the DICOMDIR File; `media.NewDirectory` rejects any other syntax. Reading
 still tolerates legacy Implicit VR Little Endian File-sets. `WithFileSetID` sets

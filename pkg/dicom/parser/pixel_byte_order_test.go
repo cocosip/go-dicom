@@ -188,7 +188,8 @@ func TestExplicitVRBigEndianPixelDataRoundTrip(t *testing.T) {
 // converting its order per word would change the sample value. The transcoder
 // and the imaging reader swap whole samples, so the writer has to agree.
 func TestWriteExplicitVRBigEndian32BitPixelDataAsLittleEndian(t *testing.T) {
-	// Samples 0x00010203 and 0x11223344 in big-endian byte order.
+	// Explicit VR Big Endian stores OW as 16-bit big-endian words, including
+	// this compatibility 32-bit case.
 	pixelBytes := []byte{0x00, 0x01, 0x02, 0x03, 0x11, 0x22, 0x33, 0x44}
 
 	var raw bytes.Buffer
@@ -221,9 +222,9 @@ func TestWriteExplicitVRBigEndian32BitPixelDataAsLittleEndian(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse() error = %v", err)
 	}
-	want := []byte{0x03, 0x02, 0x01, 0x00, 0x44, 0x33, 0x22, 0x11}
+	want := []byte{0x01, 0x00, 0x03, 0x02, 0x22, 0x11, 0x44, 0x33}
 	if got := pixelDataBytes(written); !bytes.Equal(got, want) {
-		t.Fatalf("written PixelData = %x, want little-endian samples %x", got, want)
+		t.Fatalf("written PixelData = %x, want little-endian OW words %x", got, want)
 	}
 }
 

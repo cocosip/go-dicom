@@ -9,7 +9,6 @@ import (
 
 	"github.com/cocosip/go-dicom/pkg/dicom/pixel"
 	"github.com/cocosip/go-dicom/pkg/dicom/transfer"
-	"github.com/cocosip/go-dicom/pkg/io/endian"
 )
 
 const contextCopyChunkSize = 64 * 1024
@@ -193,57 +192,76 @@ func swapPixelDataBytes(data []byte, info *Info) []byte {
 	}
 	// OB is an unordered byte stream (PS3.5 6.2): there is no word structure to
 	// convert. OW is a stream of 16-bit words regardless of the native sample
-	// width those words represent.
+	// width those words represent (PS3.5 6.2, fo-dicom DicomReader/DicomWriter).
 	if info.VRCode == "OB" {
 		return data
 	}
 	out := make([]byte, len(data))
 	copy(out, data)
-	if info.BytesAllocated() == 4 {
-		// A 32-bit sample occupies two OW words; swapping must reverse the whole
-		// sample so its numeric value is preserved across byte orders.
-		for offset := 0; offset+3 < len(out); offset += 4 {
-			out[offset], out[offset+3] = out[offset+3], out[offset]
-			out[offset+1], out[offset+2] = out[offset+2], out[offset+1]
-		}
-		return out
-	}
-	if info.BytesAllocated() == 3 {
-		// A 24-bit sample spans one and a half OW words, so swapping word pairs
-		// would scramble it; reverse each 3-byte sample instead.
-		for offset := 0; offset+2 < len(out); offset += 3 {
-			out[offset], out[offset+2] = out[offset+2], out[offset]
-		}
-		return out
-	}
-	// 1 and 2 byte samples live in OW words, so every word is swapped.
+	// OW is always a stream of 16-bit words, independent of Bits Allocated:
+	// 24- and 32-bit samples are grouped from words that are exchanged pairwise.
 	for offset := 0; offset+1 < len(out); offset += 2 {
 		out[offset], out[offset+1] = out[offset+1], out[offset]
 	}
 	return out
 }
 
-// pixelDataNeedsByteSwap reports whether native Pixel Data is encoded in a
-// byte order different from the library's internal little-endian form.
-// Some transfer syntaxes keep dataset encoding little-endian while declaring
-// big-endian pixel words (for example GE's private syntax), so Endian alone is
-// not sufficient here.
+// swapEffectivePixelDataBytes swaps native Pixel Data using its effective VR.
+// A native OB element with Bits Allocated above 8 is a mislabeled OW stream
+// (PS3.5 8.2), so its words follow the transfer syntax byte order even though
+// swapPixelDataBytes leaves raw OB bytes untouched.
+func swapEffectivePixelDataBytes(data []byte, info *Info) []byte {
+	if info == nil || nativePixelDataVR(info) != "OW" {
+		return data
+	}
+	effective := *info
+	effective.VRCode = "OW"
+	return swapPixelDataBytes(data, &effective)
+}
+
+// pixelDataNeedsByteSwap reports whether native Pixel Data with info's
+// effective VR is encoded in big-endian pixel word order. A mislabeled OB with
+// Bits Allocated above 8 is read as OW, while genuine OB Pixel Data is an
+// unordered byte stream (PS3.5 8.1.1).
 func pixelDataNeedsByteSwap(info *Info) bool {
-	if info == nil {
+	if info == nil || nativePixelDataVR(info) != "OW" {
 		return false
 	}
-	// OB Pixel Data is transferred as a byte stream and has no byte order to
-	// convert, whatever Bits Allocated says (PS3.5 8.1.1).
-	if info.VRCode == "OB" {
+	return pixelDataByteOrder(info.TransferSyntaxUID) == binary.BigEndian
+}
+
+// pixelDataByteOrder returns the byte order of native Pixel Data words under
+// the given transfer syntax. Some transfer syntaxes keep dataset encoding
+// little-endian while declaring big-endian pixel words (GE's private syntax),
+// so dataset Endian alone is not sufficient.
+func pixelDataByteOrder(transferSyntaxUID string) binary.ByteOrder {
+	if syntax, err := transfer.Parse(transferSyntaxUID); err == nil {
+		return syntax.PixelDataByteOrder()
+	}
+	switch transferSyntaxUID {
+	case transfer.ExplicitVRBigEndian.UID().UID(),
+		transfer.ImplicitVRBigEndian.UID().UID(),
+		transfer.GEPrivateImplicitVRBigEndian.UID().UID():
+		return binary.BigEndian
+	default:
+		return binary.LittleEndian
+	}
+}
+
+// transferSyntaxIsExplicitVR reports whether the syntax encodes explicit VRs.
+// Unknown or empty UIDs default to explicit VR like the previous behavior.
+func transferSyntaxIsExplicitVR(transferSyntaxUID string) bool {
+	if syntax, err := transfer.Parse(transferSyntaxUID); err == nil {
+		return syntax.IsExplicitVR()
+	}
+	switch transferSyntaxUID {
+	case transfer.ImplicitVRLittleEndian.UID().UID(),
+		transfer.ImplicitVRBigEndian.UID().UID(),
+		transfer.GEPrivateImplicitVRBigEndian.UID().UID():
 		return false
+	default:
+		return true
 	}
-	syntax, err := transfer.Parse(info.TransferSyntaxUID)
-	if err == nil {
-		return syntax.Endian() == endian.Big || syntax.SwapPixelData()
-	}
-	return info.TransferSyntaxUID == transfer.ExplicitVRBigEndian.UID().UID() ||
-		info.TransferSyntaxUID == transfer.ImplicitVRBigEndian.UID().UID() ||
-		info.TransferSyntaxUID == transfer.GEPrivateImplicitVRBigEndian.UID().UID()
 }
 
 func clampByte(value int) byte {

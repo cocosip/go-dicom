@@ -355,6 +355,116 @@ func TestFromDatasetNormalizesBigEndianNativeOW(t *testing.T) {
 	}
 }
 
+func TestFromDatasetAndToElementUseOWWordsForTwentyFourAndThirtyTwoBits(t *testing.T) {
+	tests := []struct {
+		name        string
+		bits        uint16
+		bigEndian   []byte
+		littleOrder []byte
+	}{
+		{
+			name:        "24-bit",
+			bits:        24,
+			bigEndian:   []byte{0x02, 0x03, 0x06, 0x01, 0x04, 0x05},
+			littleOrder: []byte{0x03, 0x02, 0x01, 0x06, 0x05, 0x04},
+		},
+		{
+			name:        "32-bit",
+			bits:        32,
+			bigEndian:   []byte{0x03, 0x04, 0x01, 0x02},
+			littleOrder: []byte{0x04, 0x03, 0x02, 0x01},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			width := uint16(len(tt.littleOrder) / (int(tt.bits) / 8))
+			ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRBigEndian)
+			for _, elem := range []element.Element{
+				element.NewUnsignedShort(tag.Rows, []uint16{1}),
+				element.NewUnsignedShort(tag.Columns, []uint16{width}),
+				element.NewUnsignedShort(tag.BitsAllocated, []uint16{tt.bits}),
+				element.NewUnsignedShort(tag.BitsStored, []uint16{tt.bits}),
+				element.NewUnsignedShort(tag.HighBit, []uint16{tt.bits - 1}),
+				element.NewUnsignedShort(tag.SamplesPerPixel, []uint16{1}),
+				element.NewUnsignedShort(tag.PixelRepresentation, []uint16{0}),
+				element.NewString(tag.PhotometricInterpretation, vr.CS, []string{pixel.Monochrome2.Value}),
+				element.NewOtherWord(tag.PixelData, append([]byte(nil), tt.bigEndian...)),
+			} {
+				if err := ds.Add(elem); err != nil {
+					t.Fatalf("add %s: %v", elem.Tag(), err)
+				}
+			}
+
+			pd, err := FromDataset(ds)
+			if err != nil {
+				t.Fatalf("FromDataset() error = %v", err)
+			}
+			if got := pd.AllFrames(); !bytes.Equal(got, tt.littleOrder) {
+				t.Fatalf("AllFrames() = % x, want % x", got, tt.littleOrder)
+			}
+			elem, err := pd.ToElement()
+			if err != nil {
+				t.Fatalf("ToElement() error = %v", err)
+			}
+			word, ok := elem.(*element.OtherWord)
+			if !ok {
+				t.Fatalf("ToElement() = %T, want OW", elem)
+			}
+			if got := word.GetData(); !bytes.Equal(got, tt.bigEndian) {
+				t.Fatalf("ToElement() = % x, want % x", got, tt.bigEndian)
+			}
+		})
+	}
+}
+
+func TestFrameFromDatasetBigEndianOWWordOrder(t *testing.T) {
+	// 24-bit: two samples in one frame, 32-bit: one sample, both stored as
+	// big-endian 16-bit OW words.
+	tests := []struct {
+		name  string
+		bits  uint16
+		input []byte
+		want  []byte
+	}{
+		{name: "24-bit", bits: 24, input: []byte{0x02, 0x03, 0x06, 0x01, 0x04, 0x05}, want: []byte{0x03, 0x02, 0x01, 0x06, 0x05, 0x04}},
+		{name: "32-bit", bits: 32, input: []byte{0x03, 0x04, 0x01, 0x02}, want: []byte{0x04, 0x03, 0x02, 0x01}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := vrCompatNativeDataset(t, transfer.ExplicitVRBigEndian, uint16(len(tt.input)/(int(tt.bits)/8)), tt.bits, 1,
+				element.NewOtherWord(tag.PixelData, tt.input))
+			pd, err := FrameFromDataset(ds, 0)
+			if err != nil {
+				t.Fatalf("FrameFromDataset() error = %v", err)
+			}
+			if got := pd.AllFrames(); !bytes.Equal(got, tt.want) {
+				t.Fatalf("frame = % x, want % x", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestToElementDoesNotRetainSharedFramesWhenByteSwapped(t *testing.T) {
+	info := grayscaleSampleInfo(32, 32, 31, pixel.UnsignedPixels)
+	info.Width, info.Height = 1, 1
+	info.TransferSyntaxUID = transfer.ImplicitVRLittleEndian.UID().UID()
+	pixels, err := NewFromBytes(&info, []byte{0x04, 0x03, 0x02, 0x01})
+	if err != nil {
+		t.Fatalf("NewFromBytes() error = %v", err)
+	}
+	elem, err := pixels.ToElement()
+	if err != nil {
+		t.Fatalf("ToElement() error = %v", err)
+	}
+	word, ok := elem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("ToElement() = %T, want OW", elem)
+	}
+	if got, want := word.GetData(), []byte{0x04, 0x03, 0x02, 0x01}; !bytes.Equal(got, want) {
+		t.Fatalf("ToElement() = % x, want % x", got, want)
+	}
+}
+
 func TestMinMaxSamplesSignExtendsBitsStored(t *testing.T) {
 	pd, err := New(&Info{
 		Width:                     2,
@@ -2802,6 +2912,9 @@ func TestFromDatasetToleratesNativeOBForSixteenBitPixelDataAndNormalizesOnWrite(
 	pd, err := FromDataset(ds)
 	if err != nil {
 		t.Fatalf("FromDataset() error = %v", err)
+	}
+	if pd.Info.VRCode != "OW" {
+		t.Fatalf("Info.VRCode = %q, want effective OW for mislabeled native OB", pd.Info.VRCode)
 	}
 	elem, err := pd.ToElement()
 	if err != nil {

@@ -157,7 +157,10 @@ func (t *Transcoder) validatePixelDataReadVR(
 	if _, nonstandard := pixelData.(*element.OtherByte); !nonstandard {
 		return nil
 	}
-	bitsAllocated := ds.TryGetUInt16(tag.BitsAllocated, 0)
+	bitsAllocated, err := datasetOptionalUInt16(ds, tag.BitsAllocated)
+	if err != nil {
+		return err
+	}
 	var violation string
 	switch {
 	case !syntax.IsExplicitVR():
@@ -436,7 +439,10 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 		return newDS, nil
 	}
 
-	bitsAllocated := ds.TryGetUInt16(tag.BitsAllocated, 0)
+	bitsAllocated, err := datasetOptionalUInt16(ds, tag.BitsAllocated)
+	if err != nil {
+		return nil, err
+	}
 	floatSampleSize := pixeldata.FloatPixelDataSampleSize(pixelTag)
 	var (
 		pixelData      []byte
@@ -460,33 +466,39 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 	}
 
 	outputUsesWords := inputUsesWords || !t.outputSyntax.IsExplicitVR() || bitsAllocated > 8
-	sampleSize := 2
-	switch {
-	case floatSampleSize != 0:
-		// Float samples are numeric values ordered by the transfer syntax and
-		// keep their OF/OD VR instead of becoming OW.
-		sampleSize = floatSampleSize
+	// OW is a stream of 16-bit words regardless of the native sample width:
+	// 16-, 24- and 32-bit integer samples exchange word pairs (PS3.5 6.2,
+	// fo-dicom DicomReader/DicomWriter). Float Pixel Data keeps its OF/OD VR and
+	// converts whole 32-/64-bit numeric samples instead.
+	swapUnit := 2
+	if floatSampleSize != 0 {
+		swapUnit = floatSampleSize
 		outputUsesWords = true
-	case bitsAllocated == 32:
-		sampleSize = 4
+	}
+	convertedData := pixelData
+	convertedOwned := false
+	if outputUsesWords && floatSampleSize == 0 && len(convertedData)%2 != 0 {
+		// OW is word ordered across the whole stream and its value length must
+		// be even, so pad the logical byte stream exactly once. This covers
+		// subword and odd 24-bit sample streams, not whole OF/OD samples.
+		padded := make([]byte, len(convertedData)+1)
+		copy(padded, convertedData)
+		convertedData = padded
+		convertedOwned = true
 	}
 	inputWordsAreBigEndian := inputUsesWords && nativeWordsAreBigEndian(t.inputSyntax)
-	outputWordsAreBigEndian := outputUsesWords && nativeWordsAreBigEndian(t.outputSyntax)
-	if inputWordsAreBigEndian != outputWordsAreBigEndian && len(pixelData)%sampleSize != 0 {
-		return nil, fmt.Errorf("pixel data length is not aligned to %d-byte samples", sampleSize)
+	if elem, ok := pixelDataElem.(*element.OtherByte); ok && bitsAllocated > 8 {
+		inputWordsAreBigEndian = !isLittleEndian(nativeOBByteOrder(elem, t.inputSyntax))
 	}
-
+	outputWordsAreBigEndian := outputUsesWords && nativeWordsAreBigEndian(t.outputSyntax)
+	if floatSampleSize != 0 && inputWordsAreBigEndian != outputWordsAreBigEndian && len(convertedData)%swapUnit != 0 {
+		return nil, fmt.Errorf("pixel data length is not aligned to %d-byte samples", swapUnit)
+	}
 	// Only copy when the byte order actually changes; the output dataset shares
 	// non-pixel elements with the input, so sharing unchanged pixel data too
 	// keeps a full-size allocation out of every same-endian transcode.
-	convertedData := pixelData
 	if inputWordsAreBigEndian != outputWordsAreBigEndian {
-		convertedData = append([]byte(nil), pixelData...)
-		for offset := 0; offset+sampleSize <= len(convertedData); offset += sampleSize {
-			for i, j := offset, offset+sampleSize-1; i < j; i, j = i+1, j-1 {
-				convertedData[i], convertedData[j] = convertedData[j], convertedData[i]
-			}
-		}
+		convertedData = copyAndSwapSamples(convertedData, convertedOwned, swapUnit)
 	}
 
 	newDS := newOutputDataset(ds, t.outputSyntax)
@@ -520,6 +532,40 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 
 func nativeWordsAreBigEndian(syntax *transfer.Syntax) bool {
 	return syntax != nil && syntax.PixelDataByteOrder() == binary.BigEndian
+}
+
+// datasetOptionalUInt16 reads a uint16 dataset attribute when present. An
+// absent element keeps the legacy zero default, while a present element that
+// is not a readable UnsignedShort is an error instead of a silent zero.
+func datasetOptionalUInt16(ds *dataset.Dataset, t *tag.Tag) (uint16, error) {
+	if !ds.Contains(t) {
+		return 0, nil
+	}
+	value, err := ds.GetUInt16(t, 0)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s tag: %w", t, err)
+	}
+	return value, nil
+}
+
+// copyAndSwapSamples copies data when it is still shared with the input, then
+// reverses each sample's bytes in place.
+func copyAndSwapSamples(data []byte, owned bool, sampleSize int) []byte {
+	if !owned {
+		data = append([]byte(nil), data...)
+	}
+	swapNativeSamples(data, sampleSize)
+	return data
+}
+
+// nativeOBByteOrder returns the byte order of a mistagged native OB stream
+// with Bits Allocated above 8: the order established on the element when it
+// is known, otherwise the input transfer syntax pixel data order.
+func nativeOBByteOrder(elem *element.OtherByte, syntax *transfer.Syntax) binary.ByteOrder {
+	if order, known := element.NumericByteOrder(elem); known {
+		return order
+	}
+	return syntax.PixelDataByteOrder()
 }
 
 // decode decompresses pixel data from a dataset using the high-level codec.Decode method.
@@ -716,7 +762,7 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 		}
 		// nativeFrameBytes returns a freshly allocated frame, so the ownership
 		// can move into oldPixelData without AddFrame's copy.
-		frameData, err := nativeFrameBytes(buffer.NewMemory(pixelData), i, frameCount, frameInfo)
+		frameData, err := nativeFrameBytes(buffer.NewMemory(pixelData), i, frameCount, frameInfo, false)
 		if err != nil {
 			return nil, fmt.Errorf("native frame %d: %w", i, err)
 		}
@@ -1039,12 +1085,22 @@ func (t *Transcoder) extractUncompressedFrame(ds *dataset.Dataset, frameIndex in
 	var pixels buffer.ByteBuffer
 	var sourceOrder binary.ByteOrder
 	sourceOrderKnown := false
+	swapWordOrder := false
 	switch elem := pixelDataElem.(type) {
 	case *element.OtherByte:
 		pixels = elem.Buffer()
+		if frameInfo.BitDepth.BitsAllocated > 8 {
+			sourceOrder = nativeOBByteOrder(elem, t.inputSyntax)
+			sourceOrderKnown = true
+			swapWordOrder = !isLittleEndian(sourceOrder)
+		}
 	case *element.OtherWord:
 		pixels = elem.Buffer()
 		sourceOrder, sourceOrderKnown = element.NumericByteOrder(elem)
+		// OW is a stream of 16-bit words for every native integer width. A
+		// big-endian source must be swapped before frames are sliced so an odd
+		// 24-bit frame can include the byte at the far side of its final word.
+		swapWordOrder = sourceOrderKnown && !isLittleEndian(sourceOrder)
 	case *element.OtherFloat:
 		pixels = elem.Buffer()
 		sourceOrder, sourceOrderKnown = element.NumericByteOrder(elem)
@@ -1061,14 +1117,28 @@ func (t *Transcoder) extractUncompressedFrame(ds *dataset.Dataset, frameIndex in
 	// Read only this frame's range: for a file-backed (large, lazy) Pixel Data the
 	// whole element is never pulled into memory. The caller gets a frame it owns,
 	// like the encapsulated and codec paths, so mutating it cannot alter the dataset.
-	frame, err := nativeFrameBytes(pixels, frameIndex, frameCount, frameInfo)
+	frame, err := nativeFrameBytes(pixels, frameIndex, frameCount, frameInfo, swapWordOrder)
 	if err != nil {
 		return nil, err
 	}
-	if sourceOrderKnown && !isLittleEndian(sourceOrder) {
+	if _, isWord := pixelDataElem.(*element.OtherWord); isWord &&
+		frameInfo.BitDepth.BitsAllocated >= 24 &&
+		uncompressedFrameSize(frameInfo)%2 == 1 &&
+		len(frame) == uncompressedFrameSize(frameInfo)+1 && frame[len(frame)-1] == 0 {
+		// A word-based OW value has even length; for an odd-size 24-bit frame
+		// that extra byte is the DICOM pad, not sample data.
+		frame = frame[:len(frame)-1]
+	}
+	if sourceOrderKnown && !isLittleEndian(sourceOrder) && !swapWordOrder {
 		// Decoded frames are always little-endian, like those returned by the
-		// codec ports.
-		swapNativeSamples(frame, frameInfo.BitDepth.BytesAllocated())
+		// codec ports. Native OW is exchanged in 16-bit words, including
+		// 24- and 32-bit samples; float pixel data uses its numeric width.
+		_, pixelTag, _ := pixelDataElement(ds)
+		swapUnit := 2
+		if isFloatPixelDataTag(pixelTag) {
+			swapUnit = frameInfo.BitDepth.BytesAllocated()
+		}
+		swapNativeSamples(frame, swapUnit)
 	}
 	return frame, nil
 }
@@ -1079,9 +1149,9 @@ func isLittleEndian(order binary.ByteOrder) bool {
 	return order.Uint16(probe) == binary.LittleEndian.Uint16(probe)
 }
 
-// swapNativeSamples reverses the byte order of each sample in place. A 32-bit
-// sample spans two OW words and a 64-bit sample four, so the whole sample is
-// reversed to preserve its numeric value.
+// swapNativeSamples reverses the byte order of each group in place. Native OW
+// passes 2 so every 16-bit word is exchanged; float OF/OD and 64-bit float
+// paths pass their whole numeric sample width.
 func swapNativeSamples(data []byte, bytesPerSample int) {
 	if bytesPerSample <= 1 {
 		return
@@ -1096,8 +1166,10 @@ func swapNativeSamples(data []byte, bytesPerSample int) {
 // nativeFrameBytes extracts one frame from native (uncompressed) Pixel Data.
 // 1-bit samples share one continuous LSB-first bit stream across frames
 // (PS3.5 8.1.1 / A.2), so their frames are not byte-aligned. The returned frame
-// starts its first sample at bit 0.
-func nativeFrameBytes(pixels buffer.ByteBuffer, frameIndex, frameCount int, info codec.FrameInfo) ([]byte, error) {
+// starts its first sample at bit 0. When swapWords is set, the stream is a
+// big-endian word-ordered OW stream: the enclosing aligned words are read,
+// swapped and only then sliced to the requested logical range.
+func nativeFrameBytes(pixels buffer.ByteBuffer, frameIndex, frameCount int, info codec.FrameInfo, swapWords bool) ([]byte, error) {
 	if info.BitDepth.BitsAllocated == 1 {
 		samplesPerFrame := int(info.Width) * int(info.Height) * int(info.SamplesPerPixel)
 		if samplesPerFrame <= 0 {
@@ -1111,8 +1183,8 @@ func nativeFrameBytes(pixels buffer.ByteBuffer, frameIndex, frameCount int, info
 		firstBit := frameIndex * samplesPerFrame
 		startByte := firstBit / 8
 		endByte := (firstBit + samplesPerFrame + 7) / 8
-		chunk := make([]byte, endByte-startByte)
-		if err := pixels.GetByteRange(uint32(startByte), uint32(len(chunk)), chunk); err != nil { //nolint:gosec // bit offsets fit the buffer size
+		chunk, err := logicalPixelRange(pixels, startByte, endByte, swapWords)
+		if err != nil {
 			return nil, err
 		}
 		frame := make([]byte, (samplesPerFrame+7)/8)
@@ -1125,13 +1197,7 @@ func nativeFrameBytes(pixels buffer.ByteBuffer, frameIndex, frameCount int, info
 		return frame, nil
 	}
 
-	frameSize := (&pixeldata.Info{
-		Width:                     info.Width,
-		Height:                    info.Height,
-		BitsAllocated:             info.BitDepth.BitsAllocated,
-		SamplesPerPixel:           info.SamplesPerPixel,
-		PhotometricInterpretation: &info.PhotometricInterpretation,
-	}).UncompressedFrameSize()
+	frameSize := uncompressedFrameSize(info)
 	if frameSize <= 0 {
 		return nil, fmt.Errorf("invalid frame size calculated")
 	}
@@ -1145,11 +1211,39 @@ func nativeFrameBytes(pixels buffer.ByteBuffer, frameIndex, frameCount int, info
 		// it (like extractUncompressedFrame) instead of transcoding a partial frame.
 		return nil, fmt.Errorf("missing native pixel data for frame %d", frameIndex)
 	}
-	frame := make([]byte, frameSize)
-	if err := pixels.GetByteRange(uint32(offset), uint32(frameSize), frame); err != nil { //nolint:gosec // frame offsets fit the buffer size
+	frame, err := logicalPixelRange(pixels, offset, end, swapWords)
+	if err != nil {
 		return nil, err
 	}
 	return frame, nil
+}
+
+// logicalPixelRange reads the bytes [start, end) of the logical native pixel
+// stream. For a big-endian word-ordered OW subword stream the words span the
+// whole pixel stream, so the enclosing even-aligned range is read and its
+// adjacent bytes are swapped before slicing to the logical range.
+func logicalPixelRange(pixels buffer.ByteBuffer, start, end int, swapWords bool) ([]byte, error) {
+	if !swapWords {
+		data := make([]byte, end-start)
+		if err := pixels.GetByteRange(uint32(start), uint32(len(data)), data); err != nil { //nolint:gosec // offsets fit the buffer size
+			return nil, err
+		}
+		return data, nil
+	}
+	readStart := start &^ 1
+	readEnd := (end + 1) &^ 1
+	if size := int(pixels.Size()); readEnd > size {
+		readEnd = size
+	}
+	chunk := make([]byte, readEnd-readStart)
+	if err := pixels.GetByteRange(uint32(readStart), uint32(len(chunk)), chunk); err != nil { //nolint:gosec // offsets fit the buffer size
+		return nil, err
+	}
+	for i := 0; i+1 < len(chunk); i += 2 {
+		chunk[i], chunk[i+1] = chunk[i+1], chunk[i]
+	}
+	from, to := start-readStart, end-readStart
+	return chunk[from:to:to], nil
 }
 
 func copyDatasetElements(dst, src *dataset.Dataset) error {

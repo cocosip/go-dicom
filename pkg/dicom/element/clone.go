@@ -172,7 +172,7 @@ func cloneBaseElement(elem Element, cloneBase func(*base) (*base, error)) (clone
 		return &OtherWord{base: clonedBase}, true, err
 	case *Unknown:
 		clonedBase, err := cloneBase(value.base)
-		return &Unknown{base: clonedBase}, true, err
+		return &Unknown{base: clonedBase, wrongLengthVR: value.wrongLengthVR}, true, err
 	case *OtherDouble:
 		clonedBase, err := cloneBase(value.base)
 		return &OtherDouble{base: clonedBase}, true, err

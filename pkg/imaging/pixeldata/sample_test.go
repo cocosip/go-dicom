@@ -97,8 +97,11 @@ func TestDataSampleNormalizesBigEndianInput(t *testing.T) {
 
 func TestDataSampleNormalizesTwentyFourBitBigEndianInput(t *testing.T) {
 	info := grayscaleSampleInfo(24, 24, 23, pixel.UnsignedPixels)
+	info.Width, info.Height = 2, 1
 	info.TransferSyntaxUID = transfer.ExplicitVRBigEndian.UID().UID()
-	pixels, err := NewFromBytes(&info, []byte{0x12, 0x34, 0x56})
+	// Logical little-endian samples 0x010203 and 0x040506, each stored as
+	// 16-bit OW words in big-endian order.
+	pixels, err := NewFromBytes(&info, []byte{0x02, 0x03, 0x06, 0x01, 0x04, 0x05})
 	if err != nil {
 		t.Fatalf("NewFromBytes() error = %v", err)
 	}
@@ -107,8 +110,11 @@ func TestDataSampleNormalizesTwentyFourBitBigEndianInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sample() error = %v", err)
 	}
-	if got != 0x123456 {
-		t.Fatalf("Sample() = %#x, want 0x123456", got)
+	if got != 0x010203 {
+		t.Fatalf("Sample() = %#x, want 0x010203", got)
+	}
+	if got, err := pixels.Sample(0, 1, 0, 0); err != nil || got != 0x040506 {
+		t.Fatalf("Sample(1) = %#x, %v; want 0x040506", got, err)
 	}
 
 	elem, err := pixels.ToElement()
@@ -119,8 +125,8 @@ func TestDataSampleNormalizesTwentyFourBitBigEndianInput(t *testing.T) {
 	if !ok {
 		t.Fatalf("ToElement() = %T, want *element.OtherWord", elem)
 	}
-	if data := word.GetData(); !bytes.Equal(data, []byte{0x12, 0x34, 0x56}) {
-		t.Fatalf("ToElement() bytes = %x, want 123456", data)
+	if data := word.GetData(); !bytes.Equal(data, []byte{0x02, 0x03, 0x06, 0x01, 0x04, 0x05}) {
+		t.Fatalf("ToElement() bytes = %x, want word-swapped 02 03 06 01 04 05", data)
 	}
 }
 
@@ -181,23 +187,22 @@ func TestDataToElementRestoresBigEndianPixelBytes(t *testing.T) {
 	}
 }
 
-func TestSwapPixelDataBytesReversesThirtyTwoBitSamples(t *testing.T) {
+func TestSwapPixelDataBytesSwapsThirtyTwoBitOWWords(t *testing.T) {
 	info := grayscaleSampleInfo(32, 32, 31, pixel.UnsignedPixels)
 	got := swapPixelDataBytes([]byte{0x11, 0x22, 0x33, 0x44}, &info)
-	want := []byte{0x44, 0x33, 0x22, 0x11}
+	want := []byte{0x22, 0x11, 0x44, 0x33}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("swapPixelDataBytes() = %x, want %x", got, want)
 	}
 }
 
-// TestSwapPixelDataBytesReversesTwentyFourBitSamples verifies that a 24-bit
-// sample is reversed as a whole: swapping OW word pairs would scramble its
-// three bytes instead of converting the sample value.
-func TestSwapPixelDataBytesReversesTwentyFourBitSamples(t *testing.T) {
+// TestSwapPixelDataBytesSwapsTwentyFourBitOWWords verifies PS3.5 6.2: OW is
+// exchanged as 16-bit words even when Bits Allocated is 24.
+func TestSwapPixelDataBytesSwapsTwentyFourBitOWWords(t *testing.T) {
 	info := grayscaleSampleInfo(24, 24, 23, pixel.UnsignedPixels)
 	original := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}
 	got := swapPixelDataBytes(original, &info)
-	want := []byte{0x03, 0x02, 0x01, 0x06, 0x05, 0x04}
+	want := []byte{0x02, 0x01, 0x04, 0x03, 0x06, 0x05}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("swapPixelDataBytes() = %x, want %x", got, want)
 	}
@@ -207,7 +212,7 @@ func TestSwapPixelDataBytesReversesTwentyFourBitSamples(t *testing.T) {
 }
 
 // TestSwapPixelDataBytesSwapsWordsRegardlessOfBitDepth verifies PS3.5 6.2: OW is
-// a stream of 16-bit words even when the samples inside them are 8-bit.
+// a stream of 16-bit words for 8-, 16-, 24- and 32-bit allocated samples.
 func TestSwapPixelDataBytesSwapsWordsRegardlessOfBitDepth(t *testing.T) {
 	info := grayscaleSampleInfo(8, 8, 7, pixel.UnsignedPixels)
 	info.VRCode = "OW"
@@ -249,6 +254,35 @@ func TestNewFromBytesNormalizesEightBitOWBigEndian(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("Frame(0) = %x, want %x", got, want)
+	}
+}
+
+func TestToElementPadsOddTwentyFourBitOWAndRoundTrips(t *testing.T) {
+	info := grayscaleSampleInfo(24, 24, 23, pixel.UnsignedPixels)
+	info.Width, info.Height = 1, 1
+	info.TransferSyntaxUID = transfer.ExplicitVRBigEndian.UID().UID()
+	pixels, err := NewFromBytes(&info, []byte{0x01, 0x02, 0x03})
+	if err != nil {
+		t.Fatalf("NewFromBytes() error = %v", err)
+	}
+	elem, err := pixels.ToElement()
+	if err != nil {
+		t.Fatalf("ToElement() error = %v", err)
+	}
+	word, ok := elem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("ToElement() = %T, want OW", elem)
+	}
+	want := []byte{0x01, 0x02, 0x00, 0x03}
+	if got := word.GetData(); !bytes.Equal(got, want) {
+		t.Fatalf("ToElement() = % x, want % x", got, want)
+	}
+	back, err := NewFromBytes(&info, word.GetData())
+	if err != nil {
+		t.Fatalf("NewFromBytes(padded) error = %v", err)
+	}
+	if got := back.AllFrames(); !bytes.Equal(got, []byte{0x02, 0x01, 0x03}) {
+		t.Fatalf("round-trip frame = % x, want 02 01 03", got)
 	}
 }
 

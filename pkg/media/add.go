@@ -338,6 +338,24 @@ func (d *Directory) newRecord(recordType RecordType, key string, source *dataset
 			})
 			continue
 		}
+		if recordType == RecordStudy && (attributeTag.Equals(tag.StudyDate) ||
+			attributeTag.Equals(tag.StudyTime) || attributeTag.Equals(tag.StudyID)) {
+			// PS3.3 Table F.5-2 marks Study Date, Study Time, and Study ID as Type 1.
+			// Missing values are always rejected above; a present empty or
+			// padding-only value is preserved with a warning by default for v1.2.5
+			// compatibility and rejected only in strict mode. No value is fabricated.
+			if isEmptyStudyKey(source, attributeTag) {
+				if d.strictStudyKeys {
+					return nil, fmt.Errorf("required %s record attribute %s must be non-empty", recordType, attributeTag)
+				}
+				d.diagnostics = append(d.diagnostics, Diagnostic{
+					Code:       DiagnosticEmptyStudyKey,
+					Severity:   SeverityWarning,
+					RecordType: recordType,
+					Message:    fmt.Sprintf("required study attribute %s is empty or padding-only", attributeTag),
+				})
+			}
+		}
 		if (recordType == RecordSRDocument || recordType == RecordKeyObjectDoc) && attributeTag.Equals(tag.ContentSequence) {
 			// PS3.3 F.5.25: only HAS CONCEPT MOD items belong in the SR
 			// DOCUMENT directory record.
@@ -429,6 +447,13 @@ func stringValue(ds *dataset.Dataset, valueTag *tag.Tag) (string, bool) {
 		return "", false
 	}
 	return personName.GetValue(0), true
+}
+
+// isEmptyStudyKey reports whether a present STUDY key has an empty or
+// whitespace/padding-only text value.
+func isEmptyStudyKey(ds *dataset.Dataset, valueTag *tag.Tag) bool {
+	value, ok := stringValue(ds, valueTag)
+	return !ok || strings.TrimSpace(value) == ""
 }
 
 func normalizePersonName(value string) string {

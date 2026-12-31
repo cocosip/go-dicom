@@ -381,9 +381,13 @@ func WriteContext(ctx context.Context, w io.Writer, ds *dataset.Dataset, opts ..
 	// become a syscall. The positionWriter (when enabled) is placed above this
 	// buffer, so every byte it counts was accepted for delivery to the
 	// destination and item offsets match the final encoded stream.
-	buffered := bufio.NewWriterSize(w, 16*1024)
+	buffered, pooled := acquireWriteBuffer(w)
 	defer func() {
-		if flushErr := buffered.Flush(); flushErr != nil {
+		flushErr := buffered.Flush()
+		if pooled {
+			releaseWriteBuffer(buffered)
+		}
+		if flushErr != nil {
 			err = errors.Join(err, flushErr)
 		}
 	}()
@@ -513,6 +517,8 @@ func WriteContext(ctx context.Context, w io.Writer, ds *dataset.Dataset, opts ..
 	return nil
 }
 
+// validateDatasetCharacterSets walks the dataset tree for character-set
+// encoding errors and malformed fixed-width values converted to UN.
 func validateDatasetCharacterSets(ds *dataset.Dataset, inherited bool, visited map[*dataset.Dataset]struct{}) error {
 	if ds == nil {
 		return nil
@@ -525,6 +531,12 @@ func validateDatasetCharacterSets(ds *dataset.Dataset, inherited bool, visited m
 	declared := inherited || len(specificCharacterSet) > 0
 	declaredEncodings := charset.GetEncodings(specificCharacterSet)
 	for _, elem := range ds.Elements() {
+		if unknown, ok := elem.(*element.Unknown); ok {
+			if originalVR := unknown.WrongLengthVR(); originalVR != nil {
+				return fmt.Errorf("cannot write tag %s: actual length %d is invalid for original VR %s (malformed value converted to UN)",
+					elem.Tag(), unknown.Length(), originalVR)
+			}
+		}
 		if err := element.EncodingError(elem); err != nil {
 			return fmt.Errorf("cannot write tag %s: %w", elem.Tag(), err)
 		}
@@ -580,6 +592,38 @@ func containsExtendedBytes(data []byte) bool {
 		}
 	}
 	return false
+}
+
+const writeBufferSize = 16 * 1024
+
+// writeBufferPool reuses the fixed-size bufio.Writer wrapping destinations in
+// WriteContext that are not already a large enough *bufio.Writer. A buffer is
+// only returned after Reset(io.Discard), so the pool never retains a caller's
+// destination or payload bytes.
+var writeBufferPool = sync.Pool{
+	New: func() any {
+		return bufio.NewWriterSize(io.Discard, writeBufferSize)
+	},
+}
+
+// acquireWriteBuffer matches bufio.NewWriterSize: a caller *bufio.Writer with
+// at least writeBufferSize capacity is used directly so its buffering and
+// ownership are preserved, while smaller bufio.Writer destinations are wrapped
+// by a pooled writer and left unflushed.
+func acquireWriteBuffer(w io.Writer) (*bufio.Writer, bool) {
+	if buffered, ok := w.(*bufio.Writer); ok && buffered.Size() >= writeBufferSize {
+		return buffered, false
+	}
+	buffered := writeBufferPool.Get().(*bufio.Writer)
+	buffered.Reset(w)
+	return buffered, true
+}
+
+func releaseWriteBuffer(buffered *bufio.Writer) {
+	buffered.Reset(io.Discard)
+	available := buffered.AvailableBuffer()
+	clear(available[:cap(available)])
+	writeBufferPool.Put(buffered)
 }
 
 func validatePixelDataTransferSyntax(ds *dataset.Dataset, ts *transfer.Syntax) error {
@@ -981,10 +1025,10 @@ func (w *Writer) writeElement(elem element.Element) error {
 
 // writeElementIn writes a single DICOM element that belongs to container.
 //
-// The container is needed for native Pixel Data: a 32-bit sample spans two OW
-// words, so converting its byte order per word would corrupt the sample value.
-// Bits Allocated gives the real sample width, which is the unit the transcoder
-// and the imaging reader use as well.
+// The container supplies native Pixel Data metadata such as Bits Allocated and
+// whether the source element was OW or OB. Byte-order conversion itself uses
+// the VR unit: OW is always a stream of 16-bit words (PS3.5 6.2), including
+// 24- and 32-bit samples, matching fo-dicom DicomReader/DicomWriter.
 func (w *Writer) writeElementIn(elem element.Element, container *dataset.Dataset) error {
 	if elem == nil {
 		return fmt.Errorf("cannot write nil element")
@@ -1002,13 +1046,26 @@ func (w *Writer) writeElementIn(elem element.Element, container *dataset.Dataset
 		buf = buffer.Empty
 	}
 	valueLength := buf.Size()
-	elemVR := elem.ValueRepresentation()
-	swapUnit := w.byteSwapUnit(elem, container)
+	state := resolvePixelDataWrite(elem, container, w.isExplicitVR)
+	outputVR := state.outputVR
+	swapUnit := state.swapUnit
 	sourceByteOrder, sourceByteOrderKnown := element.NumericByteOrder(elem)
-	needsByteSwap := sourceByteOrderKnown && swapUnit > 1 && !sameByteOrder(sourceByteOrder, w.elementByteOrder(elem))
-	if swapUnit > 1 && valueLength%uint32(swapUnit) != 0 { //nolint:gosec // swap units are positive and at most 8
+	if state.forceLittleEndianData {
+		sourceByteOrder = binary.LittleEndian
+		sourceByteOrderKnown = true
+	}
+	targetByteOrder := w.elementByteOrder(elem)
+	needsByteSwap := sourceByteOrderKnown && swapUnit > 1 && !sameByteOrder(sourceByteOrder, targetByteOrder)
+	// Native OW is a stream of 16-bit words: an odd logical byte count (for
+	// example a single 24-bit sample or an odd subword stream) needs one even-
+	// length pad. A partial word is rejected unless allowOddOWPad was requested.
+	oddOWTail := state.allowOddOWPad && valueLength%2 == 1
+	if err := validateATLength(elem.Tag(), outputVR, valueLength); err != nil {
+		return err
+	}
+	if swapUnit > 1 && valueLength%uint32(swapUnit) != 0 && !oddOWTail { //nolint:gosec // swap units are positive and at most 8
 		return fmt.Errorf("value length %d for tag %s and VR %s is not divisible by byte-swap unit %d",
-			valueLength, elem.Tag(), elemVR, swapUnit)
+			valueLength, elem.Tag(), outputVR, swapUnit)
 	}
 
 	// Write tag
@@ -1018,7 +1075,7 @@ func (w *Writer) writeElementIn(elem element.Element, container *dataset.Dataset
 
 	// Write VR (if Explicit VR)
 	if w.isExplicitVR {
-		if err := w.writeVR(elemVR); err != nil {
+		if err := w.writeVR(outputVR); err != nil {
 			return fmt.Errorf("failed to write VR for tag %s: %w", elem.Tag(), err)
 		}
 	}
@@ -1031,44 +1088,23 @@ func (w *Writer) writeElementIn(elem element.Element, container *dataset.Dataset
 		}
 		paddedLength++
 	}
+	// OW is word ordered across the whole stream. When an odd logical length
+	// needs a pad, pad before a word swap so the pad belongs to the final word
+	// being exchanged: [11 22 33] becomes [22 11 00 33] going to big endian.
+	padBeforeSwap := needsPadding && needsByteSwap && state.allowOddOWPad &&
+		swapUnit == 2
 
 	// Write length
-	if err := w.writeLength(elemVR, paddedLength); err != nil {
+	if err := w.writeLength(outputVR, paddedLength); err != nil {
 		return fmt.Errorf("failed to write length for tag %s: %w", elem.Tag(), err)
 	}
 
 	// Write value
-	if valueLength > 0 {
-		if needsByteSwap {
-			if err := w.writeByteSwappedValue(buf, valueLength, swapUnit); err != nil {
-				return fmt.Errorf("failed to convert byte order for tag %s: %w", elem.Tag(), err)
-			}
-		} else {
-			streamLargeValue := !buf.IsMemory()
-			if !streamLargeValue && w.largeObjectSize > 0 && valueLength > w.largeObjectSize {
-				streamLargeValue = true
-			}
-			if streamLargeValue {
-				written, err := buf.WriteTo(w.writer)
-				if err != nil {
-					return fmt.Errorf("failed to stream value for tag %s: %w", elem.Tag(), err)
-				}
-				if written != int64(valueLength) {
-					return fmt.Errorf("short write for tag %s: wrote %d bytes, expected %d", elem.Tag(), written, valueLength)
-				}
-			} else {
-				valueBytes := buf.Data()
-				if uint32(len(valueBytes)) != valueLength { //nolint:gosec // buffer sizes are uint32 by interface contract
-					return fmt.Errorf("buffer size mismatch for tag %s: got %d bytes, expected %d", elem.Tag(), len(valueBytes), valueLength)
-				}
-				if err := writeAll(w.writer, valueBytes); err != nil {
-					return fmt.Errorf("failed to write value for tag %s: %w", elem.Tag(), err)
-				}
-			}
-		}
+	if err := w.writeElementValue(buf, valueLength, paddedLength, swapUnit, needsByteSwap, padBeforeSwap, elem.Tag()); err != nil {
+		return err
 	}
-	if needsPadding {
-		w.header[0] = padByteForVR(elemVR)
+	if needsPadding && !padBeforeSwap {
+		w.header[0] = padByteForVR(outputVR)
 		if err := writeAll(w.writer, w.header[:1]); err != nil {
 			return fmt.Errorf("failed to write padding for tag %s: %w", elem.Tag(), err)
 		}
@@ -1077,16 +1113,124 @@ func (w *Writer) writeElementIn(elem element.Element, container *dataset.Dataset
 	return nil
 }
 
-// byteSwapUnit returns the byte-swap unit for elem, or 0 when a value has no
-// multi-byte structure to convert.
-func (w *Writer) byteSwapUnit(elem element.Element, container *dataset.Dataset) int {
-	// Encapsulated Pixel Data never reaches this function (fragments are written
-	// through their own walk events).
-	bitsAllocated := uint16(0)
-	if container != nil {
-		bitsAllocated = container.TryGetUInt16(tag.BitsAllocated, 0)
+// pixelDataWriteState is the local effective encoding for one element write.
+// It never mutates the source element.
+type pixelDataWriteState struct {
+	outputVR              *vr.VR
+	bitsAllocated         uint16
+	swapUnit              int
+	allowOddOWPad         bool
+	forceLittleEndianData bool
+}
+
+func resolvePixelDataWrite(elem element.Element, container *dataset.Dataset, isExplicitVR bool) pixelDataWriteState {
+	elemVR := elem.ValueRepresentation()
+	state := pixelDataWriteState{outputVR: elemVR}
+	if !tag.PixelData.Equals(elem.Tag()) {
+		state.outputVR = effectiveNonPixelVR(elem)
+		state.swapUnit = element.ByteSwapUnit(elem, 0)
+		return state
 	}
-	return element.ByteSwapUnit(elem, bitsAllocated)
+	if container != nil {
+		state.bitsAllocated = container.TryGetUInt16(tag.BitsAllocated, 0)
+	}
+	// PS3.5 A.1/A.2/A.4: native Pixel Data with more than 8 bits allocated per
+	// sample is OW, even when the element was mistagged OB. Implicit VR has no
+	// VR field and implies OW for Pixel Data, including <= 8 bits.
+	switch {
+	case elemVR != nil && elemVR.Code() == vr.CodeOB && state.bitsAllocated > 8:
+		state.outputVR = vr.OW
+	case !isExplicitVR && elemVR != nil && (elemVR.Code() == vr.CodeOB || elemVR.Code() == vr.CodeOW):
+		state.outputVR = vr.OW
+	}
+	state.swapUnit = element.ByteSwapUnit(elem, state.bitsAllocated)
+	if state.outputVR != nil && state.outputVR.Code() == vr.CodeOW &&
+		elemVR != nil && elemVR.Code() == vr.CodeOB {
+		// A native OB element promoted to OW follows OW word swap semantics
+		// without mutating the element.
+		state.swapUnit = vr.OW.ByteSwap()
+		if state.bitsAllocated == 1 || state.bitsAllocated == 8 {
+			// Valid 1-/8-bit native OB is a logical byte stream with no word
+			// order, regardless of the source syntax order recorded on elem.
+			state.forceLittleEndianData = true
+		}
+	}
+	state.allowOddOWPad = state.outputVR != nil && state.outputVR.Code() == vr.CodeOW &&
+		(state.bitsAllocated == 1 || state.bitsAllocated == 8 || state.bitsAllocated == 24)
+	return state
+}
+
+// effectiveNonPixelVR returns the VR to emit for a non-Pixel Data element.
+// PS3.6 defines Study Description and Series Description as LO; emit that
+// locally without mutating the source element or bytes.
+func effectiveNonPixelVR(elem element.Element) *vr.VR {
+	elemVR := elem.ValueRepresentation()
+	if elemVR != nil && elemVR.Code() == vr.CodePN &&
+		(tag.StudyDescription.Equals(elem.Tag()) || tag.SeriesDescription.Equals(elem.Tag())) {
+		return vr.LO
+	}
+	return elemVR
+}
+
+// validateATLength rejects an AT value that is not a multiple of 4 bytes
+// (PS3.5), even though the AT byte-swap unit is 2 bytes.
+func validateATLength(elementTag *tag.Tag, outputVR *vr.VR, valueLength uint32) error {
+	if outputVR == nil || outputVR.Code() != vr.CodeAT || valueLength%4 == 0 {
+		return nil
+	}
+	return fmt.Errorf("value length %d for tag %s and VR %s is not divisible by unit size %d",
+		valueLength, elementTag, outputVR, vr.AT.UnitSize())
+}
+
+// writeElementValue writes the value bytes, converting byte order and padding
+// before the swap when a sub-word OW stream goes to big endian.
+func (w *Writer) writeElementValue(
+	buf buffer.ByteBuffer,
+	valueLength, paddedLength uint32,
+	swapUnit int,
+	needsByteSwap, padBeforeSwap bool,
+	elementTag *tag.Tag,
+) error {
+	if valueLength == 0 {
+		return nil
+	}
+	if needsByteSwap {
+		swapBuf := buf
+		swapLength := valueLength
+		if padBeforeSwap {
+			// Pad before the word swap without materializing buf: the composite
+			// streams the original buffer followed by one zero byte. The
+			// MaxUint32 overflow check happened with paddedLength.
+			swapBuf = buffer.NewComposite(buf, buffer.NewMemory([]byte{0}))
+			swapLength = paddedLength
+		}
+		if err := w.writeByteSwappedValue(swapBuf, swapLength, swapUnit); err != nil {
+			return fmt.Errorf("failed to convert byte order for tag %s: %w", elementTag, err)
+		}
+		return nil
+	}
+	streamLargeValue := !buf.IsMemory()
+	if !streamLargeValue && w.largeObjectSize > 0 && valueLength > w.largeObjectSize {
+		streamLargeValue = true
+	}
+	if streamLargeValue {
+		written, err := buf.WriteTo(w.writer)
+		if err != nil {
+			return fmt.Errorf("failed to stream value for tag %s: %w", elementTag, err)
+		}
+		if written != int64(valueLength) {
+			return fmt.Errorf("short write for tag %s: wrote %d bytes, expected %d", elementTag, written, valueLength)
+		}
+		return nil
+	}
+	valueBytes := buf.Data()
+	if uint32(len(valueBytes)) != valueLength { //nolint:gosec // buffer sizes are uint32 by interface contract
+		return fmt.Errorf("buffer size mismatch for tag %s: got %d bytes, expected %d", elementTag, len(valueBytes), valueLength)
+	}
+	if err := writeAll(w.writer, valueBytes); err != nil {
+		return fmt.Errorf("failed to write value for tag %s: %w", elementTag, err)
+	}
+	return nil
 }
 
 // elementByteOrder returns the byte order to materialize for elem. Native Pixel
@@ -1119,7 +1263,7 @@ func (w *Writer) writeByteSwappedValue(buf buffer.ByteBuffer, valueLength uint32
 	const maxChunkSize uint32 = 1024 * 1024
 
 	chunkCapacity := maxChunkSize - maxChunkSize%uint32(swapUnit) //nolint:gosec // swap units are positive
-	chunk := make([]byte, chunkCapacity)
+	chunk := make([]byte, min(valueLength, chunkCapacity))
 	for offset := uint32(0); offset < valueLength; {
 		count := valueLength - offset
 		if count > chunkCapacity {

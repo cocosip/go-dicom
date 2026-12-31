@@ -63,6 +63,39 @@
 //   - Little Endian vs Big Endian byte order
 //   - File Meta Information (always Explicit VR Little Endian)
 //
+// # Pixel Data VR
+//
+// Native Pixel Data with Bits Allocated above 8 is written as OW and corrects
+// a declared OB locally without mutating the source dataset. Under explicit VR
+// output, native OB or OW with Bits Allocated 8 or below keeps its VR; implicit
+// VR output writes OW. OW is a stream of 16-bit words (PS3.5 Section 6.2), so
+// byte order conversion exchanges each 2-byte word for every integer bit depth,
+// including 24- and 32-bit samples, matching fo-dicom DicomReader/DicomWriter.
+// An odd logical stream is padded once before a word-order conversion; a
+// partial word is rejected. Float Pixel Data keeps its OF/OD sample width.
+// The legacy whole-sample OW swap is removed and cannot be selected.
+// Byte order is not validated, so an explicit OB above 8 with incorrect byte
+// order cannot be auto-detected.
+//
+// Encapsulated Pixel Data is always written with VR OB (PS3.5 A.4), even when
+// the in-memory element carries OW. Fragment bytes are opaque and are never
+// byte-swapped.
+//
+// # Value Representation Rules
+//
+// Study Description (0008,1030) and Series Description (0008,103E) are written
+// with VR LO (PS3.6) even when the source element declares PN, without
+// modifying the element or its raw bytes. Attribute Tag (AT) values must have a
+// length divisible by 4; other lengths are rejected before writing the tag in
+// every transfer syntax.
+//
+// Malformed fixed-width numeric and Other values that the parser converted to
+// UN because of an invalid value length are rejected before any bytes are
+// written. The error identifies the tag, the original VR, and the actual
+// length without exposing the value bytes. This applies to top-level and nested
+// elements under every transfer syntax, including file and network writes. An
+// ordinary UN element has no original VR and is written unchanged.
+//
 // # Implementation Information (RECOMMENDED APPROACH)
 //
 // Configure implementation information globally at application startup:

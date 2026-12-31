@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -432,7 +433,7 @@ func TestTranscoderNativePixelDataByteOrderUsesVR(t *testing.T) {
 	}
 }
 
-func TestTranscoderNativeThirtyTwoBitOWReversesSamples(t *testing.T) {
+func TestTranscoderNativeThirtyTwoBitOWSwapsWords(t *testing.T) {
 	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRLittleEndian)
 	for _, elem := range []element.Element{
 		element.NewUnsignedShort(tag.Rows, []uint16{1}),
@@ -466,10 +467,214 @@ func TestTranscoderNativeThirtyTwoBitOWReversesSamples(t *testing.T) {
 	if !ok {
 		t.Fatalf("transcoded Pixel Data = %T, want OW", gotElem)
 	}
-	want := []byte{0x44, 0x33, 0x22, 0x11}
+	// OW is a stream of 16-bit words; 32-bit samples are exchanged pairwise.
+	want := []byte{0x22, 0x11, 0x44, 0x33}
 	if got := word.GetData(); !bytes.Equal(got, want) {
 		t.Fatalf("Pixel Data = % x, want % x", got, want)
 	}
+}
+
+func TestTranscoderNativeOWWordOrderVectors(t *testing.T) {
+	tests := []struct {
+		name       string
+		bits       int
+		input, out *transfer.Syntax
+		value      []byte
+		want       []byte
+	}{
+		{name: "24-bit LE to BE", bits: 24, input: transfer.ExplicitVRLittleEndian, out: transfer.ExplicitVRBigEndian, value: decodeHex(t, "03 02 01 06 05 04"), want: decodeHex(t, "02 03 06 01 04 05")},
+		{name: "24-bit BE to LE", bits: 24, input: transfer.ExplicitVRBigEndian, out: transfer.ExplicitVRLittleEndian, value: decodeHex(t, "02 03 06 01 04 05"), want: decodeHex(t, "03 02 01 06 05 04")},
+		{name: "32-bit LE to BE", bits: 32, input: transfer.ExplicitVRLittleEndian, out: transfer.ExplicitVRBigEndian, value: decodeHex(t, "04 03 02 01"), want: decodeHex(t, "03 04 01 02")},
+		{name: "32-bit BE to LE", bits: 32, input: transfer.ExplicitVRBigEndian, out: transfer.ExplicitVRLittleEndian, value: decodeHex(t, "03 04 01 02"), want: decodeHex(t, "04 03 02 01")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := nativeOWDataset(t, tt.input, tt.bits, tt.value)
+			gotDS, err := newTestTranscoder(t, tt.input, tt.out).Transcode(context.Background(), ds)
+			if err != nil {
+				t.Fatalf("Transcode() error = %v", err)
+			}
+			elem, ok := gotDS.Get(tag.PixelData)
+			if !ok {
+				t.Fatal("transcoded dataset has no Pixel Data")
+			}
+			word, ok := elem.(*element.OtherWord)
+			if !ok {
+				t.Fatalf("Pixel Data = %T, want OW", elem)
+			}
+			if !bytes.Equal(word.GetData(), tt.want) {
+				t.Fatalf("Pixel Data = % x, want % x", word.GetData(), tt.want)
+			}
+		})
+	}
+}
+
+func TestTranscoderNativeOWOddTwentyFourBitPad(t *testing.T) {
+	ds := nativeOWDataset(t, transfer.ExplicitVRLittleEndian, 24, []byte{0x01, 0x02, 0x03})
+	gotDS, err := newTestTranscoder(t, transfer.ExplicitVRLittleEndian, transfer.ExplicitVRBigEndian).Transcode(context.Background(), ds)
+	if err != nil {
+		t.Fatalf("Transcode() error = %v", err)
+	}
+	elem, ok := gotDS.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("transcoded dataset has no Pixel Data")
+	}
+	word, ok := elem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("Pixel Data = %T, want OW", elem)
+	}
+	want := []byte{0x02, 0x01, 0x00, 0x03}
+	if !bytes.Equal(word.GetData(), want) {
+		t.Fatalf("Pixel Data = % x, want % x", word.GetData(), want)
+	}
+	// Convert the padded big-endian stream back and recover the original
+	// single 24-bit sample followed by the even-length pad.
+	back, err := newTestTranscoder(t, transfer.ExplicitVRBigEndian, transfer.ExplicitVRLittleEndian).Transcode(context.Background(), gotDS)
+	if err != nil {
+		t.Fatalf("Transcode(back) error = %v", err)
+	}
+	backElem, _ := back.Get(tag.PixelData)
+	backWord, ok := backElem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("back Pixel Data = %T, want OW", backElem)
+	}
+	if got := backWord.GetData(); !bytes.Equal(got, []byte{0x01, 0x02, 0x03, 0x00}) {
+		t.Fatalf("back Pixel Data = % x, want 01 02 03 00", got)
+	}
+}
+
+func TestTranscodeFileOWWordOrderMatchesMemory(t *testing.T) {
+	tests := []struct {
+		name       string
+		bits       int
+		input, out *transfer.Syntax
+		value      []byte
+		want       []byte
+	}{
+		{name: "24-bit LE to BE", bits: 24, input: transfer.ExplicitVRLittleEndian, out: transfer.ExplicitVRBigEndian, value: decodeHex(t, "03 02 01 06 05 04"), want: decodeHex(t, "02 03 06 01 04 05")},
+		{name: "24-bit BE to LE", bits: 24, input: transfer.ExplicitVRBigEndian, out: transfer.ExplicitVRLittleEndian, value: decodeHex(t, "02 03 06 01 04 05"), want: decodeHex(t, "03 02 01 06 05 04")},
+		{name: "32-bit LE to BE", bits: 32, input: transfer.ExplicitVRLittleEndian, out: transfer.ExplicitVRBigEndian, value: decodeHex(t, "04 03 02 01"), want: decodeHex(t, "03 04 01 02")},
+		{name: "32-bit BE to LE", bits: 32, input: transfer.ExplicitVRBigEndian, out: transfer.ExplicitVRLittleEndian, value: decodeHex(t, "03 04 01 02"), want: decodeHex(t, "04 03 02 01")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			width := len(tt.value) / (tt.bits / 8)
+			ds := streamDataset(t, tt.input, width, 1, tt.bits, 1)
+			pixel := element.NewOtherWord(tag.PixelData, tt.value)
+			element.SetByteOrder(pixel, tt.input.PixelDataByteOrder())
+			if err := ds.Add(pixel); err != nil {
+				t.Fatalf("add pixel data: %v", err)
+			}
+			srcPath := streamWriteFile(t, ds, tt.input, "ow-vector.dcm")
+			dstPath := filepath.Join(t.TempDir(), "ow-vector-out.dcm")
+			if err := newTestTranscoder(t, tt.input, tt.out).TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
+				t.Fatalf("TranscodeFile() error = %v", err)
+			}
+			res, err := parser.ParseFile(dstPath)
+			if err != nil {
+				t.Fatalf("ParseFile(output) error = %v", err)
+			}
+			elem, ok := res.Dataset.Get(tag.PixelData)
+			if !ok {
+				t.Fatal("output has no Pixel Data")
+			}
+			word, ok := elem.(*element.OtherWord)
+			if !ok {
+				t.Fatalf("output Pixel Data = %T, want OW", elem)
+			}
+			if got := word.GetData(); !bytes.Equal(got, tt.want) {
+				t.Fatalf("output Pixel Data = % x, want % x", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTranscodeFileOWOddTwentyFourBitPad(t *testing.T) {
+	ds := streamDataset(t, transfer.ExplicitVRLittleEndian, 1, 1, 24, 1)
+	pixel := element.NewOtherWord(tag.PixelData, []byte{0x01, 0x02, 0x03})
+	element.SetByteOrder(pixel, binary.LittleEndian)
+	if err := ds.Add(pixel); err != nil {
+		t.Fatalf("add pixel data: %v", err)
+	}
+	srcPath := streamWriteFile(t, ds, transfer.ExplicitVRLittleEndian, "ow-odd24.dcm")
+	dstPath := filepath.Join(t.TempDir(), "ow-odd24-out.dcm")
+	if err := newTestTranscoder(t, transfer.ExplicitVRLittleEndian, transfer.ExplicitVRBigEndian).TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
+		t.Fatalf("TranscodeFile() error = %v", err)
+	}
+	res, err := parser.ParseFile(dstPath)
+	if err != nil {
+		t.Fatalf("ParseFile(output) error = %v", err)
+	}
+	elem, ok := res.Dataset.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("output has no Pixel Data")
+	}
+	word, ok := elem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("output Pixel Data = %T, want OW", elem)
+	}
+	want := []byte{0x02, 0x01, 0x00, 0x03}
+	if got := word.GetData(); !bytes.Equal(got, want) {
+		t.Fatalf("output Pixel Data = % x, want % x", got, want)
+	}
+	backPath := filepath.Join(t.TempDir(), "ow-odd24-back.dcm")
+	if err := newTestTranscoder(t, transfer.ExplicitVRBigEndian, transfer.ExplicitVRLittleEndian).TranscodeFile(context.Background(), dstPath, backPath); err != nil {
+		t.Fatalf("TranscodeFile(back) error = %v", err)
+	}
+	backRes, err := parser.ParseFile(backPath)
+	if err != nil {
+		t.Fatalf("ParseFile(back) error = %v", err)
+	}
+	backElem, _ := backRes.Dataset.Get(tag.PixelData)
+	backWord, ok := backElem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("back output Pixel Data = %T, want OW", backElem)
+	}
+	if got := backWord.GetData(); !bytes.Equal(got, []byte{0x01, 0x02, 0x03, 0x00}) {
+		t.Fatalf("back output Pixel Data = % x, want 01 02 03 00", got)
+	}
+}
+
+func decodeHex(t *testing.T, text string) []byte {
+	t.Helper()
+	fields := strings.Fields(text)
+	out := make([]byte, len(fields))
+	for i, field := range fields {
+		var value int
+		if _, err := fmt.Sscanf(field, "%x", &value); err != nil {
+			t.Fatalf("decodeHex(%q): %v", text, err)
+		}
+		out[i] = byte(value)
+	}
+	return out
+}
+
+func nativeOWDataset(t *testing.T, syntax *transfer.Syntax, bits int, pixels []byte) *dataset.Dataset {
+	t.Helper()
+	bytesPerSample := (bits + 7) / 8
+	width := 1
+	if bytesPerSample > 0 {
+		width = len(pixels) / bytesPerSample
+	}
+	ds := dataset.NewWithTransferSyntax(syntax)
+	for _, elem := range []element.Element{
+		element.NewUnsignedShort(tag.Rows, []uint16{1}),
+		element.NewUnsignedShort(tag.Columns, []uint16{uint16(width)}),
+		element.NewUnsignedShort(tag.BitsAllocated, []uint16{uint16(bits)}),
+		element.NewUnsignedShort(tag.BitsStored, []uint16{uint16(bits)}),
+		element.NewUnsignedShort(tag.HighBit, []uint16{uint16(bits - 1)}),
+		element.NewUnsignedShort(tag.SamplesPerPixel, []uint16{1}),
+		element.NewUnsignedShort(tag.PixelRepresentation, []uint16{0}),
+		element.NewString(tag.PhotometricInterpretation, vr.CS, []string{pixel.Monochrome2.Value}),
+		element.NewOtherWord(tag.PixelData, append([]byte(nil), pixels...)),
+	} {
+		if err := ds.Add(elem); err != nil {
+			t.Fatalf("Dataset.Add(%s) error = %v", elem.Tag(), err)
+		}
+	}
+	pixelElem, _ := ds.Get(tag.PixelData)
+	element.SetByteOrder(pixelElem, syntax.PixelDataByteOrder())
+	return ds
 }
 
 // newNativePixelDataset builds a 1x1 16-bit native Pixel Data dataset whose

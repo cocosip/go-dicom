@@ -82,7 +82,10 @@ func frameInfoFromDataset(ds *dataset.Dataset, pixelTag *tag.Tag) (codec.FrameIn
 		return codec.FrameInfo{}, fmt.Errorf("missing or invalid Columns tag: %w", err)
 	}
 
-	bitsAllocated := ds.TryGetUInt16(tag.BitsAllocated, 0)
+	bitsAllocated, err := optionalDatasetUInt16(ds, tag.BitsAllocated)
+	if err != nil {
+		return codec.FrameInfo{}, err
+	}
 	if sampleSize := FloatPixelDataSampleSize(pixelTag); sampleSize != 0 && bitsAllocated < uint16(sampleSize)*8 {
 		bitsAllocated = uint16(sampleSize) * 8
 	}
@@ -90,17 +93,26 @@ func frameInfoFromDataset(ds *dataset.Dataset, pixelTag *tag.Tag) (codec.FrameIn
 		bitsAllocated = 16
 	}
 
-	bitsStored := ds.TryGetUInt16(tag.BitsStored, 0)
+	bitsStored, err := optionalDatasetUInt16(ds, tag.BitsStored)
+	if err != nil {
+		return codec.FrameInfo{}, err
+	}
 	if bitsStored == 0 {
 		bitsStored = bitsAllocated
 	}
 
-	highBit := ds.TryGetUInt16(tag.HighBit, 0)
+	highBit, err := optionalDatasetUInt16(ds, tag.HighBit)
+	if err != nil {
+		return codec.FrameInfo{}, err
+	}
 	if highBit == 0 && bitsStored > 0 {
 		highBit = bitsStored - 1
 	}
 
-	samplesPerPixel := ds.TryGetUInt16(tag.SamplesPerPixel, 0)
+	samplesPerPixel, err := optionalDatasetUInt16(ds, tag.SamplesPerPixel)
+	if err != nil {
+		return codec.FrameInfo{}, err
+	}
 	if samplesPerPixel == 0 {
 		samplesPerPixel = 1
 	}
@@ -110,16 +122,38 @@ func frameInfoFromDataset(ds *dataset.Dataset, pixelTag *tag.Tag) (codec.FrameIn
 		return codec.FrameInfo{}, fmt.Errorf("invalid photometric interpretation %q: %w", photometric, err)
 	}
 
-	representation := pixel.Representation(ds.TryGetUInt16(tag.PixelRepresentation, 0))
+	representationValue, err := optionalDatasetUInt16(ds, tag.PixelRepresentation)
+	if err != nil {
+		return codec.FrameInfo{}, err
+	}
+	planarConfiguration, err := optionalDatasetUInt16(ds, tag.PlanarConfiguration)
+	if err != nil {
+		return codec.FrameInfo{}, err
+	}
+	representation := pixel.Representation(representationValue)
 	return codec.FrameInfo{
 		Width:                     columns,
 		Height:                    rows,
 		BitDepth:                  *pixel.NewBitDepth(bitsAllocated, bitsStored, highBit, representation.IsSigned()),
 		SamplesPerPixel:           samplesPerPixel,
 		PixelRepresentation:       representation,
-		PlanarConfiguration:       pixel.PlanarConfiguration(ds.TryGetUInt16(tag.PlanarConfiguration, 0)),
+		PlanarConfiguration:       pixel.PlanarConfiguration(planarConfiguration),
 		PhotometricInterpretation: *photometricValue,
 	}, nil
+}
+
+// optionalDatasetUInt16 reads a uint16 image attribute when present. An absent
+// element returns 0 so callers retain their legacy defaults, while a present
+// element of the wrong type or with an unreadable value is an error.
+func optionalDatasetUInt16(ds *dataset.Dataset, t *tag.Tag) (uint16, error) {
+	if !ds.Contains(t) {
+		return 0, nil
+	}
+	value, err := ds.GetUInt16(t, 0)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s tag: %w", t, err)
+	}
+	return value, nil
 }
 
 // datasetPhotometricInterpretation parses (0028,0004), tolerating whitespace/NUL
@@ -128,7 +162,14 @@ func frameInfoFromDataset(ds *dataset.Dataset, pixelTag *tag.Tag) (codec.FrameIn
 // color when all three Palette Color Lookup Table descriptors are present, and
 // MONOCHROME2 otherwise.
 func datasetPhotometricInterpretation(ds *dataset.Dataset, samplesPerPixel uint16) (string, *pixel.PhotometricInterpretation, error) {
-	value := ds.TryGetString(tag.PhotometricInterpretation)
+	value := ""
+	if ds.Contains(tag.PhotometricInterpretation) {
+		decoded, err := ds.GetStringWithError(tag.PhotometricInterpretation)
+		if err != nil {
+			return "", nil, fmt.Errorf("unreadable Photometric Interpretation tag: %w", err)
+		}
+		value = decoded
+	}
 	if value == "" {
 		switch {
 		case samplesPerPixel > 1:

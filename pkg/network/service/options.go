@@ -46,6 +46,7 @@ type Settings struct {
 	SupportedSOPClasses       []string
 	AsynchronousOperations    *pdu.AsynchronousOperationsWindow
 	AssociationRequestor      bool
+	ConvertWrongLengthToUN    bool
 }
 
 // Options returns the service options described by s.
@@ -58,6 +59,7 @@ func (s Settings) Options() []Option {
 		WithMetricsObserver(s.MetricsObserver),
 		WithMaxPDULength(s.MaxPDULength),
 		WithMaxMessageSize(s.MaxMessageSize),
+		WithConvertWrongLengthToUN(s.ConvertWrongLengthToUN),
 		WithImplementationClassUID(s.ImplementationClassUID),
 		WithImplementationVersionName(s.ImplementationVersionName),
 		WithRequestTimeout(s.RequestTimeout),
@@ -108,6 +110,12 @@ type serviceConfig struct {
 	// one message cannot grow memory beyond this bound.
 	// Default: 512 MiB (0 means unlimited).
 	maxMessageSize uint32
+
+	// convertWrongLengthToUN decodes received data set values whose fixed-width
+	// VR byte length is not a multiple of the value unit as UN while preserving
+	// the raw wire bytes. Command sets are always decoded strictly.
+	// Default: true.
+	convertWrongLengthToUN bool
 
 	// implementationClassUID / implementationVersionName identify the local AE
 	// in the A-ASSOCIATE-RQ and A-ASSOCIATE-AC (PS3.7 D.3.3.2). They never take
@@ -216,6 +224,7 @@ func defaultServiceConfig() *serviceConfig {
 	return &serviceConfig{
 		maxPDULength:              16384, // 16 KB
 		maxMessageSize:            512 << 20,
+		convertWrongLengthToUN:    true,
 		maxConcurrentRequests:     1024,
 		implementationClassUID:    association.DefaultImplementationClassUID,
 		implementationVersionName: association.DefaultImplementationVersionName,
@@ -269,6 +278,16 @@ func WithMaxPDULength(length uint32) Option {
 func WithMaxMessageSize(size uint32) Option {
 	return func(c *serviceConfig) {
 		c.maxMessageSize = size
+	}
+}
+
+// WithConvertWrongLengthToUN controls whether received data set values whose
+// fixed-width VR byte length is not a whole multiple of the value unit are
+// decoded as UN while preserving the raw wire bytes. Default: true. Command
+// sets are always decoded strictly and are not affected by this option.
+func WithConvertWrongLengthToUN(convert bool) Option {
+	return func(c *serviceConfig) {
+		c.convertWrongLengthToUN = convert
 	}
 }
 

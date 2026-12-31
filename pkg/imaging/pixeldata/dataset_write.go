@@ -42,17 +42,34 @@ func NewForDataset(ds *dataset.Dataset) (*Data, error) {
 		return nil, fmt.Errorf("cannot represent encapsulated Pixel Data with Bits Allocated %d", bitsAllocated)
 	}
 
-	bitsStored := ds.TryGetUInt16(tag.BitsStored, 0)
+	bitsStored, err := optionalDatasetUInt16(ds, tag.BitsStored)
+	if err != nil {
+		return nil, err
+	}
 	if bitsStored == 0 {
 		bitsStored = bitsAllocated
 	}
-	highBit := ds.TryGetUInt16(tag.HighBit, 0)
+	highBit, err := optionalDatasetUInt16(ds, tag.HighBit)
+	if err != nil {
+		return nil, err
+	}
 	if highBit == 0 && bitsStored > 1 {
 		highBit = bitsStored - 1
 	}
-	samplesPerPixel := ds.TryGetUInt16(tag.SamplesPerPixel, 0)
+	samplesPerPixel, err := optionalDatasetUInt16(ds, tag.SamplesPerPixel)
+	if err != nil {
+		return nil, err
+	}
 	if samplesPerPixel == 0 {
 		samplesPerPixel = 1
+	}
+	representation, err := optionalDatasetUInt16(ds, tag.PixelRepresentation)
+	if err != nil {
+		return nil, err
+	}
+	planarConfiguration, err := optionalDatasetUInt16(ds, tag.PlanarConfiguration)
+	if err != nil {
+		return nil, err
 	}
 
 	photometricText, photometric, err := datasetPhotometricInterpretation(ds, samplesPerPixel)
@@ -68,8 +85,8 @@ func NewForDataset(ds *dataset.Dataset) (*Data, error) {
 		BitsStored:                bitsStored,
 		HighBit:                   highBit,
 		SamplesPerPixel:           samplesPerPixel,
-		PixelRepresentation:       pixel.Representation(ds.TryGetUInt16(tag.PixelRepresentation, 0)),
-		PlanarConfiguration:       pixel.PlanarConfiguration(ds.TryGetUInt16(tag.PlanarConfiguration, 0)),
+		PixelRepresentation:       pixel.Representation(representation),
+		PlanarConfiguration:       pixel.PlanarConfiguration(planarConfiguration),
 		PhotometricInterpretation: photometric,
 		Encapsulated:              syntax.IsEncapsulated(),
 		TransferSyntaxUID:         syntax.UID().UID(),
@@ -161,11 +178,17 @@ func validateWriteMetadata(ds *dataset.Dataset, info *Info) error {
 		return fmt.Errorf("DICOM RGB requires Samples Per Pixel 3, got %d", info.SamplesPerPixel)
 	}
 	rows, err := ds.GetUInt16(tag.Rows, 0)
-	if err != nil || rows != info.Height {
+	if err != nil {
+		return fmt.Errorf("missing or invalid Rows tag: %w", err)
+	}
+	if rows != info.Height {
 		return fmt.Errorf("pixel data Height %d does not match Dataset Rows %d", info.Height, rows)
 	}
 	columns, err := ds.GetUInt16(tag.Columns, 0)
-	if err != nil || columns != info.Width {
+	if err != nil {
+		return fmt.Errorf("missing or invalid Columns tag: %w", err)
+	}
+	if columns != info.Width {
 		return fmt.Errorf("pixel data Width %d does not match Dataset Columns %d", info.Width, columns)
 	}
 	compare := []struct {
@@ -180,7 +203,10 @@ func validateWriteMetadata(ds *dataset.Dataset, info *Info) error {
 		{"Planar Configuration", tag.PlanarConfiguration, uint16(info.PlanarConfiguration)},
 	}
 	for _, item := range compare {
-		got := ds.TryGetUInt16(item.tag, 0)
+		got, err := optionalDatasetUInt16(ds, item.tag)
+		if err != nil {
+			return fmt.Errorf("cannot validate pixel data %s: %w", item.name, err)
+		}
 		if got != item.want {
 			return fmt.Errorf("pixel data %s %d does not match Dataset %s %d", item.name, item.want, item.name, got)
 		}

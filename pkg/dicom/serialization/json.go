@@ -232,11 +232,20 @@ func (w *jsonWriter) writeTagKey(elem element.Element) error {
 // The JSON and XML writers have to do the same: emitting OW for an Item stream
 // makes the reader treat those bytes as 16-bit values, which silently doubles the
 // length instead of restoring the fragments.
-func serializedVRCode(elem element.Element) string {
+//
+// Native Pixel Data (7FE0,0010) may use OB or OW at Bits Allocated <= 8 and
+// must use OW above 8. A native element mislabeled OB with Bits Allocated > 8
+// is written as OW so InlineBinary readers decode it as multi-byte samples. A
+// valid <= 8 OB or OW keeps its VR, as do OB and UN values of other tags.
+func serializedVRCode(elem element.Element, bitsAllocated uint16) string {
 	if _, isFragment := fragmentSequenceOf(elem); isFragment {
 		return vr.CodeOB
 	}
-	return elem.ValueRepresentation().Code()
+	code := elem.ValueRepresentation().Code()
+	if code == vr.CodeOB && tag.PixelData.Equals(elem.Tag()) && bitsAllocated > 8 {
+		return vr.CodeOW
+	}
+	return code
 }
 
 // writeElementAt writes a DICOM element as JSON. root reports whether the
@@ -246,7 +255,7 @@ func (w *jsonWriter) writeElementAt(elem element.Element, root bool) error {
 
 	// Write VR
 	w.buf.WriteString(`"vr":"`)
-	w.buf.WriteString(serializedVRCode(elem))
+	w.buf.WriteString(serializedVRCode(elem, w.bitsAllocated))
 	w.buf.WriteString(`"`)
 
 	// Write value based on VR type
@@ -750,29 +759,29 @@ func (w *jsonWriter) writeAttributeTag(elem element.Element) error {
 
 // littleEndianBinary returns data normalized to little-endian, as DICOM JSON/XML
 // binary values require. Word/float based "Other" VRs (OD, OF, OL, OV, OW) from a
-// big-endian dataset are byte-swapped per value unit; little-endian values are
+// big-endian dataset are byte-swapped per value unit; OW is always exchanged in
+// 16-bit words, including 24- and 32-bit samples, while little-endian values are
 // returned unchanged.
 //
 // OB and UN are byte strings with no byte order semantics (PS3.5 6.2), so their
 // bytes are emitted unchanged: PS3.18 F.2.7 defines InlineBinary as the base64
 // encoding of the PS3.5-encoded Value Field, and reordering those bytes would
-// corrupt them.
-//
-// bitsAllocated is the containing dataset's Bits Allocated. Native Pixel Data is
-// converted in sample-sized units, so a 32-bit sample (two OW words) is not
-// swapped one word at a time.
+// corrupt them. The exception is native Pixel Data mislabeled OB with Bits
+// Allocated > 8, which serializedVRCode writes as OW and which is normalized
+// here as word-based data.
 func littleEndianBinary(elem element.Element, data []byte, bitsAllocated uint16) []byte {
-	if v := elem.ValueRepresentation(); v != nil {
-		switch v.Code() {
-		case vr.CodeOB, vr.CodeUN:
-			return data
-		}
+	effectiveCode := serializedVRCode(elem, bitsAllocated)
+	if effectiveCode == vr.CodeOB || effectiveCode == vr.CodeUN {
+		return data
 	}
 	order, known := element.NumericByteOrder(elem)
 	if !known || order != binary.BigEndian {
 		return data
 	}
 	unit := element.ByteSwapUnit(elem, bitsAllocated)
+	if effectiveCode == vr.CodeOW {
+		unit = vr.OW.ByteSwap()
+	}
 	if unit <= 1 || len(data) < unit {
 		return data
 	}

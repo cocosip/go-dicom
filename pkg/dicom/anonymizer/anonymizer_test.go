@@ -4,6 +4,7 @@
 package anonymizer
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -20,6 +21,7 @@ const (
 	customPatientID         = "ANON-ID-001"
 	explicitlyKeptPatientID = "patient-123"
 	ctImageStorageUID       = "1.2.840.10008.5.1.4.1.1.2"
+	temporalInfoModified    = "MODIFIED"
 )
 
 func TestNewAnonymizer(t *testing.T) {
@@ -798,7 +800,7 @@ func TestAnonymizerShiftsRetainedDatesAndMarksModified(t *testing.T) {
 	if got == "20200101" || got == "19000101" {
 		t.Fatalf("AcquisitionDate = %q, want a shifted date", got)
 	}
-	if modified, ok := ds.GetString(tag.LongitudinalTemporalInformationModified); !ok || modified != "MODIFIED" {
+	if modified, ok := ds.GetString(tag.LongitudinalTemporalInformationModified); !ok || modified != temporalInfoModified {
 		t.Fatalf("(0028,0303) = %q,%v, want MODIFIED", modified, ok)
 	}
 }
@@ -923,5 +925,191 @@ func TestAnonymizerRetainFullDatesKeepsValuesAndMarksUnmodified(t *testing.T) {
 	}
 	if got, ok := ds.GetString(tag.LongitudinalTemporalInformationModified); !ok || got != "UNMODIFIED" {
 		t.Fatalf("(0028,0303) = %q,%v, want UNMODIFIED", got, ok)
+	}
+}
+
+func TestAnonymizerAddsTemporalMarkerWithoutDateAttribute(t *testing.T) {
+	tests := []struct {
+		name   string
+		option SecurityProfileOptions
+		want   string
+	}{
+		{name: "modified", option: RetainLongModifDates, want: temporalInfoModified},
+		{name: "unmodified", option: RetainLongFullDates, want: "UNMODIFIED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name+"/no-date", func(t *testing.T) {
+			ds := dataset.New()
+			if err := ds.Add(element.NewString(tag.SOPClassUID, vr.UI, []string{ctImageStorageUID})); err != nil {
+				t.Fatal(err)
+			}
+			if err := NewAnonymizer(NewSecurityProfile(BasicProfile | tt.option)).AnonymizeInPlace(ds); err != nil {
+				t.Fatalf("AnonymizeInPlace() error = %v", err)
+			}
+			if got, ok := ds.GetString(tag.LongitudinalTemporalInformationModified); !ok || got != tt.want {
+				t.Fatalf("(0028,0303) = %q,%v, want %s", got, ok, tt.want)
+			}
+		})
+		t.Run(tt.name+"/instance-creation-date-only", func(t *testing.T) {
+			ds := dataset.New()
+			if err := ds.Add(element.NewString(tag.InstanceCreationDate, vr.DA, []string{"20200101"})); err != nil {
+				t.Fatal(err)
+			}
+			if err := NewAnonymizer(NewSecurityProfile(BasicProfile | tt.option)).AnonymizeInPlace(ds); err != nil {
+				t.Fatalf("AnonymizeInPlace() error = %v", err)
+			}
+			if got, ok := ds.GetString(tag.LongitudinalTemporalInformationModified); !ok || got != tt.want {
+				t.Fatalf("(0028,0303) = %q,%v, want %s", got, ok, tt.want)
+			}
+		})
+	}
+}
+
+func TestAnonymizerTemporalMarkerOnlyAtTopLevel(t *testing.T) {
+	item := dataset.New()
+	if err := item.Add(element.NewString(tag.InstanceCreationDate, vr.DA, []string{"20200101"})); err != nil {
+		t.Fatal(err)
+	}
+	ds := dataset.New()
+	if err := ds.Add(dataset.NewSequenceWithItems(tag.ProcedureCodeSequence, []*dataset.Dataset{item})); err != nil {
+		t.Fatal(err)
+	}
+	profile := NewSecurityProfile(BasicProfile | RetainLongModifDates)
+	profile.OverrideAction(tag.ProcedureCodeSequence, ActionK)
+	if err := NewAnonymizer(profile).AnonymizeInPlace(ds); err != nil {
+		t.Fatalf("AnonymizeInPlace() error = %v", err)
+	}
+	if got, ok := ds.GetString(tag.LongitudinalTemporalInformationModified); !ok || got != temporalInfoModified {
+		t.Fatalf("top-level (0028,0303) = %q,%v, want MODIFIED", got, ok)
+	}
+	if item.Contains(tag.LongitudinalTemporalInformationModified) {
+		t.Fatal("sequence item must not receive (0028,0303)")
+	}
+}
+
+func TestAnonymizerTemporalMarkerDefaultUnaffected(t *testing.T) {
+	ds := dataset.New()
+	if err := ds.Add(element.NewString(tag.StudyDate, vr.DA, []string{"20200101"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewAnonymizer(nil).AnonymizeInPlace(ds); err != nil {
+		t.Fatalf("AnonymizeInPlace() error = %v", err)
+	}
+	if ds.Contains(tag.LongitudinalTemporalInformationModified) {
+		t.Fatal("default profile must not add (0028,0303)")
+	}
+}
+
+func TestShiftDTValue(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		offsetDays int
+		want       string
+		wantOK     bool
+	}{
+		// Legitimate full-precision values keep time, fraction, and timezone.
+		{name: "full datetime with offset", input: "20260102120000+0800", offsetDays: -10000, want: "19980817120000+0800", wantOK: true},
+		{name: "fractional seconds", input: "20260102120000.123456", offsetDays: -10000, want: "19980817120000.123456", wantOK: true},
+		{name: "fraction and negative offset", input: "20260102120000.123456-0500", offsetDays: -10000, want: "19980817120000.123456-0500", wantOK: true},
+		{name: "date only", input: "20260102", offsetDays: -10000, want: "19980817", wantOK: true},
+		{name: "hour precision", input: "2026010212", offsetDays: -10000, want: "1998081712", wantOK: true},
+		{name: "leap day minus one", input: "20240229120000.123+0800", offsetDays: -1, want: "20240228120000.123+0800", wantOK: true},
+		{name: "leap day plus one", input: "20240229", offsetDays: 1, want: "20240301", wantOK: true},
+
+		// Reduced precision anchors on the first day, shifts, then restores precision.
+		{name: "year only", input: "2024", offsetDays: -10000, want: "1996", wantOK: true},
+		{name: "year and positive timezone", input: "2024+0800", offsetDays: -10000, want: "1996+0800", wantOK: true},
+		{name: "year and max offset", input: "2024+1400", offsetDays: -10000, want: "1996+1400", wantOK: true},
+		{name: "year and min offset", input: "2024-1200", offsetDays: -10000, want: "1996-1200", wantOK: true},
+		{name: "year month", input: "202401", offsetDays: -10000, want: "199608", wantOK: true},
+		{name: "year month cross year backward", input: "202401", offsetDays: -1, want: "202312", wantOK: true},
+		{name: "year month cross year forward", input: "202312", offsetDays: 31, want: "202401", wantOK: true},
+		{name: "year month cross month through leap day", input: "202403", offsetDays: -1, want: "202402", wantOK: true},
+		{name: "year month cross month forward", input: "202402", offsetDays: 30, want: "202403", wantOK: true},
+		{name: "year month negative timezone", input: "202412-0500", offsetDays: -10000, want: "199707-0500", wantOK: true},
+		{name: "year month positive timezone", input: "202412+0830", offsetDays: -10000, want: "199707+0830", wantOK: true},
+
+		// Invalid reduced-precision input must fail rather than pass through.
+		{name: "invalid month", input: "202413", offsetDays: -10000},
+		{name: "zero month", input: "202400", offsetDays: -10000},
+		{name: "invalid month with timezone", input: "202413+0800", offsetDays: -10000},
+		{name: "invalid positive offset range", input: "2024+1500", offsetDays: -10000},
+		{name: "invalid offset minutes", input: "2024+1401", offsetDays: -10000},
+		{name: "invalid negative offset range", input: "2024-1300", offsetDays: -10000},
+		{name: "negative zero offset", input: "2024-0000", offsetDays: -10000},
+		{name: "short offset", input: "2024+08", offsetDays: -10000},
+		{name: "odd precision", input: "20245", offsetDays: -10000},
+		{name: "too short", input: "202", offsetDays: -10000},
+		{name: "invalid full value hour", input: "20240101250000", offsetDays: -10000},
+		{name: "invalid full calendar date", input: "20240230", offsetDays: -10000},
+		{name: "too many fraction digits", input: "20240101120000.1234567", offsetDays: -10000},
+		{name: "ampersand offset", input: "20240101120000&+0800", offsetDays: -10000},
+
+		// Query ranges accepted by VR validation are not anonymizable values.
+		{name: "date range", input: "20000101-20010101", offsetDays: -10000},
+		{name: "open start range", input: "-20010101", offsetDays: -10000},
+		{name: "open end range", input: "20000101-", offsetDays: -10000},
+		{name: "reduced range", input: "202401-202403", offsetDays: -10000},
+		{name: "year range", input: "2024-2025", offsetDays: -10000},
+
+		// Shifting outside the four-digit DT year range must fail.
+		{name: "underflow full datetime", input: "00010101000000", offsetDays: -10000},
+		{name: "underflow year", input: "0001+0800", offsetDays: -10000},
+		{name: "underflow month", input: "000101", offsetDays: -10000},
+		{name: "overflow reduced year", input: "9999", offsetDays: 10000},
+		{name: "overflow full date", input: "99991231", offsetDays: 1},
+		{name: "overflow extreme offset", input: "2024", offsetDays: math.MaxInt},
+		{name: "underflow extreme offset", input: "2024", offsetDays: math.MinInt},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := shiftDTValue(tt.input, tt.offsetDays)
+			if ok != tt.wantOK {
+				t.Fatalf("shiftDTValue(%q, %d) ok = %v, got %q, want ok %v", tt.input, tt.offsetDays, ok, got, tt.wantOK)
+			}
+			if got != tt.want {
+				t.Errorf("shiftDTValue(%q, %d) = %q, want %q", tt.input, tt.offsetDays, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAnonymizerShiftsDateTimeWithRetainLongModifDates(t *testing.T) {
+	const dummyDateTime = "19000101000000"
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "reduced year positive timezone", input: "2024+0800", want: "1996+0800"},
+		{name: "reduced year month negative timezone", input: "202412-0500", want: "199707-0500"},
+		{name: "full precision fraction timezone", input: "20260102120000.123456+0800", want: "19980817120000.123456+0800"},
+		{name: "full precision leap day", input: "20240229120000.123-0500", want: "19961013120000.123-0500"},
+		{name: "invalid reduced month", input: "202413+0800", want: dummyDateTime},
+		{name: "invalid reduced timezone", input: "2024+1500", want: dummyDateTime},
+		{name: "query range", input: "20000101-20010101", want: dummyDateTime},
+		{name: "underflow full datetime", input: "00010101000000", want: dummyDateTime},
+		{name: "underflow reduced year", input: "0001+0800", want: dummyDateTime},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := dataset.New()
+			ds.SetAutoValidate(false) // Invalid source values must reach the anonymizer.
+			if err := ds.Add(element.NewString(tag.AcquisitionDateTime, vr.DT, []string{tt.input})); err != nil {
+				t.Fatal(err)
+			}
+			anon := NewAnonymizer(NewSecurityProfile(BasicProfile | RetainLongModifDates))
+			if err := anon.AnonymizeInPlace(ds); err != nil {
+				t.Fatalf("AnonymizeInPlace() error = %v", err)
+			}
+			got, ok := ds.GetString(tag.AcquisitionDateTime)
+			if !ok || got != tt.want {
+				t.Errorf("AcquisitionDateTime = %q, %v; want %q", got, ok, tt.want)
+			}
+			if marker, ok := ds.GetString(tag.LongitudinalTemporalInformationModified); !ok || marker != temporalInfoModified {
+				t.Errorf("(0028,0303) = %q, %v; want %q", marker, ok, temporalInfoModified)
+			}
+		})
 	}
 }

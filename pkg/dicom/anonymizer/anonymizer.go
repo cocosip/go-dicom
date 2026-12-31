@@ -732,20 +732,9 @@ func (a *Anonymizer) applyTopLevelTransforms(ds *dataset.Dataset) {
 			}
 		}
 	}
-	if a.dateMarker != "" && hasDateAttribute(ds) {
+	if a.dateMarker != "" {
 		_ = ds.AddOrUpdate(element.NewString(tag.LongitudinalTemporalInformationModified, vr.CS, []string{a.dateMarker}))
 	}
-}
-
-// hasDateAttribute reports whether the dataset carries a date-type attribute
-// that PS3.15 E.3.6 requires to be summarized in (0028,0303).
-func hasDateAttribute(ds *dataset.Dataset) bool {
-	for _, t := range []*tag.Tag{tag.StudyDate, tag.SeriesDate, tag.AcquisitionDate, tag.ContentDate, tag.AcquisitionDateTime} {
-		if ds.Contains(t) {
-			return true
-		}
-	}
-	return false
 }
 
 // isPrivateTag reports whether the tag belongs to a private group.
@@ -790,67 +779,73 @@ func (a *Anonymizer) shiftDateTimeValue(ds *dataset.Dataset, elem element.Elemen
 	return a.replaceString(ds, elem, dummyStringValue(elem.ValueRepresentation()))
 }
 
-// shiftDTValue shifts the date part of a DT value while keeping the time,
-// fractional seconds, and UTC offset exactly as they were written.
+// shiftDTValue shifts the date part of a single DT value, preserving time,
+// fractional seconds, UTC offset, and input precision.
+//
+// Time and calendar fields come from vr.ValidateDT, while the offset is checked
+// separately because ValidateDT also accepts query ranges. Reduced-precision
+// YYYY and YYYYMM values anchor on the first day of the period.
 func shiftDTValue(value string, offsetDays int) (string, bool) {
-	const dateLayout = "20060102"
-	if len(value) < 8 {
+	// Bound the shift before AddDate to prevent overflow and invalid years.
+	const maxShiftDays = 4_000_000
+	if offsetDays < -maxShiftDays || offsetDays > maxShiftDays {
 		return "", false
 	}
-	datePart := value[:8]
-	for i := 0; i < 8; i++ {
-		if value[i] < '0' || value[i] > '9' {
+
+	// A sign is valid only as the start of a four-digit UTC offset suffix.
+	main, offset := value, ""
+	if i := strings.IndexAny(value, "+-"); i >= 0 {
+		if i != len(value)-5 {
 			return "", false
 		}
+		main, offset = value[:i], value[i:]
 	}
-	rest := value[8:]
-
-	// Split an optional trailing UTC offset before validating the time part.
-	offset := ""
-	if len(rest) >= 5 {
-		signIndex := len(rest) - 5
-		if rest[signIndex] == '+' || rest[signIndex] == '-' {
-			candidate := rest[signIndex:]
-			if digits(candidate[1:]) {
-				offset = candidate
-				rest = rest[:signIndex]
-			}
-		}
-	}
-
-	// The remaining time part must be empty or HH, HHMM, HHMMSS, HHMMSS.F.
-	fraction := ""
-	if dot := strings.IndexByte(rest, '.'); dot >= 0 {
-		fraction = rest[dot:]
-		rest = rest[:dot]
-		if !digits(fraction[1:]) || len(fraction)-1 < 1 || len(fraction)-1 > 6 {
-			return "", false
-		}
-	}
-	switch len(rest) {
-	case 0, 2, 4, 6:
-	default:
+	// ValidateDT trims trailing spaces, so reject whitespace explicitly.
+	if len(main) < 4 || strings.TrimSpace(main) != main {
 		return "", false
 	}
-	if rest != "" && !digits(rest) {
+	if err := vr.ValidateDT(main); err != nil {
+		return "", false
+	}
+	if offset != "" && !validDTOffset(offset) {
 		return "", false
 	}
 
-	t, err := time.Parse(dateLayout, datePart)
+	precision := min(8, len(main))
+	layout := "20060102"[:precision]
+	t, err := time.Parse(layout, main[:precision])
 	if err != nil {
 		return "", false
 	}
-	shifted := t.AddDate(0, 0, offsetDays).Format(dateLayout)
-	return shifted + rest + fraction + offset, true
+	shifted := t.AddDate(0, 0, offsetDays)
+	if shifted.Year() < 0 || shifted.Year() > 9999 {
+		return "", false
+	}
+	return shifted.Format(layout) + main[precision:] + offset, true
 }
 
-func digits(value string) bool {
-	for i := 0; i < len(value); i++ {
-		if value[i] < '0' || value[i] > '9' {
+// validDTOffset checks a DT UTC offset suffix against PS3.5 Table 6.2-1.
+func validDTOffset(offset string) bool {
+	if len(offset) != 5 || (offset[0] != '+' && offset[0] != '-') {
+		return false
+	}
+	for i := 1; i < len(offset); i++ {
+		if offset[i] < '0' || offset[i] > '9' {
 			return false
 		}
 	}
-	return true
+	if offset == "-0000" {
+		return false
+	}
+	hours := int(offset[1]-'0')*10 + int(offset[2]-'0')
+	minutes := int(offset[3]-'0')*10 + int(offset[4]-'0')
+	if minutes > 59 {
+		return false
+	}
+	if offset[0] == '+' {
+		return hours < 14 || (hours == 14 && minutes == 0)
+	}
+	return hours < 12 || (hours == 12 && minutes == 0)
 }
 
 // replaceUID replaces a UID element with new anonymized UIDs. PS3.15 Table

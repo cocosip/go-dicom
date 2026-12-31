@@ -135,6 +135,35 @@ if err := writer.Write(file, ds); err != nil {
 `writer.Write` defaults to Explicit VR Little Endian and generates the File Meta
 Information; `writer.WithTransferSyntax` selects another syntax.
 
+## Compatibility
+
+`parser.WithConvertWrongLengthToUN(true)` is on by default: a fixed-width numeric
+or Other value (AT, US, SS, UL, SL, FL, FD, SV, UV, OD, OF, OL, OV) whose byte
+length is not a whole multiple of its value unit is decoded as `*element.Unknown`
+(UN) instead of failing the parse. Pass `parser.WithConvertWrongLengthToUN(false)`
+to restore strict rejection:
+
+```go
+result, err := parser.Parse(reader) // default: convert
+strict, err := parser.Parse(strictReader, parser.WithConvertWrongLengthToUN(false))
+result, err = parser.ParseFile("example.dcm") // same default
+strict, err = parser.ParseFile("example.dcm", parser.WithConvertWrongLengthToUN(false))
+```
+
+A converted element keeps the raw wire bytes and reports the original VR through
+`Unknown.WrongLengthVR()`; ordinary UN returns nil. JSON and XML emit those raw
+bytes as base64 `InlineBinary`. Group 0000 and File Meta (0002) are always strict
+and never converted. Network data sets share the default and opt out with
+`service.WithConvertWrongLengthToUN(false)`, `client.WithConvertWrongLengthToUN(false)`
+or `server.WithConvertWrongLengthToUN(false)`; DIMSE command sets stay strict.
+
+The writer rejects converted UN before writing any bytes, naming the tag, original
+VR and length; replace or repair the element (for example with a correctly typed
+value or a plain `element.NewUnknown`) before writing. Ordinary UN is written
+unchanged. AT values must have a length divisible by 4, and Study Description
+(0008,1030) / Series Description (0008,103E) are written as LO even when the source
+element carries PN, without mutating the element or its bytes.
+
 ## Logging
 
 Logging is opt-in. go-dicom never reads or replaces `slog.Default()`:

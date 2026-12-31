@@ -10,7 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **dicom/parser**: `WithConvertWrongLengthToUN` (off by default) reinterprets a fixed-width numeric or Other value whose byte length is not a whole multiple of its value unit (AT, US, SS, UL, SL, FL, FD, SV, UV, OD, OF, OL, OV) as UN and keeps the raw wire bytes, so JSON and XML serialize the value as InlineBinary. Whole-unit values keep their declared VR, and without the option a malformed value is rejected as before.
+- **dicom/parser**: `WithConvertWrongLengthToUN` (was off by default in v1.2.5) reinterprets a fixed-width numeric or Other value whose byte length is not a whole multiple of its value unit (AT, US, SS, UL, SL, FL, FD, SV, UV, OD, OF, OL, OV) as UN and keeps the raw wire bytes, so JSON and XML serialize the value as InlineBinary. Whole-unit values keep their declared VR, and without the option a malformed value is rejected as before.
+ - **dicom/parser**: `WithConvertWrongLengthToUN` (on by default; `WithConvertWrongLengthToUN(false)` restores strict rejection) reinterprets a fixed-width numeric or Other value whose byte length is not a whole multiple of its value unit (AT, US, SS, UL, SL, FL, FD, SV, UV, OD, OF, OL, OV) as UN and keeps the raw wire bytes. The resulting `*element.Unknown` reports the original VR through `WrongLengthVR` (nil for ordinary UN), and JSON and XML serialize the value as base64 InlineBinary. File Meta (0002) and DIMSE command (0000) groups are never converted. Whole-unit values keep their declared VR.
+ - **network/service, network/client, network/server**: DIMSE data sets decode wrong-length fixed-width numeric and Other values as UN by default, matching the parser; pass `WithConvertWrongLengthToUN(false)` to the service, client or server option to opt out. DIMSE command sets stay strict.
 - **dicom/pixel**: `HSVPhotometric` and `CMYKPhotometric` are recognized by `ParsePhotometricInterpretation`.
 - **imaging/colorconv**: `ConvertYBRPartial420ToRGB` decodes 8-bit YBR_PARTIAL_420 (4:2:0) blocks to interleaved RGB. The `ConvertToRGB`, `ConvertToRGBWithBytesPerSample` and `ConvertToRGBWithBitDepth` entry points now also convert YBR_PARTIAL_420, YBR_ICT and YBR_RCT.
 
@@ -23,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **imaging, printing**: rendering, color conversion, Pixel Data write checks and Image Box validation compare parsed photometric values, so whitespace/NUL-padded CS values and the legacy `MONOCHROME` alias no longer select the wrong polarity or ARGB channel order or fail validation.
 - **imaging/pixeldata**: a missing Photometric Interpretation (0028,0004) is inferred as RGB for multi-sample data, PALETTE COLOR when all three Palette Color LUT descriptors are present, and MONOCHROME2 otherwise, matching how radicom reads legacy files.
 - **imaging/transcode**: transcoding to the same lossy syntax as the last recorded stage no longer appends a duplicate Lossy Image Compression Method (0028,2114); the existing stage's ratio is updated instead of appending a second Lossy Image Compression Ratio (0028,2112).
+ - **dicom/writer**: malformed fixed-width values the parser converted to UN (`Unknown.WrongLengthVR() != nil`) are rejected before any bytes are written, reporting the tag, original VR and actual length without exposing the value; ordinary UN is written unchanged, and a caller must replace or repair the element to write it.
+ - **dicom/writer**: Attribute Tag (AT) values whose byte length is not a multiple of 4 are rejected before the tag is written in every transfer syntax; Study Description (0008,1030) and Series Description (0008,103E) are written as LO (PS3.6) even when the source element declares PN, without mutating the element or its bytes.
 
 ### Changed
 

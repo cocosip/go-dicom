@@ -6,6 +6,7 @@ package parser
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -60,6 +61,200 @@ func TestParseUndefinedLengthUNUsesImplicitVR(t *testing.T) {
 	}
 	if name != "DOE" {
 		t.Fatalf("PatientName = %q, want %q", name, "DOE")
+	}
+}
+
+// TestParseUndefinedLengthUNResolvesImplicitVRDependentTags verifies that an
+// undefined-length UN sequence inside an explicit outer dataset is normalized
+// as Implicit VR Little Endian (PS3.5 6.2.2), including inherited Pixel
+// Representation and nested scopes, without touching explicit VR siblings.
+func TestParseUndefinedLengthUNResolvesImplicitVRDependentTags(t *testing.T) {
+	t.Run("local representation and explicit sibling", func(t *testing.T) {
+		var outer bytes.Buffer
+		writeExplicitStringElement(&outer, tag.PixelRepresentation, "US", []byte{1, 0})
+		writeExplicitStringElement(&outer, tag.SmallestImagePixelValue, "US", []byte{0xff, 0xff})
+
+		var item bytes.Buffer
+		writeImplicitElement(&item, tag.PixelRepresentation.Group(), tag.PixelRepresentation.Element(), []byte{1, 0})
+		writeImplicitElement(&item, tag.SmallestImagePixelValue.Group(), tag.SmallestImagePixelValue.Element(), []byte{0xff, 0xff})
+		writeExplicitUndefinedLengthUN(&outer, tag.New(0x0011, 0x1001), binary.LittleEndian, writeUNSequenceContent(item.Bytes()))
+
+		result, err := Parse(bytes.NewReader(outer.Bytes()), WithAssumedTransferSyntax(transfer.ExplicitVRLittleEndian))
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		outerValue, ok := result.Dataset.Get(tag.SmallestImagePixelValue)
+		if !ok {
+			t.Fatal("outer SmallestImagePixelValue not found")
+		}
+		unsigned, ok := outerValue.(*element.UnsignedShort)
+		if !ok {
+			t.Fatalf("outer SmallestImagePixelValue type = %T, want *element.UnsignedShort", outerValue)
+		}
+		if value, err := unsigned.GetValue(0); err != nil || value != 0xffff {
+			t.Fatalf("outer SmallestImagePixelValue = %d, error %v; want 65535", value, err)
+		}
+		assertUNItemSignedShort(t, result.Dataset, tag.New(0x0011, 0x1001), -1)
+	})
+
+	t.Run("inherited representation after sequence", func(t *testing.T) {
+		var outer bytes.Buffer
+		var item bytes.Buffer
+		writeImplicitElement(&item, tag.SmallestImagePixelValue.Group(), tag.SmallestImagePixelValue.Element(), []byte{0xff, 0xff})
+		writeExplicitUndefinedLengthUN(&outer, tag.New(0x0011, 0x1001), binary.LittleEndian, writeUNSequenceContent(item.Bytes()))
+		writeExplicitStringElement(&outer, tag.PixelRepresentation, "US", []byte{1, 0})
+
+		result, err := Parse(bytes.NewReader(outer.Bytes()), WithAssumedTransferSyntax(transfer.ExplicitVRLittleEndian))
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		assertUNItemSignedShort(t, result.Dataset, tag.New(0x0011, 0x1001), -1)
+	})
+
+	t.Run("nested scopes", func(t *testing.T) {
+		var outer bytes.Buffer
+		writeExplicitStringElement(&outer, tag.PixelRepresentation, "US", []byte{1, 0})
+
+		var nestedSigned bytes.Buffer
+		writeImplicitElement(&nestedSigned, tag.PixelRepresentation.Group(), tag.PixelRepresentation.Element(), []byte{1, 0})
+		writeImplicitElement(&nestedSigned, tag.SmallestImagePixelValue.Group(), tag.SmallestImagePixelValue.Element(), []byte{0xff, 0xff})
+
+		var nestedInherited bytes.Buffer
+		writeImplicitElement(&nestedInherited, tag.SmallestImagePixelValue.Group(), tag.SmallestImagePixelValue.Element(), []byte{0xff, 0xff})
+
+		var item bytes.Buffer
+		writeImplicitElement(&item, tag.PixelRepresentation.Group(), tag.PixelRepresentation.Element(), []byte{0, 0})
+		writeImplicitElement(&item, tag.SmallestImagePixelValue.Group(), tag.SmallestImagePixelValue.Element(), []byte{0xff, 0xff})
+		writeImplicitSequence(&item, tag.RequestAttributesSequence, nestedSigned.Bytes())
+		writeImplicitSequence(&item, tag.ReferencedSeriesSequence, nestedInherited.Bytes())
+		writeExplicitUndefinedLengthUN(&outer, tag.New(0x0011, 0x1001), binary.LittleEndian, writeUNSequenceContent(item.Bytes()))
+
+		result, err := Parse(bytes.NewReader(outer.Bytes()), WithAssumedTransferSyntax(transfer.ExplicitVRLittleEndian))
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		sequence, err := result.Dataset.GetSequence(tag.New(0x0011, 0x1001))
+		if err != nil || sequence.Count() != 1 {
+			t.Fatalf("GetSequence() error = %v, count = %d; want one item", err, sequence.Count())
+		}
+		itemDataset := sequence.GetItem(0)
+		itemValue, ok := itemDataset.Get(tag.SmallestImagePixelValue)
+		if !ok {
+			t.Fatal("item SmallestImagePixelValue not found")
+		}
+		unsigned, ok := itemValue.(*element.UnsignedShort)
+		if !ok {
+			t.Fatalf("item SmallestImagePixelValue type = %T, want *element.UnsignedShort", itemValue)
+		}
+		if value, err := unsigned.GetValue(0); err != nil || value != 0xffff {
+			t.Fatalf("item SmallestImagePixelValue = %d, error %v; want 65535", value, err)
+		}
+		signedSequence, err := itemDataset.GetSequence(tag.RequestAttributesSequence)
+		if err != nil || signedSequence.Count() != 1 {
+			t.Fatalf("GetSequence(RequestAttributesSequence) error = %v", err)
+		}
+		assertItemSignedValue(t, signedSequence.GetItem(0).GetOrNil(tag.SmallestImagePixelValue), -1)
+		inheritedSequence, err := itemDataset.GetSequence(tag.ReferencedSeriesSequence)
+		if err != nil || inheritedSequence.Count() != 1 {
+			t.Fatalf("GetSequence(ReferencedSeriesSequence) error = %v", err)
+		}
+		inheritedElem := inheritedSequence.GetItem(0).GetOrNil(tag.SmallestImagePixelValue)
+		if inheritedElem == nil || inheritedElem.ValueRepresentation().Code() != vr.CodeUS {
+			t.Fatalf("inherited SmallestImagePixelValue = %v, want US", inheritedElem)
+		}
+	})
+
+	t.Run("big endian outer", func(t *testing.T) {
+		var outer bytes.Buffer
+		var item bytes.Buffer
+		writeImplicitElement(&item, tag.PixelRepresentation.Group(), tag.PixelRepresentation.Element(), []byte{1, 0})
+		writeImplicitElement(&item, tag.SmallestImagePixelValue.Group(), tag.SmallestImagePixelValue.Element(), []byte{0x00, 0xff})
+		writeExplicitUndefinedLengthUN(&outer, tag.New(0x0011, 0x1001), binary.BigEndian, writeUNSequenceContent(item.Bytes()))
+
+		result, err := Parse(bytes.NewReader(outer.Bytes()), WithAssumedTransferSyntax(transfer.ExplicitVRBigEndian))
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		assertUNItemSignedShort(t, result.Dataset, tag.New(0x0011, 0x1001), -256)
+	})
+
+	t.Run("preserves UN raw bytes when converting wrong length", func(t *testing.T) {
+		var outer bytes.Buffer
+		var item bytes.Buffer
+		writeImplicitElement(&item, tag.PixelRepresentation.Group(), tag.PixelRepresentation.Element(), []byte{1, 0})
+		writeImplicitElement(&item, tag.SmallestImagePixelValue.Group(), tag.SmallestImagePixelValue.Element(), []byte{0xab})
+		writeExplicitUndefinedLengthUN(&outer, tag.New(0x0011, 0x1001), binary.LittleEndian, writeUNSequenceContent(item.Bytes()))
+
+		result, err := Parse(bytes.NewReader(outer.Bytes()),
+			WithAssumedTransferSyntax(transfer.ExplicitVRLittleEndian),
+			WithConvertWrongLengthToUN(true))
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		sequence, err := result.Dataset.GetSequence(tag.New(0x0011, 0x1001))
+		if err != nil || sequence.Count() != 1 {
+			t.Fatalf("GetSequence() error = %v", err)
+		}
+		elem, ok := sequence.GetItem(0).Get(tag.SmallestImagePixelValue)
+		if !ok {
+			t.Fatal("SmallestImagePixelValue not found")
+		}
+		if got := elem.ValueRepresentation().Code(); got != vr.CodeUN {
+			t.Fatalf("VR = %s, want UN", got)
+		}
+		if got := elem.Buffer().Data(); !bytes.Equal(got, []byte{0xab}) {
+			t.Fatalf("buffer = % x, want ab", got)
+		}
+	})
+}
+
+func writeExplicitUndefinedLengthUN(buf *bytes.Buffer, tg *tag.Tag, order binary.ByteOrder, content []byte) {
+	_ = binary.Write(buf, order, tg.Group())
+	_ = binary.Write(buf, order, tg.Element())
+	buf.WriteString("UN")
+	buf.Write([]byte{0, 0})
+	_ = binary.Write(buf, order, uint32(0xFFFFFFFF))
+	buf.Write(content)
+}
+
+func writeUNSequenceContent(item []byte) []byte {
+	var content bytes.Buffer
+	_ = binary.Write(&content, binary.LittleEndian, uint16(0xFFFE))
+	_ = binary.Write(&content, binary.LittleEndian, uint16(0xE000))
+	_ = binary.Write(&content, binary.LittleEndian, uint32(len(item)))
+	content.Write(item)
+	_ = binary.Write(&content, binary.LittleEndian, uint16(0xFFFE))
+	_ = binary.Write(&content, binary.LittleEndian, uint16(0xE0DD))
+	_ = binary.Write(&content, binary.LittleEndian, uint32(0))
+	return content.Bytes()
+}
+
+func assertUNItemSignedShort(t *testing.T, ds *dataset.Dataset, sequenceTag *tag.Tag, want int16) {
+	t.Helper()
+	sequence, err := ds.GetSequence(sequenceTag)
+	if err != nil || sequence.Count() != 1 {
+		t.Fatalf("GetSequence(%s) error = %v, count = %d; want one item", sequenceTag, err, sequence.Count())
+	}
+	assertItemSignedValue(t, sequence.GetItem(0).GetOrNil(tag.SmallestImagePixelValue), want)
+}
+
+func assertItemSignedShort(t *testing.T, elem element.Element) int16 {
+	t.Helper()
+	signed, ok := elem.(*element.SignedShort)
+	if !ok {
+		t.Fatalf("SmallestImagePixelValue type = %T, want *element.SignedShort", elem)
+	}
+	value, err := signed.GetValue(0)
+	if err != nil {
+		t.Fatalf("GetValue() error = %v", err)
+	}
+	return value
+}
+
+func assertItemSignedValue(t *testing.T, elem element.Element, want int16) {
+	t.Helper()
+	if got := assertItemSignedShort(t, elem); got != want {
+		t.Fatalf("SmallestImagePixelValue = %d, want %d", got, want)
 	}
 }
 

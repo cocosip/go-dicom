@@ -90,6 +90,7 @@ func (o *OtherWord) GetData() []byte {
 // Stores data of unknown type.
 type Unknown struct {
 	*base
+	wrongLengthVR *vr.VR
 }
 
 // NewUnknown creates a new UN element with the given data.
@@ -105,6 +106,25 @@ func NewUnknownFromBuffer(t *tag.Tag, buf buffer.ByteBuffer) *Unknown {
 	return &Unknown{
 		base: newBase(t, vr.UN, buf),
 	}
+}
+
+// NewWrongLengthUnknownFromBuffer creates a UN element from an existing buffer
+// and records the fixed-width VR whose malformed value it replaces. The buffer
+// bytes and the original raw length are kept unchanged.
+func NewWrongLengthUnknownFromBuffer(t *tag.Tag, original *vr.VR, buf buffer.ByteBuffer) *Unknown {
+	return &Unknown{
+		base:          newBase(t, vr.UN, buf),
+		wrongLengthVR: original,
+	}
+}
+
+// WrongLengthVR returns the original VR when this UN element was produced by
+// converting a malformed fixed-width value, and nil for an ordinary UN element.
+func (u *Unknown) WrongLengthVR() *vr.VR {
+	if u == nil {
+		return nil
+	}
+	return u.wrongLengthVR
 }
 
 // Count returns 0 for empty data and 1 for non-empty unknown data.

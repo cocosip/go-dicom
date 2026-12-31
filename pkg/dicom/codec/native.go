@@ -162,7 +162,9 @@ func (c *NativeCodec) convertFrame(ctx context.Context, src []byte, info FrameIn
 	if len(src) == 0 {
 		return nil, fmt.Errorf("source frame data must not be empty")
 	}
-	// Bits Allocated selects whether native Pixel Data is byte- or word-based.
+	// Bits Allocated is the host byte-swap sample width used by the native codec
+	// (16-bit words or whole 24/32-bit samples). This is the frame-level codec
+	// contract; wire-level OW conversion remains 16-bit word based.
 	bytesAllocated := info.BitDepth.BytesAllocated()
 
 	// Multi-byte native Pixel Data uses OW and may need word byte swapping.

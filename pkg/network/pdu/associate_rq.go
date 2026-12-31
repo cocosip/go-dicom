@@ -549,27 +549,19 @@ func reportDecodeWarning(handler DecodeWarningHandler, code DecodeWarningCode, i
 }
 
 func encodeCommonExtendedNegotiation(w io.Writer, negotiation CommonExtendedNegotiation) error {
-	if negotiation.SOPClassUID == "" {
-		return fmt.Errorf("SOP Class UID is empty")
+	var err error
+	negotiation, err = normalizeCommonExtendedNegotiation(negotiation)
+	if err != nil {
+		return err
 	}
-	if negotiation.ServiceClassUID == "" {
-		return fmt.Errorf("service class UID is empty")
-	}
-	if len(negotiation.SOPClassUID) > int(math.MaxUint16) {
-		return fmt.Errorf("SOP Class UID length too large: %d", len(negotiation.SOPClassUID))
-	}
-	if len(negotiation.ServiceClassUID) > int(math.MaxUint16) {
-		return fmt.Errorf("service class UID length too large: %d", len(negotiation.ServiceClassUID))
-	}
+	return writeCommonExtendedNegotiationItem(w, negotiation)
+}
 
+// writeCommonExtendedNegotiationItem writes an already normalized SOP Class
+// Common Extended Negotiation Sub-item.
+func writeCommonExtendedNegotiationItem(w io.Writer, negotiation CommonExtendedNegotiation) error {
 	var related bytes.Buffer
 	for _, relatedUID := range negotiation.RelatedGeneralSOPClassUIDs {
-		if relatedUID == "" {
-			return fmt.Errorf("related general SOP Class UID is empty")
-		}
-		if len(relatedUID) > int(math.MaxUint16) {
-			return fmt.Errorf("related general SOP Class UID length too large: %d", len(relatedUID))
-		}
 		if related.Len()+2+len(relatedUID) > int(math.MaxUint16) {
 			return fmt.Errorf("related general SOP Class Identification too large: %d", related.Len()+2+len(relatedUID))
 		}
@@ -608,6 +600,7 @@ func decodeCommonExtendedNegotiation(data []byte) (*CommonExtendedNegotiation, e
 	if err != nil {
 		return nil, err
 	}
+	sopClassUID = trimUIDPadding(sopClassUID)
 	if sopClassUID == "" {
 		return nil, fmt.Errorf("SOP Class UID is empty")
 	}
@@ -615,6 +608,7 @@ func decodeCommonExtendedNegotiation(data []byte) (*CommonExtendedNegotiation, e
 	if err != nil {
 		return nil, err
 	}
+	serviceClassUID = trimUIDPadding(serviceClassUID)
 	if serviceClassUID == "" {
 		return nil, fmt.Errorf("service class UID is empty")
 	}
@@ -641,8 +635,12 @@ func decodeCommonExtendedNegotiation(data []byte) (*CommonExtendedNegotiation, e
 		if uidLength > relatedEnd-offset {
 			return nil, fmt.Errorf("related general SOP Class UID is truncated: need %d bytes, have %d", uidLength, relatedEnd-offset)
 		}
-		relatedUIDs = append(relatedUIDs, string(data[offset:offset+uidLength]))
+		relatedUID := trimUIDPadding(string(data[offset : offset+uidLength]))
 		offset += uidLength
+		if relatedUID == "" {
+			return nil, fmt.Errorf("related general SOP Class UID is empty")
+		}
+		relatedUIDs = append(relatedUIDs, relatedUID)
 	}
 
 	return &CommonExtendedNegotiation{
@@ -687,9 +685,13 @@ func decodeRoleSelection(data []byte) (*SCPSCURoleSelection, error) {
 	if scpRole > 1 {
 		return nil, fmt.Errorf("invalid SCP role %d (must be 0 or 1)", scpRole)
 	}
+	sopClassUID := trimUIDPadding(string(uidBytes))
+	if sopClassUID == "" {
+		return nil, fmt.Errorf("SOP Class UID is empty")
+	}
 
 	return &SCPSCURoleSelection{
-		SOPClassUID: trimUIDPadding(string(uidBytes)),
+		SOPClassUID: sopClassUID,
 		SCURole:     scuRole,
 		SCPRole:     scpRole,
 	}, nil
@@ -720,9 +722,13 @@ func decodeExtendedNegotiation(data []byte) (*ExtendedNegotiation, error) {
 	if _, err := io.ReadFull(r, appInfo); err != nil && err != io.EOF {
 		return nil, err
 	}
+	sopClassUID := trimUIDPadding(string(uidBytes))
+	if sopClassUID == "" {
+		return nil, fmt.Errorf("SOP Class UID is empty")
+	}
 
 	return &ExtendedNegotiation{
-		SOPClassUID:         trimUIDPadding(string(uidBytes)),
+		SOPClassUID:         sopClassUID,
 		ServiceClassAppInfo: appInfo,
 	}, nil
 }

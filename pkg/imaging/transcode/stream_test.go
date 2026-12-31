@@ -292,8 +292,6 @@ func TestTranscodeFileConvertsNativeByteOrder(t *testing.T) {
 	if err := transcoder.TranscodeFile(context.Background(), srcPath, dstPath); err != nil {
 		t.Fatalf("TranscodeFile() error = %v", err)
 	}
-	// The file stores big-endian samples and the reader normalises them back, so
-	// the decoded frame must match the source.
 	if got, want := streamReadFrame(t, dstPath, 0), frames[0]; !bytes.Equal(got, want) {
 		t.Fatalf("decoded frame = % x, want % x", got, want)
 	}

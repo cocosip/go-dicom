@@ -397,6 +397,73 @@ func TestWriteElementPreservesUnspecifiedRawByteOrderAfterClone(t *testing.T) {
 	}
 }
 
+func TestWriteElementInByteSwapUnitUsesVRUnitForPixelData(t *testing.T) {
+	tests := []struct {
+		name          string
+		bitsAllocated uint16
+		elem          element.Element
+		want          []byte
+	}{
+		{
+			name:          "32-bit PixelData swaps in 2-byte OW words",
+			bitsAllocated: 32,
+			elem: func() element.Element {
+				e := element.NewOtherWord(tag.PixelData, []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08})
+				element.SetByteOrder(e, binary.BigEndian)
+				return e
+			}(),
+			want: []byte{0x02, 0x01, 0x04, 0x03, 0x06, 0x05, 0x08, 0x07},
+		},
+		{
+			name:          "16-bit PixelData swaps in 2-byte samples",
+			bitsAllocated: 16,
+			elem: func() element.Element {
+				e := element.NewOtherWord(tag.PixelData, []byte{0x01, 0x02, 0x03, 0x04})
+				element.SetByteOrder(e, binary.BigEndian)
+				return e
+			}(),
+			want: []byte{0x02, 0x01, 0x04, 0x03},
+		},
+		{
+			name:          "non-PixelData OW ignores BitsAllocated",
+			bitsAllocated: 32,
+			elem: func() element.Element {
+				e := element.NewOtherWord(tag.New(0x7777, 0x0010), []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08})
+				element.SetByteOrder(e, binary.BigEndian)
+				return e
+			}(),
+			want: []byte{0x02, 0x01, 0x04, 0x03, 0x06, 0x05, 0x08, 0x07},
+		},
+		{
+			name:          "UL ignores BitsAllocated",
+			bitsAllocated: 32,
+			elem:          element.NewUnsignedLongWithEndian(tag.New(0x7777, 0x0020), []uint32{0x01020304}, endian.Big),
+			want:          []byte{0x04, 0x03, 0x02, 0x01},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			container := dataset.New()
+			if err := container.Add(element.NewUnsignedShort(tag.BitsAllocated, []uint16{tt.bitsAllocated})); err != nil {
+				t.Fatalf("add BitsAllocated: %v", err)
+			}
+			var output bytes.Buffer
+			w := New(transfer.ExplicitVRLittleEndian)
+			w.writer = &output
+			if err := w.writeElementIn(tt.elem, container); err != nil {
+				t.Fatalf("writeElementIn() error = %v", err)
+			}
+			headerLength := 8
+			if !tt.elem.ValueRepresentation().Is16bitLength() {
+				headerLength = 12
+			}
+			if got := output.Bytes()[headerLength:]; !bytes.Equal(got, tt.want) {
+				t.Fatalf("value bytes = % x, want % x", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestWriteElementRejectsInvalidByteSwapLength(t *testing.T) {
 	for _, sourceOrder := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
 		elem := element.NewOtherLong(tag.New(0x7777, 0x0020), []byte{0x01, 0x02})

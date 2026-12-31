@@ -11,8 +11,10 @@ import (
 
 	"github.com/cocosip/go-dicom/pkg/dicom/dataset"
 	"github.com/cocosip/go-dicom/pkg/dicom/element"
+	"github.com/cocosip/go-dicom/pkg/dicom/parser"
 	"github.com/cocosip/go-dicom/pkg/dicom/tag"
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
+	"github.com/cocosip/go-dicom/pkg/dicom/writer"
 )
 
 const (
@@ -517,6 +519,96 @@ func TestFromXML_XMLRoundtrip(t *testing.T) {
 	colsRest, _ := restored.GetString(tag.Columns)
 	if colsRest != colsOrig {
 		t.Errorf("Restored Columns = %q, want %q", colsRest, colsOrig)
+	}
+}
+
+func TestFromXMLReconcilesItemSpecificCharacterSetWithUTF8Text(t *testing.T) {
+	tests := []struct {
+		name        string
+		rootCharset string
+		itemCharset string
+		itemName    string
+		wantItemSet []string
+	}{
+		{
+			name:        "stale item declaration",
+			rootCharset: testSpecificCharacterSetUTF8,
+			itemCharset: testSpecificCharacterSetLatin1,
+			itemName:    "Müller",
+			wantItemSet: []string{testSpecificCharacterSetUTF8},
+		},
+		{
+			name:        "item inherits root declaration",
+			rootCharset: testSpecificCharacterSetUTF8,
+			itemName:    "Müller",
+			wantItemSet: nil,
+		},
+		{
+			name:        "ASCII-only declaration unchanged",
+			rootCharset: testSpecificCharacterSetUTF8,
+			itemCharset: testSpecificCharacterSetLatin1,
+			itemName:    "Muller",
+			wantItemSet: []string{testSpecificCharacterSetLatin1},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var itemCharset string
+			if tt.itemCharset != "" {
+				itemCharset = `<DicomAttribute tag="00080005" vr="CS"><Value number="1">` + tt.itemCharset + `</Value></DicomAttribute>`
+			}
+			xmlData := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<NativeDicomModel>
+  <DicomAttribute tag="00080005" vr="CS">
+    <Value number="1">` + tt.rootCharset + `</Value>
+  </DicomAttribute>
+  <DicomAttribute tag="00080016" vr="UI">
+    <Value number="1">1.2.840.10008.5.1.4.1.1.2</Value>
+  </DicomAttribute>
+  <DicomAttribute tag="00080018" vr="UI">
+    <Value number="1">1.2.3.4</Value>
+  </DicomAttribute>
+  <DicomAttribute tag="00400275" vr="SQ">
+    <Item number="1">
+      ` + itemCharset + `
+      <DicomAttribute tag="00100010" vr="PN">
+        <PersonName number="1">
+          <Alphabetic>
+            <FamilyName>` + tt.itemName + `</FamilyName>
+          </Alphabetic>
+        </PersonName>
+      </DicomAttribute>
+    </Item>
+  </DicomAttribute>
+</NativeDicomModel>`)
+
+			ds, err := FromXML(xmlData)
+			if err != nil {
+				t.Fatalf("FromXML() error = %v", err)
+			}
+
+			var encoded bytes.Buffer
+			if err := writer.Write(&encoded, ds); err != nil {
+				t.Fatalf("writer.Write() error = %v", err)
+			}
+			result, err := parser.Parse(bytes.NewReader(encoded.Bytes()))
+			if err != nil {
+				t.Fatalf("parser.Parse() error = %v", err)
+			}
+			parsedSeq, err := result.Dataset.GetSequence(tag.RequestAttributesSequence)
+			if err != nil {
+				t.Fatalf("parsed GetSequence() error = %v", err)
+			}
+			parsedItem := parsedSeq.GetItem(0)
+			if got := parsedItem.SpecificCharacterSet(); !reflect.DeepEqual(got, tt.wantItemSet) {
+				t.Fatalf("parsed item SpecificCharacterSet() = %v, want %v", got, tt.wantItemSet)
+			}
+			name, ok := parsedItem.GetString(tag.PatientName)
+			if !ok || name != tt.itemName {
+				t.Fatalf("parsed PatientName = %q, %v; want %q, true", name, ok, tt.itemName)
+			}
+		})
 	}
 }
 

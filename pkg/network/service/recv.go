@@ -280,7 +280,7 @@ func acceptedTransferSyntaxForContext(assoc *association.Association, contextID 
 // processReceivedMessage decodes and dispatches a received DIMSE message.
 func (s *Service) processReceivedMessage(commandData, datasetData []byte, transferSyntax *transfer.Syntax, contextID byte) error {
 	// Decode command and data datasets
-	commandDS, dataDS, err := DecodeDIMSEMessage(commandData, datasetData, transferSyntax)
+	commandDS, dataDS, err := decodeDIMSEMessage(commandData, datasetData, transferSyntax, s.config.convertWrongLengthToUN)
 	if err != nil {
 		return fmt.Errorf("failed to decode DIMSE message: %w", err)
 	}

@@ -167,6 +167,12 @@ type Config struct {
 	// RequireSuccessfulUserIdentityNegotiation rejects an association when a
 	// requested positive user identity response is omitted.
 	RequireSuccessfulUserIdentityNegotiation bool
+
+	// ConvertWrongLengthToUN decodes received data set values whose fixed-width
+	// VR byte length is not a whole multiple of the value unit as UN while
+	// preserving the raw wire bytes. Command sets are always decoded strictly.
+	// Default: true
+	ConvertWrongLengthToUN bool
 }
 
 // Option is a function that modifies client configuration.
@@ -246,6 +252,16 @@ func WithMaxPDULength(length uint32) Option {
 func WithMaxMessageSize(size uint32) Option {
 	return func(o *Config) {
 		o.MaxMessageSize = size
+	}
+}
+
+// WithConvertWrongLengthToUN controls whether received data set values whose
+// fixed-width VR byte length is not a whole multiple of the value unit are
+// decoded as UN while preserving the raw wire bytes. Command sets are always
+// decoded strictly. Default: true.
+func WithConvertWrongLengthToUN(convert bool) Option {
+	return func(o *Config) {
+		o.ConvertWrongLengthToUN = convert
 	}
 }
 
@@ -329,9 +345,16 @@ func WithAsynchronousOperations(maxInvoked, maxPerformed uint16) Option {
 }
 
 // WithRoleSelection adds or replaces the requested roles for a SOP Class UID.
+// The last explicit selection wins; a conflicting SCU/SCP selection for the
+// same UID emits a structured non-PHI warning through pkg/logging. Repeating
+// the same flags does not warn.
 func WithRoleSelection(selection *pdu.SCPSCURoleSelection) Option {
 	return func(o *Config) {
-		o.RoleSelections = upsertRoleSelection(o.RoleSelections, selection)
+		updated, previous := upsertRoleSelection(o.RoleSelections, selection)
+		o.RoleSelections = updated
+		if previous != nil {
+			warnRoleSelectionConflict(previous, selection, "WithRoleSelection")
+		}
 	}
 }
 
@@ -368,6 +391,7 @@ func defaultClientConfig() *Config {
 		CalledAE:                                 "ANY_SCP",
 		MaxPDULength:                             16384,
 		MaxMessageSize:                           512 << 20,
+		ConvertWrongLengthToUN:                   true,
 		ConnectTimeout:                           10 * time.Second,
 		RequestTimeout:                           30 * time.Second,
 		TransportWriteTimeout:                    30 * time.Second,
@@ -444,19 +468,27 @@ func (c *Client) addPresentationContextLocked(abstractSyntax string, transferSyn
 }
 
 // AddPresentationContextWithRoles adds a presentation context and requests the
-// calling AE's SCU and SCP roles for its abstract syntax.
+// calling AE's SCU and SCP roles for its abstract syntax. Role selection is
+// stored once per SOP Class UID (last explicit selection wins); a conflicting
+// selection warns after the client mutex is released, while rejected contexts
+// leave roles unchanged.
 func (c *Client) AddPresentationContextWithRoles(
 	abstractSyntax string,
 	scuRole, scpRole bool,
 	transferSyntaxes ...string,
 ) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err := c.addPresentationContextLocked(abstractSyntax, transferSyntaxes...); err != nil {
+		c.mu.Unlock()
 		return err
 	}
 	selection := association.NewRoleSelection(abstractSyntax, boolByte(scuRole), boolByte(scpRole))
-	c.config.RoleSelections = upsertRoleSelection(c.config.RoleSelections, selection)
+	updated, previous := upsertRoleSelection(c.config.RoleSelections, selection)
+	c.config.RoleSelections = updated
+	c.mu.Unlock()
+	if previous != nil {
+		warnRoleSelectionConflict(previous, selection, "AddPresentationContextWithRoles")
+	}
 	return nil
 }
 
@@ -726,20 +758,29 @@ func boolByte(value bool) byte {
 	return 0
 }
 
-func upsertRoleSelection(values []*pdu.SCPSCURoleSelection, selection *pdu.SCPSCURoleSelection) []*pdu.SCPSCURoleSelection {
+// upsertRoleSelection replaces or appends selection by SOP Class UID and returns
+// the earlier conflicting selection, or nil when there is no conflict.
+func upsertRoleSelection(values []*pdu.SCPSCURoleSelection, selection *pdu.SCPSCURoleSelection) ([]*pdu.SCPSCURoleSelection, *pdu.SCPSCURoleSelection) {
 	if selection == nil {
-		return values
+		return values, nil
 	}
 	copySelection := association.NewRoleSelection(selection.SOPClassUID, selection.SCURole, selection.SCPRole)
 	for i, value := range values {
-		if value != nil && value.SOPClassUID == selection.SOPClassUID {
-			values[i] = copySelection
-			return values
+		if value == nil || value.SOPClassUID != selection.SOPClassUID {
+			continue
 		}
+		previous := value
+		if value.SCURole == selection.SCURole && value.SCPRole == selection.SCPRole {
+			previous = nil
+		}
+		values[i] = copySelection
+		return values, previous
 	}
-	return append(values, copySelection)
+	return append(values, copySelection), nil
 }
 
+// upsertExtendedNegotiation adds or merges an extended negotiation by SOP Class
+// UID, preserving nil (omitted) versus non-nil empty RequestedApplicationInfo.
 func upsertExtendedNegotiation(values []*association.ExtendedNegotiation, negotiation *association.ExtendedNegotiation) []*association.ExtendedNegotiation {
 	if negotiation == nil {
 		return values
@@ -749,7 +790,7 @@ func upsertExtendedNegotiation(values []*association.ExtendedNegotiation, negoti
 		if value != nil && value.SOPClassUID == negotiation.SOPClassUID {
 			merged := value.Clone()
 			if copyNegotiation.RequestedApplicationInfo != nil {
-				merged.RequestedApplicationInfo = append([]byte(nil), copyNegotiation.RequestedApplicationInfo...)
+				merged.RequestedApplicationInfo = copyNegotiation.RequestedApplicationInfo
 			}
 			if copyNegotiation.HasCommonExtendedNegotiation() {
 				merged.ServiceClassUID = copyNegotiation.ServiceClassUID
@@ -874,6 +915,7 @@ func (c *Client) serviceSettings() service.Settings {
 		ImplementationVersionName: c.config.ImplementationVersionName,
 		MaxPDULength:              c.config.MaxPDULength,
 		MaxMessageSize:            c.config.MaxMessageSize,
+		ConvertWrongLengthToUN:    c.config.ConvertWrongLengthToUN,
 		RequestTimeout:            c.config.RequestTimeout,
 		ReadTimeout:               c.config.TransportReadTimeout,
 		WriteTimeout:              c.config.TransportWriteTimeout,

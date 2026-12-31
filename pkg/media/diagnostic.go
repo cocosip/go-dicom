@@ -27,6 +27,8 @@ const (
 	DiagnosticUnknownRecordType DiagnosticCode = "unknown_record_type"
 	// DiagnosticUnreachableRecord indicates that a sequence item was not referenced by the recovered tree.
 	DiagnosticUnreachableRecord DiagnosticCode = "unreachable_record"
+	// DiagnosticEmptyStudyKey indicates that a present STUDY record key had an empty, whitespace, or padding-only value.
+	DiagnosticEmptyStudyKey DiagnosticCode = "empty_study_key"
 )
 
 // Diagnostic reports a non-fatal DICOMDIR issue without patient or pixel data.

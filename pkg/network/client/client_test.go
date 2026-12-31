@@ -65,6 +65,23 @@ func TestNew(t *testing.T) {
 	if opts.TranscodeManager == nil {
 		t.Fatal("default client has no transcode Manager")
 	}
+	if !opts.ConvertWrongLengthToUN {
+		t.Fatal("default client ConvertWrongLengthToUN = false, want true")
+	}
+}
+
+func TestConvertWrongLengthToUNPropagation(t *testing.T) {
+	client := New()
+	if !client.serviceSettings().ConvertWrongLengthToUN {
+		t.Fatal("default client service settings did not enable ConvertWrongLengthToUN")
+	}
+	client = New(WithConvertWrongLengthToUN(false))
+	if client.GetConfig().ConvertWrongLengthToUN {
+		t.Fatal("WithConvertWrongLengthToUN(false) did not update client config")
+	}
+	if client.serviceSettings().ConvertWrongLengthToUN {
+		t.Fatal("WithConvertWrongLengthToUN(false) did not reach service settings")
+	}
 }
 
 func TestNewUsesConfiguredTranscodeManager(t *testing.T) {

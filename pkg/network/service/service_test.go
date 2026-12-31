@@ -297,6 +297,23 @@ func TestDefaultConfig(t *testing.T) {
 
 func TestServiceOptions(t *testing.T) {
 	config := defaultServiceConfig()
+	if !config.convertWrongLengthToUN {
+		t.Fatal("default convertWrongLengthToUN = false, want true")
+	}
+	WithConvertWrongLengthToUN(false)(config)
+	if config.convertWrongLengthToUN {
+		t.Fatal("WithConvertWrongLengthToUN(false) did not disable conversion")
+	}
+	for _, want := range []bool{true, false} {
+		config = defaultServiceConfig()
+		for _, opt := range (Settings{ConvertWrongLengthToUN: want}).Options() {
+			opt(config)
+		}
+		if config.convertWrongLengthToUN != want {
+			t.Fatalf("Settings.Options() ConvertWrongLengthToUN = %v, want %v", config.convertWrongLengthToUN, want)
+		}
+	}
+	config = defaultServiceConfig()
 	registry := transfer.NewRegistry()
 	WithTransferSyntaxRegistry(registry)(config)
 	if config.transferSyntaxRegistry != registry {

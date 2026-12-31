@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/cocosip/go-dicom/pkg/dicom/vr"
@@ -311,15 +312,76 @@ func writeAsynchronousOperationsItem(w *bytes.Buffer, operations *AsynchronousOp
 	return nil
 }
 
+// negotiationSet coalesces repeated negotiation sub-items by SOP Class UID.
+// The first entry is kept directly and the lookup map is allocated lazily only
+// when a second distinct UID arrives.
+type negotiationSet[T any] struct {
+	firstUID string
+	first    T
+	hasFirst bool
+	seen     map[string]T
+	kind     string
+	equal    func(a, b T) bool
+}
+
+func newNegotiationSet[T any](kind string, equal func(a, b T) bool) negotiationSet[T] {
+	return negotiationSet[T]{kind: kind, equal: equal}
+}
+
+// add records item under uid and reports whether it is the first occurrence of
+// that SOP Class. Repeated identical items are skipped; conflicting ones fail
+// naming the negotiation kind and SOP Class UID.
+func (s *negotiationSet[T]) add(uid string, item T) (bool, error) {
+	if !s.hasFirst {
+		s.firstUID, s.first, s.hasFirst = uid, item, true
+		return true, nil
+	}
+	existing, duplicate := s.seen[uid]
+	if uid == s.firstUID {
+		existing, duplicate = s.first, true
+	}
+	if duplicate {
+		if s.equal(existing, item) {
+			return false, nil
+		}
+		return false, fmt.Errorf("conflicting duplicate %s for SOP Class %s", s.kind, uid)
+	}
+	if s.seen == nil {
+		s.seen = make(map[string]T, 2)
+		s.seen[s.firstUID] = s.first
+	}
+	s.seen[uid] = item
+	return true, nil
+}
+
+func roleSelectionEqual(a, b SCPSCURoleSelection) bool {
+	return a.SCURole == b.SCURole && a.SCPRole == b.SCPRole
+}
+
+func extendedNegotiationEqual(a, b ExtendedNegotiation) bool {
+	return bytes.Equal(a.ServiceClassAppInfo, b.ServiceClassAppInfo)
+}
+
 // writeRoleSelectionItems writes the SCP/SCU Role Selection Sub-items
-// (PS3.7 D.3.3.4).
+// (PS3.7 D.3.3.4). Repeats for the same SOP Class are coalesced when the roles
+// match and rejected when they conflict, so raw caller slices never emit
+// duplicate items.
 func writeRoleSelectionItems(w *bytes.Buffer, roles []SCPSCURoleSelection) error {
-	for _, role := range roles {
-		if len(role.SOPClassUID) > math.MaxUint16 {
-			return fmt.Errorf("SOP Class UID length too large: %d", len(role.SOPClassUID))
+	set := newNegotiationSet("SCP/SCU role selection", roleSelectionEqual)
+	for _, raw := range roles {
+		role, err := normalizeRoleSelection(raw)
+		if err != nil {
+			return fmt.Errorf("encoding role selection: %w", err)
+		}
+		keep, err := set.add(role.SOPClassUID, role)
+		if err != nil {
+			return fmt.Errorf("encoding role selection: %w", err)
+		}
+		if !keep {
+			continue
 		}
 		var data bytes.Buffer
-		_ = binary.Write(&data, binary.BigEndian, uint16(len(role.SOPClassUID))) // #nosec G115 -- bounded above
+		_ = binary.Write(&data, binary.BigEndian, uint16(len(role.SOPClassUID))) // #nosec G115 -- bounded by normalizeRoleSelection
 		data.WriteString(role.SOPClassUID)
 		data.WriteByte(role.SCURole)
 		data.WriteByte(role.SCPRole)
@@ -328,6 +390,23 @@ func writeRoleSelectionItems(w *bytes.Buffer, roles []SCPSCURoleSelection) error
 		}
 	}
 	return nil
+}
+
+func normalizeRoleSelection(role SCPSCURoleSelection) (SCPSCURoleSelection, error) {
+	role.SOPClassUID = trimUIDPadding(role.SOPClassUID)
+	if role.SOPClassUID == "" {
+		return role, fmt.Errorf("SOP Class UID is empty")
+	}
+	if len(role.SOPClassUID) > math.MaxUint16 {
+		return role, fmt.Errorf("SOP Class UID length too large: %d", len(role.SOPClassUID))
+	}
+	if role.SCURole > 1 {
+		return role, fmt.Errorf("invalid SCU role %d (must be 0 or 1)", role.SCURole)
+	}
+	if role.SCPRole > 1 {
+		return role, fmt.Errorf("invalid SCP role %d (must be 0 or 1)", role.SCPRole)
+	}
+	return role, nil
 }
 
 // writeImplementationVersionNameItem writes the Implementation Version Name
@@ -343,14 +422,24 @@ func writeImplementationVersionNameItem(w *bytes.Buffer, implementationVersionNa
 }
 
 // writeExtendedNegotiationItems writes the SOP Class Extended Negotiation
-// Sub-items (PS3.7 D.3.3.5).
+// Sub-items (PS3.7 D.3.3.5). Repeated items for the same SOP Class are coalesced
+// only when their opaque application information matches byte for byte.
 func writeExtendedNegotiationItems(w *bytes.Buffer, negotiations []ExtendedNegotiation) error {
-	for _, negotiation := range negotiations {
-		if len(negotiation.SOPClassUID) > math.MaxUint16 {
-			return fmt.Errorf("extended negotiation SOP Class UID length too large: %d", len(negotiation.SOPClassUID))
+	set := newNegotiationSet("extended negotiation", extendedNegotiationEqual)
+	for _, raw := range negotiations {
+		negotiation, err := normalizeExtendedNegotiation(raw)
+		if err != nil {
+			return fmt.Errorf("encoding extended negotiation: %w", err)
+		}
+		keep, err := set.add(negotiation.SOPClassUID, negotiation)
+		if err != nil {
+			return fmt.Errorf("encoding extended negotiation: %w", err)
+		}
+		if !keep {
+			continue
 		}
 		var data bytes.Buffer
-		_ = binary.Write(&data, binary.BigEndian, uint16(len(negotiation.SOPClassUID))) // #nosec G115 -- bounded above
+		_ = binary.Write(&data, binary.BigEndian, uint16(len(negotiation.SOPClassUID))) // #nosec G115 -- bounded by normalizeExtendedNegotiation
 		data.WriteString(negotiation.SOPClassUID)
 		data.Write(negotiation.ServiceClassAppInfo)
 		if err := writeItem(w, ItemTypeExtendedNegotiation, data.Bytes()); err != nil {
@@ -360,15 +449,81 @@ func writeExtendedNegotiationItems(w *bytes.Buffer, negotiations []ExtendedNegot
 	return nil
 }
 
+func normalizeExtendedNegotiation(negotiation ExtendedNegotiation) (ExtendedNegotiation, error) {
+	negotiation.SOPClassUID = trimUIDPadding(negotiation.SOPClassUID)
+	if negotiation.SOPClassUID == "" {
+		return negotiation, fmt.Errorf("SOP Class UID is empty")
+	}
+	if len(negotiation.SOPClassUID) > math.MaxUint16 {
+		return negotiation, fmt.Errorf("extended negotiation SOP Class UID length too large: %d", len(negotiation.SOPClassUID))
+	}
+	return negotiation, nil
+}
+
 // writeCommonExtendedNegotiationItems writes the SOP Class Common Extended
 // Negotiation Sub-items, which are valid only in A-ASSOCIATE-RQ (PS3.8 9.3.2.3.5).
 func writeCommonExtendedNegotiationItems(w *bytes.Buffer, negotiations []CommonExtendedNegotiation) error {
-	for _, negotiation := range negotiations {
-		if err := encodeCommonExtendedNegotiation(w, negotiation); err != nil {
+	set := newNegotiationSet("common extended negotiation", commonExtendedNegotiationEqual)
+	for _, raw := range negotiations {
+		negotiation, err := normalizeCommonExtendedNegotiation(raw)
+		if err != nil {
+			return fmt.Errorf("encoding common extended negotiation: %w", err)
+		}
+		keep, err := set.add(negotiation.SOPClassUID, negotiation)
+		if err != nil {
+			return fmt.Errorf("encoding common extended negotiation: %w", err)
+		}
+		if !keep {
+			continue
+		}
+		if err := writeCommonExtendedNegotiationItem(w, negotiation); err != nil {
 			return fmt.Errorf("encoding common extended negotiation: %w", err)
 		}
 	}
 	return nil
+}
+
+func normalizeCommonExtendedNegotiation(negotiation CommonExtendedNegotiation) (CommonExtendedNegotiation, error) {
+	negotiation.SOPClassUID = trimUIDPadding(negotiation.SOPClassUID)
+	if negotiation.SOPClassUID == "" {
+		return negotiation, fmt.Errorf("SOP Class UID is empty")
+	}
+	if len(negotiation.SOPClassUID) > int(math.MaxUint16) {
+		return negotiation, fmt.Errorf("SOP Class UID length too large: %d", len(negotiation.SOPClassUID))
+	}
+	negotiation.ServiceClassUID = trimUIDPadding(negotiation.ServiceClassUID)
+	if negotiation.ServiceClassUID == "" {
+		return negotiation, fmt.Errorf("service class UID is empty")
+	}
+	if len(negotiation.ServiceClassUID) > int(math.MaxUint16) {
+		return negotiation, fmt.Errorf("service class UID length too large: %d", len(negotiation.ServiceClassUID))
+	}
+	var normalizedRelated []string
+	for i, relatedUID := range negotiation.RelatedGeneralSOPClassUIDs {
+		trimmed := trimUIDPadding(relatedUID)
+		if trimmed == "" {
+			return negotiation, fmt.Errorf("related general SOP Class UID is empty")
+		}
+		if len(trimmed) > int(math.MaxUint16) {
+			return negotiation, fmt.Errorf("related general SOP Class UID length too large: %d", len(trimmed))
+		}
+		if trimmed != relatedUID && normalizedRelated == nil {
+			normalizedRelated = make([]string, len(negotiation.RelatedGeneralSOPClassUIDs))
+			copy(normalizedRelated, negotiation.RelatedGeneralSOPClassUIDs)
+		}
+		if normalizedRelated != nil {
+			normalizedRelated[i] = trimmed
+		}
+	}
+	if normalizedRelated != nil {
+		negotiation.RelatedGeneralSOPClassUIDs = normalizedRelated
+	}
+	return negotiation, nil
+}
+
+func commonExtendedNegotiationEqual(a, b CommonExtendedNegotiation) bool {
+	return a.ServiceClassUID == b.ServiceClassUID &&
+		slices.Equal(a.RelatedGeneralSOPClassUIDs, b.RelatedGeneralSOPClassUIDs)
 }
 
 // writeUserIdentityItem writes the User Identity Negotiation Sub-item of an
@@ -446,7 +601,9 @@ type userInformationDecoder struct {
 	implementationVersionNameSeen bool
 	asynchronousOperationsSeen    bool
 	userIdentitySeen              bool
-	seenRoleSelections            map[string]struct{}
+	roleSelections                negotiationSet[SCPSCURoleSelection]
+	extendedNegotiations          negotiationSet[ExtendedNegotiation]
+	commonExtendedNegotiations    negotiationSet[CommonExtendedNegotiation]
 }
 
 // decodeUserInformationItems decodes the sub-items of the User Information item.
@@ -454,10 +611,12 @@ type userInformationDecoder struct {
 // seen from a decoded RQ; the AC keeps nil slices.
 func decodeUserInformationItems(data []byte, request bool, handler DecodeWarningHandler) (*UserInformation, error) {
 	decoder := &userInformationDecoder{
-		ui:                 &UserInformation{},
-		request:            request,
-		handler:            handler,
-		seenRoleSelections: make(map[string]struct{}),
+		ui:                         &UserInformation{},
+		request:                    request,
+		handler:                    handler,
+		roleSelections:             newNegotiationSet("SCP/SCU role selection sub-item", roleSelectionEqual),
+		extendedNegotiations:       newNegotiationSet("extended negotiation sub-item", extendedNegotiationEqual),
+		commonExtendedNegotiations: newNegotiationSet("common extended negotiation sub-item", commonExtendedNegotiationEqual),
 	}
 	if request {
 		decoder.ui.SCPSCURoleSelections = []SCPSCURoleSelection{}
@@ -565,12 +724,16 @@ func (d *userInformationDecoder) decodeRoleSelectionItem(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("decoding role selection: %w", err)
 	}
-	// PS3.7 D.3.3.4: at most one SCP/SCU Role Selection Sub-Item per SOP Class UID.
-	if _, duplicate := d.seenRoleSelections[role.SOPClassUID]; duplicate {
-		return fmt.Errorf("duplicate SCP/SCU role selection sub-item for SOP Class %s", role.SOPClassUID)
+	// PS3.7 D.3.3.4.1: at most one SCP/SCU Role Selection Sub-Item per SOP Class
+	// UID. Legacy peers may repeat an identical item (possibly with different
+	// trailing UID padding); coalesce those but reject conflicting roles.
+	keep, err := d.roleSelections.add(role.SOPClassUID, *role)
+	if err != nil {
+		return err
 	}
-	d.seenRoleSelections[role.SOPClassUID] = struct{}{}
-	d.ui.SCPSCURoleSelections = append(d.ui.SCPSCURoleSelections, *role)
+	if keep {
+		d.ui.SCPSCURoleSelections = append(d.ui.SCPSCURoleSelections, *role)
+	}
 	return nil
 }
 
@@ -579,7 +742,16 @@ func (d *userInformationDecoder) decodeExtendedNegotiationItem(data []byte) erro
 	if err != nil {
 		return fmt.Errorf("decoding extended negotiation: %w", err)
 	}
-	d.ui.ExtendedNegotiations = append(d.ui.ExtendedNegotiations, *negotiation)
+	// PS3.7 D.3.3.5: at most one Extended Negotiation Sub-Item per SOP Class
+	// UID. Coalesce identical repeats (opaque application information compared
+	// byte for byte) and reject ambiguous duplicates instead of last-wins.
+	keep, err := d.extendedNegotiations.add(negotiation.SOPClassUID, *negotiation)
+	if err != nil {
+		return err
+	}
+	if keep {
+		d.ui.ExtendedNegotiations = append(d.ui.ExtendedNegotiations, *negotiation)
+	}
 	return nil
 }
 
@@ -593,7 +765,15 @@ func (d *userInformationDecoder) decodeCommonExtendedNegotiationItem(data []byte
 	if err != nil {
 		return fmt.Errorf("decoding common extended negotiation: %w", err)
 	}
-	d.ui.CommonExtendedNegotiations = append(d.ui.CommonExtendedNegotiations, *negotiation)
+	// PS3.8 9.3.2.3.5: at most one Common Extended Negotiation Sub-Item per SOP
+	// Class UID. Coalesce semantically identical repeats and reject conflicts.
+	keep, err := d.commonExtendedNegotiations.add(negotiation.SOPClassUID, *negotiation)
+	if err != nil {
+		return err
+	}
+	if keep {
+		d.ui.CommonExtendedNegotiations = append(d.ui.CommonExtendedNegotiations, *negotiation)
+	}
 	return nil
 }
 

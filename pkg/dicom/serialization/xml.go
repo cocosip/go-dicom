@@ -148,9 +148,9 @@ func (w *xmlWriter) writeElement(elem element.Element) error {
 	w.writeIndent()
 	w.buf.WriteString(`<DicomAttribute`)
 	w.writeAttribute("tag", tagString)
-	// PS3.5 A.4 requires OB for a fragment sequence, matching the writer's
-	// normalization; see serializedVRCode.
-	w.writeAttribute("vr", serializedVRCode(elem))
+	// PS3.5 A.4 requires OB for a fragment sequence and native Pixel Data VR
+	// follows Bits Allocated; see serializedVRCode.
+	w.writeAttribute("vr", serializedVRCode(elem, w.bitsAllocated))
 
 	// Add keyword if available. Private elements are not part of PS3.6, so no
 	// keyword is emitted for them (PS3.19 A.1.5).
@@ -599,16 +599,8 @@ func (r *xmlReader) readDataset(xmlData []byte) (*dataset.Dataset, error) {
 	if err := addPrivateCreatorElements(ds, pending); err != nil {
 		return nil, err
 	}
-	if err := ds.EnsureUTF8CharacterSet(); err != nil {
-		// XML text is Unicode, and the reader stores it as ASCII or UTF-8 bytes.
-		// A declared Specific Character Set therefore cannot describe those
-		// values (PS3.19 XML has no per-value byte encoding), so replace the
-		// declaration instead of reinterpreting the values, matching the JSON
-		// reader (PS3.18 F.2.3).
-		ds.Remove(tag.SpecificCharacterSet)
-		if err := ds.EnsureUTF8CharacterSet(); err != nil {
-			return nil, fmt.Errorf("set Specific Character Set: %w", err)
-		}
+	if err := reconcileXMLCharacterSet(ds); err != nil {
+		return nil, err
 	}
 
 	// Pixel Data whose InlineBinary is an encapsulated PS3.5 A.4 Value Field has
@@ -621,6 +613,23 @@ func (r *xmlReader) readDataset(xmlData []byte) (*dataset.Dataset, error) {
 	ds.SetInternalTransferSyntax(assignTransferSyntax(r.config.transferSyntax, ds, valueLeftInline))
 
 	return ds, nil
+}
+
+// reconcileXMLCharacterSet replaces a declaration that cannot describe the
+// dataset's UTF-8 fallback values with ISO_IR 192.
+func reconcileXMLCharacterSet(ds *dataset.Dataset) error {
+	if err := ds.EnsureUTF8CharacterSet(); err != nil {
+		// XML text is Unicode, and the reader stores it as ASCII or UTF-8 bytes.
+		// A declared Specific Character Set therefore cannot describe those
+		// values (PS3.19 XML has no per-value byte encoding), so replace the
+		// declaration instead of reinterpreting the values, matching the JSON
+		// reader (PS3.18 F.2.3).
+		ds.Remove(tag.SpecificCharacterSet)
+		if err := ds.EnsureUTF8CharacterSet(); err != nil {
+			return fmt.Errorf("set Specific Character Set: %w", err)
+		}
+	}
+	return nil
 }
 
 // privateCreatorElement records a Private Creator that was conveyed only by the
@@ -893,6 +902,14 @@ func (r *xmlReader) readSequence(t *tag.Tag, items []xmlItem, _ map[string]uint1
 		}
 		if err := addPrivateCreatorElements(itemDS, pending); err != nil {
 			return nil, err
+		}
+		// An item that declares its own character set must reconcile it just
+		// like the root; items without a declaration inherit from the root and
+		// must not gain a new declaration.
+		if len(itemDS.SpecificCharacterSet()) > 0 {
+			if err := reconcileXMLCharacterSet(itemDS); err != nil {
+				return nil, err
+			}
 		}
 		// An encapsulated Pixel Data nested in an item (an Icon Image Sequence)
 		// needs the same reconstruction as the top-level element; the JSON reader

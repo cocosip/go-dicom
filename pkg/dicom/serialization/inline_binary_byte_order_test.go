@@ -84,10 +84,9 @@ func TestFromJSONAndFromXMLRestoreLittleEndianInlineBinaryByteOrder(t *testing.T
 	}
 }
 
-// TestInlineBinarySwapsNativePixelDataInSampleUnits verifies that a 32-bit
-// native Pixel Data value is converted in 4-byte samples. Swapping one OW word
-// at a time would turn d c b a into b a d c and silently change the pixels.
-func TestInlineBinarySwapsNativePixelDataInSampleUnits(t *testing.T) {
+// TestInlineBinarySwapsNativePixelDataInOWWords verifies that 32-bit native
+// Pixel Data stored as OW is normalized per 16-bit word (PS3.5 6.2).
+func TestInlineBinarySwapsNativePixelDataInOWWords(t *testing.T) {
 	source := dataset.NewWithTransferSyntax(transfer.ExplicitVRBigEndian)
 	for _, elem := range []element.Element{
 		element.NewString(tag.SOPClassUID, vr.UI, []string{testSOPClassUID}),
@@ -125,7 +124,7 @@ func TestInlineBinarySwapsNativePixelDataInSampleUnits(t *testing.T) {
 		t.Fatalf("FromXML() error = %v", err)
 	}
 
-	want := []byte{0x04, 0x03, 0x02, 0x01, 0x08, 0x07, 0x06, 0x05}
+	want := []byte{0x02, 0x01, 0x04, 0x03, 0x06, 0x05, 0x08, 0x07}
 	for name, ds := range map[string]*dataset.Dataset{formatJSON: fromJSON, formatXML: fromXML} {
 		t.Run(name, func(t *testing.T) {
 			elem, ok := ds.Get(tag.PixelData)

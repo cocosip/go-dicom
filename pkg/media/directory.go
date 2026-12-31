@@ -24,11 +24,12 @@ type Directory struct {
 	// rootIndex maps a root record key to the first root carrying that key. It
 	// is built on first use because records read from a DICOMDIR are attached
 	// directly. See Record.childIndex for the same index on children.
-	rootIndex     map[string]*Record
-	diagnostics   []Diagnostic
-	iconGenerator IconGenerator
-	imageIcons    bool
-	fileIDs       map[string]struct{}
+	rootIndex       map[string]*Record
+	diagnostics     []Diagnostic
+	iconGenerator   IconGenerator
+	imageIcons      bool
+	strictStudyKeys bool
+	fileIDs         map[string]struct{}
 }
 
 // NewDirectory creates an empty DICOMDIR.
@@ -70,12 +71,13 @@ func NewDirectory(options ...Option) (*Directory, error) {
 	}
 
 	return &Directory{
-		dataset:        ds,
-		fileMeta:       fmi.Dataset(),
-		transferSyntax: config.transferSyntax,
-		iconGenerator:  config.iconGenerator,
-		imageIcons:     config.imageIcons,
-		fileIDs:        make(map[string]struct{}),
+		dataset:         ds,
+		fileMeta:        fmi.Dataset(),
+		transferSyntax:  config.transferSyntax,
+		iconGenerator:   config.iconGenerator,
+		imageIcons:      config.imageIcons,
+		strictStudyKeys: config.strictStudyKeys,
+		fileIDs:         make(map[string]struct{}),
 	}, nil
 }
 

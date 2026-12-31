@@ -7,6 +7,7 @@ package association
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -459,6 +460,16 @@ func (pc *PresentationContext) String() string {
 }
 
 // ExtendedNegotiation represents SOP Class Extended Negotiation.
+//
+// For both application-information fields, a nil slice omits the SOP Class
+// Extended Negotiation Sub-item, including for common-only negotiations, and a
+// nonempty slice is copied unchanged. A non-nil empty slice is emitted only
+// for private SOP Classes (outside the DICOM reserved root "1.2.840.10008.");
+// for standard-root SOP Classes the high-level Association APIs omit it when
+// writing RQ/AC. This emission rule is go-dicom policy, not a general DICOM
+// requirement (PS3.7 D.3.3.5 delegates 0x56 to the Service Class; PS3.4 B.3.1
+// and C.5 make nonempty fields meaningful). Inbound zero-length values are
+// still preserved on the Association for inspection.
 type ExtendedNegotiation struct {
 	// SOPClassUID is the SOP Class UID
 	SOPClassUID string
@@ -478,10 +489,11 @@ type ExtendedNegotiation struct {
 }
 
 // NewExtendedNegotiation creates a new extended negotiation item.
+// appInfo is copied; see ExtendedNegotiation (PS3.7 D.3.3.5).
 func NewExtendedNegotiation(sopClassUID string, appInfo []byte) *ExtendedNegotiation {
 	return &ExtendedNegotiation{
 		SOPClassUID:              sopClassUID,
-		RequestedApplicationInfo: append([]byte(nil), appInfo...),
+		RequestedApplicationInfo: slices.Clone(appInfo),
 	}
 }
 
@@ -514,19 +526,20 @@ func (e *ExtendedNegotiation) Clone() *ExtendedNegotiation {
 	}
 	return &ExtendedNegotiation{
 		SOPClassUID:                e.SOPClassUID,
-		RequestedApplicationInfo:   append([]byte(nil), e.RequestedApplicationInfo...),
-		AcceptedApplicationInfo:    append([]byte(nil), e.AcceptedApplicationInfo...),
+		RequestedApplicationInfo:   slices.Clone(e.RequestedApplicationInfo),
+		AcceptedApplicationInfo:    slices.Clone(e.AcceptedApplicationInfo),
 		ServiceClassUID:            e.ServiceClassUID,
 		RelatedGeneralSOPClassUIDs: relatedGeneralSOPClassUIDs,
 	}
 }
 
+// mergeExtendedNegotiation merges non-nil incoming fields into existing.
 func mergeExtendedNegotiation(existing, incoming *ExtendedNegotiation) {
 	if incoming.RequestedApplicationInfo != nil {
-		existing.RequestedApplicationInfo = append([]byte(nil), incoming.RequestedApplicationInfo...)
+		existing.RequestedApplicationInfo = slices.Clone(incoming.RequestedApplicationInfo)
 	}
 	if incoming.AcceptedApplicationInfo != nil {
-		existing.AcceptedApplicationInfo = append([]byte(nil), incoming.AcceptedApplicationInfo...)
+		existing.AcceptedApplicationInfo = slices.Clone(incoming.AcceptedApplicationInfo)
 	}
 	if incoming.HasCommonExtendedNegotiation() {
 		existing.ServiceClassUID = incoming.ServiceClassUID
@@ -535,11 +548,42 @@ func mergeExtendedNegotiation(existing, incoming *ExtendedNegotiation) {
 }
 
 // AcceptApplicationInfo records the accepted application information.
+// appInfo is copied; see ExtendedNegotiation (PS3.7 D.3.3.5).
 func (e *ExtendedNegotiation) AcceptApplicationInfo(appInfo []byte) {
 	if e == nil {
 		return
 	}
-	e.AcceptedApplicationInfo = append([]byte(nil), appInfo...)
+	e.AcceptedApplicationInfo = slices.Clone(appInfo)
+}
+
+// presentApplicationInfo treats a present PDU item with nil application
+// information as an explicit zero-length value.
+func presentApplicationInfo(appInfo []byte) []byte {
+	if appInfo == nil {
+		return []byte{}
+	}
+	return appInfo
+}
+
+// dicomReservedSOPClassRoot includes the trailing component separator so a
+// private UID such as "1.2.840.100080.1" is not treated as standard-root.
+const dicomReservedSOPClassRoot = "1.2.840.10008."
+
+func isStandardRootSOPClassUID(sopClassUID string) bool {
+	return strings.HasPrefix(sopClassUID, dicomReservedSOPClassRoot)
+}
+
+// shouldEmitApplicationInfo applies go-dicom's high-level Association policy
+// for optional Service Class Application Information (PS3.7 D.3.3.5). Nil is
+// omitted and nonempty values are emitted unchanged. Empty values are emitted
+// only for private SOP Classes; standard-root empty values are omitted
+// conservatively for legacy compatibility. This is go-dicom policy, not a
+// general DICOM requirement.
+func shouldEmitApplicationInfo(sopClassUID string, appInfo []byte) bool {
+	if appInfo == nil {
+		return false
+	}
+	return len(appInfo) > 0 || !isStandardRootSOPClassUID(sopClassUID)
 }
 
 // ServiceApplicationInfo encapsulates the Service Class Application Information field
@@ -850,6 +894,10 @@ func NewAsynchronousOperationsWindow(maxInvoked, maxPerformed uint16) *pdu.Async
 // The returned Association will have all presentation contexts in "Proposed" state (ResultNotNegotiated).
 // The server should then negotiate these contexts (accept/reject) before sending A-ASSOCIATE-AC.
 // An invalid User Identity sub-item is not copied into the returned Association.
+// A present Extended Negotiation Sub-item is treated as explicitly carrying its
+// application information, even when a hand-constructed PDU leaves it nil, and
+// a zero-length value (including a legacy standard-root one) is retained as a
+// non-nil empty slice for inspection.
 func FromAAssociateRQ(rq *pdu.AAssociateRQ, registry *transfer.Registry) *Association {
 	assoc := NewAssociation(rq.CallingAETitle, rq.CalledAETitle)
 	assoc.ProtocolVersion = rq.ProtocolVersion
@@ -885,7 +933,7 @@ func FromAAssociateRQ(rq *pdu.AAssociateRQ, registry *transfer.Registry) *Associ
 
 		// Extended negotiations
 		for _, en := range rq.UserInformation.ExtendedNegotiations {
-			assoc.AddExtendedNegotiation(NewExtendedNegotiation(en.SOPClassUID, en.ServiceClassAppInfo))
+			assoc.AddExtendedNegotiation(NewExtendedNegotiation(en.SOPClassUID, presentApplicationInfo(en.ServiceClassAppInfo)))
 		}
 		for _, en := range rq.UserInformation.CommonExtendedNegotiations {
 			assoc.AddExtendedNegotiation(NewCommonExtendedNegotiation(
@@ -1009,6 +1057,9 @@ func applyAcceptedRoleSelections(assoc *Association, ac *pdu.AAssociateAC) error
 
 // ApplyAAssociateAC merges an association acceptance into the original request
 // association so callers can inspect both proposed and accepted values.
+// Unsolicited Extended Negotiation responses, including those for common-only
+// entries or offers omitted by the outbound emission policy, are ignored
+// (PS3.7 D.3.3.5).
 func ApplyAAssociateAC(assoc *Association, ac *pdu.AAssociateAC, registry *transfer.Registry) error {
 	if assoc == nil || ac == nil {
 		return fmt.Errorf("association request and acceptance cannot be nil")
@@ -1053,9 +1104,11 @@ func ApplyAAssociateAC(assoc *Association, ac *pdu.AAssociateAC, registry *trans
 	}
 
 	for _, accepted := range ac.UserInformation.ExtendedNegotiations {
-		if requested := assoc.FindExtendedNegotiation(accepted.SOPClassUID); requested != nil {
-			requested.AcceptApplicationInfo(accepted.ServiceClassAppInfo)
+		requested := assoc.FindExtendedNegotiation(accepted.SOPClassUID)
+		if requested == nil || !shouldEmitApplicationInfo(requested.SOPClassUID, requested.RequestedApplicationInfo) {
+			continue
 		}
+		requested.AcceptApplicationInfo(presentApplicationInfo(accepted.ServiceClassAppInfo))
 	}
 	if assoc.UserIdentity != nil {
 		response := ac.UserInformation.UserIdentityResponse
@@ -1137,6 +1190,11 @@ func lookupTransferSyntax(registry *transfer.Registry, value *uid.UID) (*transfe
 // from assoc.LocalImplementationClassUID / LocalImplementationVersionName and
 // therefore identify the acceptor, never the requestor (PS3.7 D.3.3.2.2).
 // Empty values fall back to the go-dicom defaults.
+//
+// A SOP Class Extended Negotiation Sub-item is written only when both
+// RequestedApplicationInfo and AcceptedApplicationInfo are emitted by
+// shouldEmitApplicationInfo (PS3.7 D.3.3.5): nil omits, nonempty is copied
+// unchanged, and standard-root empty application information is omitted.
 func ToAAssociateACWithMaxPDULength(assoc *Association, maxPDULength uint32) *pdu.AAssociateAC {
 	ac := pdu.NewAAssociateAC()
 	ac.CallingAETitle = assoc.CallingAE
@@ -1202,12 +1260,14 @@ func ToAAssociateACWithMaxPDULength(assoc *Association, maxPDULength uint32) *pd
 
 	// Extended negotiations
 	for _, en := range assoc.ExtendedNegotiations {
-		if en == nil || en.AcceptedApplicationInfo == nil {
+		if en == nil ||
+			!shouldEmitApplicationInfo(en.SOPClassUID, en.RequestedApplicationInfo) ||
+			!shouldEmitApplicationInfo(en.SOPClassUID, en.AcceptedApplicationInfo) {
 			continue
 		}
 		ac.UserInformation.ExtendedNegotiations = append(ac.UserInformation.ExtendedNegotiations, pdu.ExtendedNegotiation{
 			SOPClassUID:         en.SOPClassUID,
-			ServiceClassAppInfo: append([]byte(nil), en.AcceptedApplicationInfo...),
+			ServiceClassAppInfo: slices.Clone(en.AcceptedApplicationInfo),
 		})
 	}
 
@@ -1263,6 +1323,11 @@ func ToAAssociateACWithMaxPDULength(assoc *Association, maxPDULength uint32) *pd
 // This is useful for backward compatibility with deprecated APIs that expect the PDU format.
 // Note: This creates a new RQ from the Association's current state, which may differ from
 // the original request if the Association was modified after creation.
+//
+// A SOP Class Extended Negotiation Sub-item is written only when
+// shouldEmitApplicationInfo accepts RequestedApplicationInfo (PS3.7 D.3.3.5):
+// nil omits, nonempty is copied unchanged, and standard-root empty application
+// information is omitted, including for common-only negotiated SOP Classes.
 func ToAAssociateRQ(assoc *Association) *pdu.AAssociateRQ {
 	rq := pdu.NewAAssociateRQ()
 	rq.CallingAETitle = assoc.CallingAE
@@ -1328,10 +1393,10 @@ func ToAAssociateRQ(assoc *Association) *pdu.AAssociateRQ {
 		if en == nil {
 			continue
 		}
-		if len(en.RequestedApplicationInfo) > 0 {
+		if shouldEmitApplicationInfo(en.SOPClassUID, en.RequestedApplicationInfo) {
 			rq.UserInformation.ExtendedNegotiations = append(rq.UserInformation.ExtendedNegotiations, pdu.ExtendedNegotiation{
 				SOPClassUID:         en.SOPClassUID,
-				ServiceClassAppInfo: append([]byte(nil), en.RequestedApplicationInfo...),
+				ServiceClassAppInfo: slices.Clone(en.RequestedApplicationInfo),
 			})
 		}
 		if en.HasCommonExtendedNegotiation() {

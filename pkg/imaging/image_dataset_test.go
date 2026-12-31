@@ -1502,9 +1502,14 @@ func TestDatasetImageRenders32BitGrayscalePixels(t *testing.T) {
 func TestDatasetImageRendersExplicitVRBigEndian32BitPixels(t *testing.T) {
 	pixels := make([]byte, 12)
 	for index, value := range []uint32{0, 1 << 31, ^uint32(0)} {
-		// A 32-bit native sample spans two OW words; byte order conversion
-		// reverses the whole sample so its numeric value is preserved.
-		binary.BigEndian.PutUint32(pixels[index*4:], value)
+		// OW is a stream of 16-bit words. Build the big-endian wire bytes by
+		// exchanging each pair of the little-endian logical sample bytes.
+		var logical [4]byte
+		binary.LittleEndian.PutUint32(logical[:], value)
+		pixels[index*4] = logical[1]
+		pixels[index*4+1] = logical[0]
+		pixels[index*4+2] = logical[3]
+		pixels[index*4+3] = logical[2]
 	}
 	ds := dataset.NewWithTransferSyntax(transfer.ExplicitVRBigEndian)
 	elements := []element.Element{

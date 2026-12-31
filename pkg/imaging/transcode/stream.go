@@ -429,15 +429,16 @@ func (t *Transcoder) streamFrame(
 		return t.encodeStreamFrame(ctx, frameInfo, frame, outputParams)
 	}
 	if !sameByteOrder(sourceOrder, t.outputSyntax.PixelDataByteOrder()) {
-		sampleWidth := sampleByteWidth(frameInfo.BitDepth.BitsAllocated)
+		// Native OW is a stream of 16-bit words. Keep native integer frames in
+		// the internal little-endian form and let newStagedNativePixelData plus
+		// the writer swap the complete stream. This is required for odd 24-bit
+		// frames and for word pairs that cross frame boundaries. OB remains an
+		// unordered byte stream. Float Pixel Data keeps whole-sample conversion.
 		if floatWidth := pixeldata.FloatPixelDataSampleSize(source.pixelTag); floatWidth > 0 {
-			sampleWidth = floatWidth
-		}
-		if sampleWidth > 1 {
-			if len(frame)%sampleWidth != 0 {
-				return nil, frameInfo, fmt.Errorf("frame length %d is not aligned to %d-byte samples", len(frame), sampleWidth)
+			if len(frame)%floatWidth != 0 {
+				return nil, frameInfo, fmt.Errorf("frame length %d is not aligned to %d-byte samples", len(frame), floatWidth)
 			}
-			swapNativeSamples(frame, sampleWidth)
+			swapNativeSamples(frame, floatWidth)
 		}
 	}
 	return frame, frameInfo, nil
@@ -535,10 +536,11 @@ func (t *Transcoder) newStagedNativePixelData(
 	if staged.bytes > maxEvenValueLength {
 		return nil, fmt.Errorf("native Pixel Data would be %d bytes, past the 32-bit element length limit of DICOM (PS3.5 6.2.2); transcode to an encapsulated transfer syntax instead", staged.bytes)
 	}
-	buf, err := buffer.NewFileAt(path, 0, uint32(staged.bytes)) //nolint:gosec // range checked above
+	fileBuf, err := buffer.NewFileAt(path, 0, uint32(staged.bytes)) //nolint:gosec // range checked above
 	if err != nil {
 		return nil, err
 	}
+	var buf buffer.ByteBuffer = fileBuf
 	if floatSize := pixeldata.FloatPixelDataSampleSize(source.pixelTag); floatSize > 0 {
 		if floatSize != 4 {
 			return nil, fmt.Errorf("%s samples are %d-bit, which the frame-level API does not model", source.pixelTag, floatSize*8)
@@ -549,7 +551,24 @@ func (t *Transcoder) newStagedNativePixelData(
 	// A native source keeps its word VR, like transcodeUncompressedToUncompressed;
 	// a decoded source follows the same rule the dataset-level decode uses.
 	if source.usesWords || staged.info.BitDepth.BitsAllocated > 8 || !t.outputSyntax.IsExplicitVR() {
-		return element.NewOtherWordFromBuffer(source.pixelTag, buf), nil
+		bitsAllocated := staged.info.BitDepth.BitsAllocated
+		if bitsAllocated == 1 || bitsAllocated == 8 {
+			// Subword OW is word ordered across the entire stream (PS3.5
+			// 8.1.1 / A): pad once to even and declare the staged order LE so
+			// the writer swaps the whole stream when streaming to BE.
+			if staged.bytes%2 != 0 {
+				buf = buffer.NewComposite(buf, buffer.NewMemory([]byte{0}))
+			}
+			elem := element.NewOtherWordFromBuffer(source.pixelTag, buf)
+			element.SetByteOrder(elem, binary.LittleEndian)
+			return elem, nil
+		}
+		elem := element.NewOtherWordFromBuffer(source.pixelTag, buf)
+		// Staged native integer frames are normalized to little-endian bytes.
+		// Record that order so the writer can exchange OW words for a big-endian
+		// destination, including a final odd-length pad.
+		element.SetByteOrder(elem, binary.LittleEndian)
+		return elem, nil
 	}
 	return element.NewOtherByteFromBuffer(source.pixelTag, buf), nil
 }
@@ -683,19 +702,26 @@ func evenLength(length uint64) uint64 {
 	return length
 }
 
-func sampleByteWidth(bitsAllocated uint16) int {
-	if bitsAllocated <= 8 {
-		return 1
-	}
-	return int(bitsAllocated) / 8
-}
-
+// uncompressedFrameSize returns the byte length of one native frame. 1-bit
+// samples are padded to a whole byte here; every other layout follows
+// pixeldata.Info.UncompressedFrameSize, which packs native YBR_FULL_422 and
+// YBR_PARTIAL_422 pixel pairs into 4 bytes for 8-bit samples (2 bytes per
+// pixel; PS3.3 C.7.6.3.1.2).
 func uncompressedFrameSize(info codec.FrameInfo) int {
 	samples := frameSamples(info)
 	if info.BitDepth.BitsAllocated == 1 {
 		return (samples + 7) / 8
 	}
-	return samples * sampleByteWidth(info.BitDepth.BitsAllocated)
+	if samples <= 0 || info.BitDepth.BitsAllocated == 0 {
+		return 0
+	}
+	return (&pixeldata.Info{
+		Width:                     info.Width,
+		Height:                    info.Height,
+		BitsAllocated:             info.BitDepth.BitsAllocated,
+		SamplesPerPixel:           info.SamplesPerPixel,
+		PhotometricInterpretation: &info.PhotometricInterpretation,
+	}).UncompressedFrameSize()
 }
 
 // nativeStreamSize returns the byte length the staged native Pixel Data will
@@ -714,12 +740,15 @@ func frameSamples(info codec.FrameInfo) int {
 	return int(info.Width) * int(info.Height) * int(info.SamplesPerPixel)
 }
 
+const bitPackerBufferSize = 32 * 1024
+
 // bitPacker appends frame samples to one continuous least-significant-bit-first
 // stream. Native 1-bit Pixel Data is a single bit stream shared by every frame
 // (PS3.5 8.1.1 / A.2), so a frame must not be padded to a byte boundary before
 // the next one; only the last byte of the stream is padded.
 type bitPacker struct {
 	w       io.Writer
+	buf     []byte
 	current byte
 	used    uint8
 	written int64
@@ -727,42 +756,94 @@ type bitPacker struct {
 
 // WriteSamples appends the first samples bits of frame to the stream.
 func (p *bitPacker) WriteSamples(frame []byte, samples int) error {
-	for i := 0; i < samples; i++ {
-		if frame[i/8]&(1<<uint(i%8)) != 0 {
-			p.current |= 1 << p.used
-		}
-		p.used++
-		if p.used == 8 {
+	whole, tail := samples/8, samples%8
+	var tailValue uint16
+	if tail > 0 {
+		tailValue = uint16(frame[whole]) & (1<<uint(tail) - 1)
+	}
+	if p.used == 0 {
+		if whole > 0 {
 			if err := p.flush(); err != nil {
 				return err
 			}
+			if err := p.write(frame[:whole]); err != nil {
+				return err
+			}
 		}
+		p.current, p.used = byte(tailValue), uint8(tail)
+		return nil
+	}
+	carry, shift := p.current, uint8(8)-p.used
+	for _, b := range frame[:whole] {
+		if err := p.appendOut(carry | b<<p.used); err != nil {
+			return err
+		}
+		carry = b >> shift
+	}
+	p.current = carry
+	if tail > 0 {
+		combined := uint16(p.current) | tailValue<<p.used
+		total := int(p.used) + tail
+		if total >= 8 {
+			if err := p.appendOut(byte(combined)); err != nil {
+				return err
+			}
+			combined >>= 8
+			total -= 8
+		}
+		p.current, p.used = byte(combined), uint8(total)
 	}
 	return nil
 }
 
 // Close writes the final partial byte, padded with zero bits.
 func (p *bitPacker) Close() error {
-	if p.used == 0 {
+	if p.used != 0 {
+		if err := p.appendOut(p.current); err != nil {
+			return err
+		}
+		p.current, p.used = 0, 0
+	}
+	return p.flush()
+}
+
+func (p *bitPacker) appendOut(b byte) error {
+	if p.buf == nil {
+		p.buf = make([]byte, 0, bitPackerBufferSize)
+	}
+	p.buf = append(p.buf, b)
+	if len(p.buf) < cap(p.buf) {
 		return nil
 	}
 	return p.flush()
 }
 
 func (p *bitPacker) flush() error {
-	if _, err := p.w.Write([]byte{p.current}); err != nil {
-		return err
+	if len(p.buf) == 0 {
+		return nil
 	}
-	p.current = 0
-	p.used = 0
-	p.written++
-	return nil
+	err := p.write(p.buf)
+	p.buf = p.buf[:0]
+	return err
+}
+
+// write performs one Write and counts accepted bytes.
+func (p *bitPacker) write(data []byte) error {
+	n, err := p.w.Write(data)
+	n = min(max(n, 0), len(data))
+	p.written += int64(n)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	return err
 }
 
 // metaUsable returns the source File Meta Information when the writer can reuse
 // it, or nil when the writer should synthesize a minimal meta group. A reusable
 // meta needs the Type 1 values the writer cannot invent and must not hold a VR UN
-// value (PS3.10 Table 7.1-1, PS3.5 6.2.2).
+// value (PS3.10 Table 7.1-1, PS3.5 6.2.2). Readers must ignore every version bit
+// except bit 0 of the second byte; a compatible non-canonical version is
+// normalized on a shallow clone without mutating the source.
 func metaUsable(meta *dataset.Dataset) *dataset.Dataset {
 	if meta == nil || meta.Count() == 0 {
 		return nil
@@ -771,7 +852,8 @@ func metaUsable(meta *dataset.Dataset) *dataset.Dataset {
 	if !ok || version.Buffer() == nil || version.Buffer().Size() == 0 {
 		return nil
 	}
-	if data := version.Buffer().Data(); len(data) != 2 || data[0] != 0x00 || data[1] != 0x01 {
+	data := version.Buffer().Data()
+	if len(data) != 2 || data[1]&0x01 == 0 {
 		return nil
 	}
 	if implementationClass, ok := meta.GetString(tag.ImplementationClassUID); !ok || implementationClass == "" {
@@ -782,7 +864,14 @@ func metaUsable(meta *dataset.Dataset) *dataset.Dataset {
 			return nil
 		}
 	}
-	return meta
+	if data[0] == 0x00 && data[1] == 0x01 {
+		return meta
+	}
+	normalized := meta.Clone()
+	if err := normalized.AddOrUpdate(element.NewOtherByte(tag.FileMetaInformationVersion, []byte{0x00, 0x01})); err != nil {
+		return nil
+	}
+	return normalized
 }
 
 // readSourceFileMeta reads the File Meta Information of srcPath without reading

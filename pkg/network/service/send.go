@@ -185,9 +185,9 @@ func (s *Service) sendMessage(req *sendRequest) error {
 	// Encode the message. A C-STORE data set is streamed into PDUs while it is
 	// serialized, so a large data set is never held as a second, full-size copy
 	// before being fragmented; other messages are encoded and fragmented whole.
-	dataDS := message.DataDataset()
-	streamCStore := dimse.CommandField(message.CommandField()) == dimse.CommandCStoreRQ &&
-		!dataDS.IsEmpty()
+	// Every C-STORE-RQ uses the streaming path so the command set is not written
+	// until the data-set writer has accepted non-empty bytes (or rejected them).
+	streamCStore := dimse.CommandField(message.CommandField()) == dimse.CommandCStoreRQ
 	var commandData, datasetData []byte
 	var err error
 	if streamCStore {
@@ -219,20 +219,19 @@ func (s *Service) writeCommandAndDataSet(
 	commandData, datasetData []byte,
 	streamCStore bool,
 ) error {
+	if streamCStore {
+		// The writer sends commandData immediately before the first non-empty
+		// data fragment, so a local data-set validation error never emits a
+		// command set or tears down the association.
+		if err := s.streamDataSet(ctx, message.DataDataset(), transferSyntax, contextID, maxPDULength, commandData); err != nil {
+			return fmt.Errorf("failed to send data set: %w", err)
+		}
+		return nil
+	}
 	if err := s.writePDVFragment(ctx, commandData, contextID, true, maxPDULength); err != nil {
 		return err
 	}
-	if !streamCStore {
-		return s.writePDVFragment(ctx, datasetData, contextID, false, maxPDULength)
-	}
-	if err := s.streamDataSet(ctx, message.DataDataset(), transferSyntax, contextID, maxPDULength); err != nil {
-		// The command set is already on the wire, so the peer cannot reassemble
-		// this message: terminate the association instead of leaving it waiting
-		// for data fragments that never arrive.
-		_ = s.abort(ctx, pdu.AbortSourceServiceProvider, pdu.AbortReasonServiceProviderNotSpecified, err, false)
-		return fmt.Errorf("failed to send data set: %w", err)
-	}
-	return nil
+	return s.writePDVFragment(ctx, datasetData, contextID, false, maxPDULength)
 }
 
 // writePDVFragment fragments one encoded DIMSE message part into PDVs and
@@ -276,20 +275,42 @@ func (s *Service) streamDataSet(
 	transferSyntax *transfer.Syntax,
 	contextID byte,
 	maxPDULength uint32,
+	commandData ...[]byte,
 ) error {
 	if transferSyntax == nil {
 		transferSyntax = transfer.ExplicitVRLittleEndian
 	}
-	stream, err := newDatasetPDUWriter(ctx, s, contextID, maxPDULength)
+	var command []byte
+	if len(commandData) > 0 {
+		command = commandData[0]
+	}
+	stream, err := newDatasetPDUWriter(ctx, s, contextID, maxPDULength, command)
 	if err != nil {
 		return err
 	}
 	if err := writer.Write(stream, dataDS,
 		writer.WithTransferSyntax(transferSyntax),
 		writer.WithoutPreamble()); err != nil {
-		return fmt.Errorf("failed to encode data dataset: %w", err)
+		streamErr := fmt.Errorf("failed to encode data dataset: %w", err)
+		return s.abortCStoreStream(ctx, stream, streamErr)
 	}
-	return stream.Finish()
+	if err := stream.Finish(); err != nil {
+		return s.abortCStoreStream(ctx, stream, err)
+	}
+	return nil
+}
+
+// abortCStoreStream aborts the association only once the stream has started
+// emitting to the wire. A data-set validation error before the first write
+// leaves the peer with nothing to reassemble, so the association stays usable.
+func (s *Service) abortCStoreStream(ctx context.Context, stream *datasetPDUWriter, err error) error {
+	if stream.commandSent {
+		// The command set (and possibly some data fragments) is already on the
+		// wire, so the peer cannot reassemble this message: terminate the
+		// association instead of leaving it waiting for data that never arrives.
+		_ = s.abort(ctx, pdu.AbortSourceServiceProvider, pdu.AbortReasonServiceProviderNotSpecified, err, false)
+	}
+	return err
 }
 
 // datasetPDUWriter streams an encoded data set into P-DATA-TF PDUs. Each PDU
@@ -299,12 +320,15 @@ func (s *Service) streamDataSet(
 // (PS3.8 E.2). A full fragment is flushed by the next Write or by Finish so the
 // final fragment can be marked as the last one.
 type datasetPDUWriter struct {
-	service   *Service
-	ctx       context.Context
-	contextID byte
-	maxData   int // payload bytes per fragment; 0 means unbounded
-	buf       []byte
-	filled    int
+	service      *Service
+	ctx          context.Context
+	contextID    byte
+	maxPDULength uint32
+	commandData  []byte
+	commandSent  bool
+	maxData      int // payload bytes per fragment; 0 means unbounded
+	buf          []byte
+	filled       int
 }
 
 const (
@@ -315,7 +339,7 @@ const (
 
 // newDatasetPDUWriter returns a writer for maxPDULength, or an error when that
 // length cannot hold a single data PDV (PS3.8 E.1).
-func newDatasetPDUWriter(ctx context.Context, service *Service, contextID byte, maxPDULength uint32) (*datasetPDUWriter, error) {
+func newDatasetPDUWriter(ctx context.Context, service *Service, contextID byte, maxPDULength uint32, commandData ...[]byte) (*datasetPDUWriter, error) {
 	// outgoingMaxPDULength substitutes 128 KiB for the "no limit" value 0, so
 	// maxPDULength is always a real negotiated bound here.
 	// The PDV header is part of the negotiated PDU length, and every fragment
@@ -324,17 +348,32 @@ func newDatasetPDUWriter(ctx context.Context, service *Service, contextID byte, 
 		return nil, fmt.Errorf("maximum PDU length %d is too small to hold a dataset PDV", maxPDULength)
 	}
 	maxData := (maxPDULength - pdvHeaderSize) &^ 1
+	var command []byte
+	if len(commandData) > 0 {
+		command = commandData[0]
+	}
 	return &datasetPDUWriter{
-		service:   service,
-		ctx:       ctx,
-		contextID: contextID,
-		maxData:   int(maxData),
-		buf:       make([]byte, int(uint32(pdvHeaderSize)+maxData)),
+		service:      service,
+		ctx:          ctx,
+		contextID:    contextID,
+		maxPDULength: maxPDULength,
+		commandData:  command,
+		maxData:      int(maxData),
+		buf:          make([]byte, int(uint32(pdvHeaderSize)+maxData)),
 	}, nil
 }
 
-// Write appends p to the current fragment, flushing it when it is full.
+// Write sends the command set before the first non-empty data bytes and then
+// appends p to the current fragment, flushing it when it is full.
 func (w *datasetPDUWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if !w.commandSent {
+		if err := w.sendCommand(); err != nil {
+			return 0, err
+		}
+	}
 	written := 0
 	for len(p) > 0 {
 		if w.filled == w.maxData {
@@ -354,8 +393,26 @@ func (w *datasetPDUWriter) Write(p []byte) (int, error) {
 	return written, nil
 }
 
+// sendCommand writes the command set once, immediately before the first
+// non-empty data bytes are buffered. Marking the stream as started before the
+// write ensures an error after a partial command PDU still aborts rather than
+// leaving the peer waiting for the rest of the message.
+func (w *datasetPDUWriter) sendCommand() error {
+	w.commandSent = true
+	if len(w.commandData) == 0 {
+		return nil
+	}
+	if err := w.service.writePDVFragment(w.ctx, w.commandData, w.contextID, true, w.maxPDULength); err != nil {
+		return err
+	}
+	return nil
+}
+
 // Finish writes the last fragment, padded to an even length per PS3.8 E.1.
 func (w *datasetPDUWriter) Finish() error {
+	if !w.commandSent {
+		return fmt.Errorf("C-STORE-RQ requires a non-empty data set")
+	}
 	if w.filled == 0 {
 		return nil
 	}

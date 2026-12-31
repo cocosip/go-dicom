@@ -81,7 +81,7 @@ func TestEncodeDIMSEMessageDerivesCommandDataSetType(t *testing.T) {
 
 func commandDataSetType(t *testing.T, commandData []byte) uint16 {
 	t.Helper()
-	ds, err := decodeRawDataset(commandData, transfer.ImplicitVRLittleEndian)
+	ds, err := decodeRawDataset(commandData, transfer.ImplicitVRLittleEndian, false)
 	if err != nil {
 		t.Fatalf("decodeRawDataset() error = %v", err)
 	}

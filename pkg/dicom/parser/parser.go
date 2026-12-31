@@ -238,9 +238,17 @@ type parseContext struct {
 
 	// convertWrongLengthToUN reinterprets fixed-width numeric and Other values
 	// whose byte length is not a whole multiple of their value unit as UN,
-	// preserving the raw wire bytes. Off by default so malformed values still
-	// fail as before.
+	// preserving the raw wire bytes. On by default for compatibility with
+	// non-conformant files; WithConvertWrongLengthToUN(false) restores strict
+	// rejection. File Meta (0002) and DIMSE command (0000) groups are always
+	// strict and never converted.
 	convertWrongLengthToUN bool
+
+	// implicitUNRoots records the root sequences decoded from undefined-length
+	// UN elements in an explicit-VR dataset. Their contents are Implicit VR
+	// Little Endian (PS3.5 6.2.2) and are normalized after parsing, while the
+	// ordinary implicit-VR normalization pass is skipped for explicit datasets.
+	implicitUNRoots map[*dataset.Sequence]struct{}
 }
 
 // parseReadBufferSize is the read buffer used for the sequential parse path.
@@ -414,8 +422,10 @@ func WithVMValidation(validate bool) Option {
 
 // WithConvertWrongLengthToUN reinterprets fixed-width numeric and Other values
 // (AT, US, SS, UL, SL, FL, FD, SV, UV, OD, OF, OL, OV) whose byte length is not
-// a whole multiple of their value unit as UN, preserving the raw wire bytes.
-// It is off by default so malformed values still fail as before.
+// a whole multiple of their value unit as UN, preserving the raw wire bytes and
+// recording the original VR through Unknown.WrongLengthVR. It is on by default
+// so non-conformant files remain readable; pass false to keep strict rejection.
+// File Meta (0002) and DIMSE command (0000) groups are never converted.
 func WithConvertWrongLengthToUN(convert bool) Option {
 	return func(ctx *parseContext) {
 		ctx.convertWrongLengthToUN = convert
@@ -436,6 +446,7 @@ func newParseContext(opts ...Option) *parseContext {
 		maxSequenceDepth:       defaultMaxSequenceDepth,
 		detectedFormat:         FormatUnknown,
 		transferSyntaxRegistry: transfer.NewRegistry(),
+		convertWrongLengthToUN: true,
 	}
 	for _, opt := range opts {
 		opt(ctx)
@@ -548,6 +559,7 @@ func Parse(r io.Reader, opts ...Option) (result *ParseResult, err error) {
 // parse is the internal parsing implementation.
 func (p *parseContext) parse(r io.Reader) (*ParseResult, error) {
 	p.detectedFormat = FormatUnknown
+	p.implicitUNRoots = nil
 
 	// Set up the read path. Seekable readers get a buffered wrapper so the
 	// per-tag/per-VR/per-length reads do not each become a syscall; lazy
@@ -1014,17 +1026,30 @@ var implicitVRDependentTags = map[uint32]bool{
 // on Pixel Representation. The value may appear before or after the
 // dependent element, so this runs after the dataset has been read.
 func (p *parseContext) normalizeImplicitVR(ds *dataset.Dataset) error {
-	if ds == nil || p.isExplicitVR {
+	if ds == nil {
+		return nil
+	}
+	if p.isExplicitVR && len(p.implicitUNRoots) == 0 {
 		return nil
 	}
 	dictionary := p.dictionary
 	if dictionary == nil {
 		dictionary = dict.Default()
 	}
-	return p.normalizeImplicitVRDataset(ds, nil, implicitVRDependentTags, dictionary)
+	if p.isExplicitVR {
+		return p.normalizeImplicitVRDataset(ds, nil, implicitVRDependentTags, dictionary, false, binary.LittleEndian)
+	}
+	return p.normalizeImplicitVRDataset(ds, nil, implicitVRDependentTags, dictionary, true, p.byteOrder)
 }
 
-func (p *parseContext) normalizeImplicitVRDataset(ds *dataset.Dataset, inherited *uint16, dependentTags map[uint32]bool, dictionary *dict.Dictionary) error {
+func (p *parseContext) normalizeImplicitVRDataset(
+	ds *dataset.Dataset,
+	inherited *uint16,
+	dependentTags map[uint32]bool,
+	dictionary *dict.Dictionary,
+	implicitRegion bool,
+	order binary.ByteOrder,
+) error {
 	if ds == nil {
 		return nil
 	}
@@ -1038,9 +1063,13 @@ func (p *parseContext) normalizeImplicitVRDataset(ds *dataset.Dataset, inherited
 			}
 		}
 	}
-	if current != nil && *current == 1 {
+	if implicitRegion && current != nil && *current == 1 {
 		for _, elem := range elements {
 			if elem == nil || !dependentTags[elem.Tag().ToUint32()] {
+				continue
+			}
+			// WithConvertWrongLengthToUN keeps malformed values as raw UN bytes.
+			if elem.ValueRepresentation().Code() == vr.CodeUN {
 				continue
 			}
 			entry := dictionary.Lookup(elem.Tag())
@@ -1061,7 +1090,7 @@ func (p *parseContext) normalizeImplicitVRDataset(ds *dataset.Dataset, inherited
 			if err != nil {
 				return fmt.Errorf("resolve implicit VR for %s: %w", elem.Tag(), err)
 			}
-			element.SetByteOrder(replacement, p.byteOrder)
+			element.SetByteOrder(replacement, order)
 			if err := ds.AddOrUpdate(replacement); err != nil {
 				return fmt.Errorf("replace implicit VR for %s: %w", elem.Tag(), err)
 			}
@@ -1072,8 +1101,16 @@ func (p *parseContext) normalizeImplicitVRDataset(ds *dataset.Dataset, inherited
 		if !ok {
 			continue
 		}
+		childOrder := order
+		childRegion := implicitRegion
+		if !implicitRegion {
+			if _, tracked := p.implicitUNRoots[sequence]; tracked {
+				childRegion = true
+				childOrder = binary.LittleEndian
+			}
+		}
 		for index := 0; index < sequence.Count(); index++ {
-			if err := p.normalizeImplicitVRDataset(sequence.GetItem(index), current, dependentTags, dictionary); err != nil {
+			if err := p.normalizeImplicitVRDataset(sequence.GetItem(index), current, dependentTags, dictionary, childRegion, childOrder); err != nil {
 				return err
 			}
 		}
@@ -1545,6 +1582,18 @@ func (p *parseContext) readVR(t *tag.Tag) (*vr.VR, error) {
 			if p.strictVR {
 				return nil, err
 			}
+			if logging.Enabled(p.ctx, slog.LevelWarn) {
+				logging.Emit(p.ctx, logging.Record{
+					Level:     slog.LevelWarn,
+					Component: logComponent,
+					Event:     "unknown_vr_tolerated",
+					Message:   "unrecognized explicit VR treated as UN",
+					Attrs: []slog.Attr{
+						slog.String("tag", t.String()),
+						slog.String("vr", safeVRCode(p.vrRaw[:])),
+					},
+				})
+			}
 			// Tolerate unknown VR codes: read the element as UN so one bad
 			// element does not abort the whole file.
 			return vr.UN, nil
@@ -1764,7 +1813,17 @@ func (p *parseContext) readImplicitVRSequence(t *tag.Tag, length uint32) (*datas
 		p.isExplicitVR = savedExplicitVR
 		p.byteOrder = savedByteOrder
 	}()
-	return p.readSequence(t, length)
+	seq, err := p.readSequence(t, length)
+	if err != nil {
+		return nil, err
+	}
+	if savedExplicitVR {
+		if p.implicitUNRoots == nil {
+			p.implicitUNRoots = make(map[*dataset.Sequence]struct{})
+		}
+		p.implicitUNRoots[seq] = struct{}{}
+	}
+	return seq, nil
 }
 
 // implicitVRMustBeOW reports whether PS3.5 Annex A.1 fixes the Value
@@ -2089,8 +2148,23 @@ func (p *parseContext) consumeBounded(length uint32) {
 // createElement creates an element from tag, VR, and buffer.
 func (p *parseContext) createElement(t *tag.Tag, v *vr.VR, buf buffer.ByteBuffer) (element.Element, error) {
 	var elem element.Element
-	if p.convertWrongLengthToUN && hasWrongLengthToUN(v, buf) {
-		elem = element.NewUnknownFromBuffer(t, buf)
+	if p.convertWrongLengthToUN && !isStrictWrongLengthGroup(t) && hasWrongLengthToUN(v, buf) {
+		elem = element.NewWrongLengthUnknownFromBuffer(t, v, buf)
+		if logging.Enabled(p.ctx, slog.LevelWarn) {
+			logging.Emit(p.ctx, logging.Record{
+				Level:     slog.LevelWarn,
+				Component: logComponent,
+				Event:     "wrong_length_to_un",
+				Message:   "fixed-width value with invalid length converted to UN",
+				Attrs: []slog.Attr{
+					slog.String("tag", t.String()),
+					slog.String("original_vr", v.Code()),
+					slog.Uint64("vl", uint64(buf.Size())),
+					slog.Int("unit", v.UnitSize()),
+					slog.String("action", "converted_to_un"),
+				},
+			})
+		}
 	} else {
 		var err error
 		elem, err = element.NewElementFromBuffer(t, v, buf, p.textEncodings)
@@ -2107,6 +2181,29 @@ func (p *parseContext) createElement(t *tag.Tag, v *vr.VR, buf buffer.ByteBuffer
 	}
 	element.SetByteOrder(elem, order)
 	return elem, nil
+}
+
+// isStrictWrongLengthGroup reports whether tag belongs to a group whose
+// elements must stay strict and never auto-convert to UN: File Meta (0002) and
+// DIMSE command messages (0000).
+func isStrictWrongLengthGroup(t *tag.Tag) bool {
+	return t != nil && (t.Group() == 0x0002 || t.Group() == 0x0000)
+}
+
+// safeVRCode renders a raw explicit VR code for logging without unsafe
+// delimiters or control bytes. Non-alphanumeric codes are logged as hex.
+func safeVRCode(raw []byte) string {
+	if len(raw) == 2 && isVRAlphaNum(raw[0]) && isVRAlphaNum(raw[1]) {
+		return string(raw)
+	}
+	if len(raw) >= 2 {
+		return fmt.Sprintf("0x%02x%02x", raw[0], raw[1])
+	}
+	return fmt.Sprintf("0x%x", raw)
+}
+
+func isVRAlphaNum(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 }
 
 // hasWrongLengthToUN reports whether v is one of the fixed-width numeric or

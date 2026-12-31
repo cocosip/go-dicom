@@ -194,6 +194,12 @@ type Config struct {
 
 	// TLSConfig for secure connections (optional)
 	TLSConfig *tls.Config
+
+	// ConvertWrongLengthToUN decodes received data set values whose fixed-width
+	// VR byte length is not a whole multiple of the value unit as UN while
+	// preserving the raw wire bytes. Command sets are always decoded strictly.
+	// Default: true
+	ConvertWrongLengthToUN bool
 }
 
 // Option is a function that modifies server configuration.
@@ -253,6 +259,16 @@ func WithMaxPDULength(length uint32) Option {
 func WithMaxMessageSize(size uint32) Option {
 	return func(o *Config) {
 		o.MaxMessageSize = size
+	}
+}
+
+// WithConvertWrongLengthToUN controls whether received data set values whose
+// fixed-width VR byte length is not a whole multiple of the value unit are
+// decoded as UN while preserving the raw wire bytes. Command sets are always
+// decoded strictly. Default: true.
+func WithConvertWrongLengthToUN(convert bool) Option {
+	return func(o *Config) {
+		o.ConvertWrongLengthToUN = convert
 	}
 }
 
@@ -342,6 +358,7 @@ func defaultServerConfig() *Config {
 		Port:                      104,
 		MaxPDULength:              16384,
 		MaxMessageSize:            512 << 20,
+		ConvertWrongLengthToUN:    true,
 		AsynchronousOperations:    association.NewAsynchronousOperationsWindow(1, 1),
 		AcceptTimeout:             0, // No timeout
 		AssociationTimeout:        10 * time.Second,
@@ -1072,6 +1089,7 @@ func (s *Server) serviceSettings() service.Settings {
 		ImplementationVersionName: s.config.ImplementationVersionName,
 		MaxPDULength:              s.config.MaxPDULength,
 		MaxMessageSize:            s.config.MaxMessageSize,
+		ConvertWrongLengthToUN:    s.config.ConvertWrongLengthToUN,
 		RequestTimeout:            s.config.RequestTimeout,
 		ReadTimeout:               s.config.TransportReadTimeout,
 		WriteTimeout:              s.config.TransportWriteTimeout,
