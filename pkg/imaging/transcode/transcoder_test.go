@@ -1616,6 +1616,131 @@ func TestTranscoderDecodeParsesStringNumberOfFrames(t *testing.T) {
 	}
 }
 
+func TestTranscoderDecodeUsesOutputFrameInfoForVRAndByteOrder(t *testing.T) {
+	ds := bitDepthChangingDecodeDataset(t, 8)
+	outputInfo := codec.FrameInfo{
+		Width:                     1,
+		Height:                    1,
+		BitDepth:                  *pixel.NewBitDepth(16, 16, 15, false),
+		SamplesPerPixel:           1,
+		PixelRepresentation:       pixel.UnsignedPixels,
+		PlanarConfiguration:       pixel.InterleavedPlanar,
+		PhotometricInterpretation: *pixel.Monochrome2,
+	}
+	transcoder := newTestTranscoder(t,
+		transfer.JPEG2000Lossless,
+		transfer.ExplicitVRLittleEndian,
+		bitDepthChangingCodec{outputInfo: outputInfo, frames: [][]byte{{0x34, 0x12}}},
+	)
+	decoded, err := transcoder.Transcode(context.Background(), ds)
+	if err != nil {
+		t.Fatalf("Transcode() error = %v", err)
+	}
+
+	elem, ok := decoded.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("decoded dataset has no Pixel Data")
+	}
+	word, ok := elem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("decoded Pixel Data = %T, want *element.OtherWord for 16-bit codec output", elem)
+	}
+	if got := word.ValueRepresentation().Code(); got != vr.CodeOW {
+		t.Fatalf("decoded Pixel Data VR = %s, want OW", got)
+	}
+	if got := decoded.TryGetUInt16(tag.BitsAllocated, 0); got != 16 {
+		t.Fatalf("decoded BitsAllocated = %d, want 16", got)
+	}
+	if order, known := element.NumericByteOrder(elem); !known || order != binary.LittleEndian {
+		t.Fatalf("decoded Pixel Data byte order = %v, %v; want little endian", order, known)
+	}
+	if got := word.GetData(); !bytes.Equal(got, []byte{0x34, 0x12}) {
+		t.Fatalf("decoded Pixel Data = % x, want little-endian 34 12", got)
+	}
+
+	var encoded bytes.Buffer
+	if err := writer.Write(&encoded, decoded, writer.WithTransferSyntax(transfer.ExplicitVRBigEndian)); err != nil {
+		t.Fatalf("writer.Write(Big Endian) error = %v", err)
+	}
+	parsed, err := parser.Parse(bytes.NewReader(encoded.Bytes()), parser.WithAssumedTransferSyntax(transfer.ExplicitVRBigEndian))
+	if err != nil {
+		t.Fatalf("parser.Parse() error = %v", err)
+	}
+	backElem, ok := parsed.Dataset.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("parsed Big Endian dataset has no Pixel Data")
+	}
+	backWord, ok := backElem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("Big Endian Pixel Data = %T, want *element.OtherWord", backElem)
+	}
+	if got := backWord.GetData(); !bytes.Equal(got, []byte{0x12, 0x34}) {
+		t.Fatalf("Big Endian Pixel Data = % x, want swapped 12 34", got)
+	}
+}
+
+func TestTranscoderEncodeCompatibilityUsesOutputBitDepthForFragmentVR(t *testing.T) {
+	ds := metadataTestDataset(t, transfer.ExplicitVRLittleEndian, "MONOCHROME2", 1)
+	if err := ds.Add(element.NewOtherByte(tag.PixelData, []byte{1})); err != nil {
+		t.Fatalf("Dataset.Add(PixelData) error = %v", err)
+	}
+	outputInfo := codec.FrameInfo{
+		Width:                     1,
+		Height:                    1,
+		BitDepth:                  *pixel.NewBitDepth(16, 16, 15, false),
+		SamplesPerPixel:           1,
+		PixelRepresentation:       pixel.UnsignedPixels,
+		PlanarConfiguration:       pixel.InterleavedPlanar,
+		PhotometricInterpretation: *pixel.Monochrome2,
+	}
+	result, err := newTestTranscoder(t,
+		transfer.ExplicitVRLittleEndian,
+		transfer.JPEG2000Lossless,
+		bitDepthChangingCodec{outputInfo: outputInfo, frames: [][]byte{{0x34, 0x12}}},
+		WithStrictDICOMVR(false),
+	).Transcode(context.Background(), ds)
+	if err != nil {
+		t.Fatalf("Transcode() error = %v", err)
+	}
+	elem, ok := result.Get(tag.PixelData)
+	if !ok {
+		t.Fatal("encoded dataset has no Pixel Data")
+	}
+	if _, ok := elem.(*element.OtherWordFragment); !ok {
+		t.Fatalf("compatibility-mode Pixel Data = %T, want *element.OtherWordFragment for 16-bit output", elem)
+	}
+	if got := result.TryGetUInt16(tag.BitsAllocated, 0); got != 16 {
+		t.Fatalf("encoded BitsAllocated = %d, want 16", got)
+	}
+}
+
+func bitDepthChangingDecodeDataset(t *testing.T, bits uint16) *dataset.Dataset {
+	t.Helper()
+	ds := dataset.NewWithTransferSyntax(transfer.JPEG2000Lossless)
+	for _, elem := range []element.Element{
+		element.NewString(tag.SOPClassUID, vr.UI, []string{testSOPClassUID}),
+		element.NewString(tag.SOPInstanceUID, vr.UI, []string{"2.25.9001"}),
+		element.NewUnsignedShort(tag.Rows, []uint16{1}),
+		element.NewUnsignedShort(tag.Columns, []uint16{1}),
+		element.NewUnsignedShort(tag.BitsAllocated, []uint16{bits}),
+		element.NewUnsignedShort(tag.BitsStored, []uint16{bits}),
+		element.NewUnsignedShort(tag.HighBit, []uint16{bits - 1}),
+		element.NewUnsignedShort(tag.SamplesPerPixel, []uint16{1}),
+		element.NewUnsignedShort(tag.PixelRepresentation, []uint16{0}),
+		element.NewString(tag.PhotometricInterpretation, vr.CS, []string{pixel.Monochrome2.Value}),
+	} {
+		if err := ds.Add(elem); err != nil {
+			t.Fatalf("Dataset.Add(%s) error = %v", elem.Tag(), err)
+		}
+	}
+	fragments := element.NewOtherByteFragment(tag.PixelData)
+	fragments.AddFragment(buffer.NewMemory([]byte{0xAA}))
+	if err := ds.Add(fragments); err != nil {
+		t.Fatalf("Dataset.Add(PixelData) error = %v", err)
+	}
+	return ds
+}
+
 func TestTranscoderDecodeAcceptsEncapsulatedOWPixelData(t *testing.T) {
 	ds := dataset.New()
 	for _, elem := range []element.Element{
@@ -1721,6 +1846,49 @@ func TestTranscoderDecodeFrameLoadsOnlyRequestedBOTFragments(t *testing.T) {
 }
 
 type echoDecodeCodec struct{}
+
+type bitDepthChangingCodec struct {
+	outputInfo codec.FrameInfo
+	frames     [][]byte
+}
+
+func (bitDepthChangingCodec) Name() string { return "bit-depth-changing" }
+
+func (bitDepthChangingCodec) TransferSyntax() *transfer.Syntax {
+	return transfer.JPEG2000Lossless
+}
+
+func (bitDepthChangingCodec) DefaultParameters() codec.Parameters { return codec.NoParameters{} }
+
+func (c bitDepthChangingCodec) Encode(
+	ctx context.Context,
+	_ codec.FrameSource,
+	newPixelData codec.FrameSink,
+	_ codec.Parameters,
+) error {
+	return c.write(ctx, newPixelData)
+}
+
+func (c bitDepthChangingCodec) Decode(
+	ctx context.Context,
+	_ codec.FrameSource,
+	newPixelData codec.FrameSink,
+	_ codec.Parameters,
+) error {
+	return c.write(ctx, newPixelData)
+}
+
+func (c bitDepthChangingCodec) write(ctx context.Context, newPixelData codec.FrameSink) error {
+	if err := newPixelData.SetFrameInfo(c.outputInfo); err != nil {
+		return err
+	}
+	for _, frame := range c.frames {
+		if err := newPixelData.AddFrame(ctx, frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (echoDecodeCodec) Name() string {
 	return "echo"

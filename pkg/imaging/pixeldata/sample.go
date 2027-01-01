@@ -198,12 +198,17 @@ func swapPixelDataBytes(data []byte, info *Info) []byte {
 	}
 	out := make([]byte, len(data))
 	copy(out, data)
-	// OW is always a stream of 16-bit words, independent of Bits Allocated:
-	// 24- and 32-bit samples are grouped from words that are exchanged pairwise.
-	for offset := 0; offset+1 < len(out); offset += 2 {
-		out[offset], out[offset+1] = out[offset+1], out[offset]
-	}
+	swapWordsInPlace(out)
 	return out
+}
+
+// swapWordsInPlace exchanges each complete 16-bit OW word. OW is a stream of
+// 16-bit words independent of Bits Allocated: 24- and 32-bit samples are
+// grouped from words that are exchanged pairwise.
+func swapWordsInPlace(data []byte) {
+	for offset := 0; offset+1 < len(data); offset += 2 {
+		data[offset], data[offset+1] = data[offset+1], data[offset]
+	}
 }
 
 // swapSamplesInPlace reverses the byte order of each whole logical sample of
@@ -232,6 +237,15 @@ func swapEffectivePixelDataBytes(data []byte, info *Info) []byte {
 	effective := *info
 	effective.VRCode = "OW"
 	return swapPixelDataBytes(data, &effective)
+}
+
+// swapEffectivePixelDataBytesInPlace swaps native Pixel Data using its
+// effective VR without allocating. Callers must own data.
+func swapEffectivePixelDataBytesInPlace(data []byte, info *Info) {
+	if info == nil || nativePixelDataVR(info) != "OW" {
+		return
+	}
+	swapWordsInPlace(data)
 }
 
 // pixelDataNeedsByteSwap reports whether native Pixel Data with info's

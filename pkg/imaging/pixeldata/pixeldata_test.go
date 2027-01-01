@@ -465,6 +465,88 @@ func TestToElementDoesNotRetainSharedFramesWhenByteSwapped(t *testing.T) {
 	}
 }
 
+func TestToElementBigEndianReusesAllFramesCopy(t *testing.T) {
+	const width, height = 64, 64
+	newPixels := func(syntax *transfer.Syntax) *Data {
+		t.Helper()
+		info := grayscaleSampleInfo(16, 16, 15, pixel.UnsignedPixels)
+		info.Width, info.Height = width, height
+		info.TransferSyntaxUID = syntax.UID().UID()
+		logical := make([]byte, width*height*2)
+		for i := range logical {
+			logical[i] = byte(i)
+		}
+		wire := append([]byte(nil), logical...)
+		if syntax.PixelDataByteOrder() == binary.BigEndian {
+			swapWordsInPlace(wire)
+		}
+		pd, err := NewFromBytes(&info, wire)
+		if err != nil {
+			t.Fatalf("NewFromBytes() error = %v", err)
+		}
+		return pd
+	}
+	le := newPixels(transfer.ExplicitVRLittleEndian)
+	be := newPixels(transfer.ExplicitVRBigEndian)
+	before := append([]byte(nil), be.AllFrames()...)
+
+	leAllocs := testing.AllocsPerRun(20, func() {
+		if _, err := le.ToElement(); err != nil {
+			t.Fatalf("LE ToElement() error = %v", err)
+		}
+	})
+	beAllocs := testing.AllocsPerRun(20, func() {
+		if _, err := be.ToElement(); err != nil {
+			t.Fatalf("BE ToElement() error = %v", err)
+		}
+	})
+	if beAllocs > leAllocs {
+		t.Fatalf("Big Endian ToElement allocations = %v, want no more than Little Endian %v", beAllocs, leAllocs)
+	}
+
+	elem, err := be.ToElement()
+	if err != nil {
+		t.Fatalf("ToElement() error = %v", err)
+	}
+	word, ok := elem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("ToElement() = %T, want OW", elem)
+	}
+	want := append([]byte(nil), before...)
+	swapWordsInPlace(want)
+	if got := word.GetData(); !bytes.Equal(got, want) {
+		t.Fatalf("ToElement() = % x, want % x", got, want)
+	}
+	if got := be.AllFrames(); !bytes.Equal(got, before) {
+		t.Fatal("ToElement() mutated the source Data frames")
+	}
+}
+
+func TestToElementBigEndianOddTwentyFourBitPreservesSourceAndPadding(t *testing.T) {
+	info := grayscaleSampleInfo(24, 24, 23, pixel.UnsignedPixels)
+	info.Width, info.Height = 1, 1
+	info.TransferSyntaxUID = transfer.ExplicitVRBigEndian.UID().UID()
+	pixels, err := NewFromBytes(&info, []byte{0x01, 0x02, 0x03})
+	if err != nil {
+		t.Fatalf("NewFromBytes() error = %v", err)
+	}
+	before := append([]byte(nil), pixels.AllFrames()...)
+	elem, err := pixels.ToElement()
+	if err != nil {
+		t.Fatalf("ToElement() error = %v", err)
+	}
+	word, ok := elem.(*element.OtherWord)
+	if !ok {
+		t.Fatalf("ToElement() = %T, want OW", elem)
+	}
+	if got, want := word.GetData(), []byte{0x01, 0x02, 0x00, 0x03}; !bytes.Equal(got, want) {
+		t.Fatalf("ToElement() = % x, want % x", got, want)
+	}
+	if got := pixels.AllFrames(); !bytes.Equal(got, before) {
+		t.Fatalf("ToElement() mutated source frames to % x, want % x", got, before)
+	}
+}
+
 func TestMinMaxSamplesSignExtendsBitsStored(t *testing.T) {
 	pd, err := New(&Info{
 		Width:                     2,
@@ -3378,5 +3460,34 @@ func BenchmarkWindowOrLUTTo8bitMultiFrame(b *testing.B) {
 		if _, err := pd.WindowOrLUTTo8bit(ds, 0, 0, false); err != nil {
 			b.Fatalf("WindowOrLUTTo8bit() error = %v", err)
 		}
+	}
+}
+
+func BenchmarkToElementNativeOW(b *testing.B) {
+	const width, height = 512, 512
+	for _, tc := range []struct {
+		name   string
+		syntax *transfer.Syntax
+	}{
+		{name: "little-endian", syntax: transfer.ExplicitVRLittleEndian},
+		{name: "big-endian", syntax: transfer.ExplicitVRBigEndian},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			info := grayscaleSampleInfo(16, 16, 15, pixel.UnsignedPixels)
+			info.Width, info.Height = width, height
+			info.TransferSyntaxUID = tc.syntax.UID().UID()
+			pd, err := NewFromBytes(&info, make([]byte, width*height*2))
+			if err != nil {
+				b.Fatalf("NewFromBytes() error = %v", err)
+			}
+			b.ReportAllocs()
+			b.SetBytes(width * height * 2)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := pd.ToElement(); err != nil {
+					b.Fatalf("ToElement() error = %v", err)
+				}
+			}
+		})
 	}
 }

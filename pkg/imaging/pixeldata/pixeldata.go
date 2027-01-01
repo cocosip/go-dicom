@@ -1153,8 +1153,10 @@ func (pd *Data) ToElement() (element.Element, error) {
 	if nativePixelDataVR(pd.Info) == "OW" {
 		// Frames are normalized to little-endian internally. Restore the
 		// requested native transfer syntax when materializing the element.
+		// AllFrames returned an owned concatenation, so the swap can reuse it
+		// without a second full-size allocation.
 		if pixelDataNeedsByteSwap(pd.Info) {
-			all = swapEffectivePixelDataBytes(all, pd.Info)
+			swapEffectivePixelDataBytesInPlace(all, pd.Info)
 		}
 		pixelElement := element.NewOtherWord(tag.PixelData, all)
 		// Record the byte order of the materialized words so a writer targeting

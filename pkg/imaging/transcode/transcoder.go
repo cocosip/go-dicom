@@ -796,19 +796,23 @@ func (t *Transcoder) decode(ctx context.Context, ds *dataset.Dataset, outputSynt
 	}
 
 	// Add uncompressed pixel data
-	if frameInfo.BitDepth.BitsAllocated <= 8 {
-		if err := newDS.Add(element.NewOtherByte(tag.PixelData, uncompressedData)); err != nil {
-			return nil, fmt.Errorf("add decoded pixel data: %w", err)
-		}
+	var pixelElement element.Element
+	if outputInfo.BitDepth.BitsAllocated <= 8 {
+		pixelElement = element.NewOtherByte(tag.PixelData, uncompressedData)
 	} else {
-		if err := newDS.Add(element.NewOtherWord(tag.PixelData, uncompressedData)); err != nil {
-			return nil, fmt.Errorf("add decoded pixel data: %w", err)
-		}
+		pixelElement = element.NewOtherWord(tag.PixelData, uncompressedData)
 	}
-	if err := validateOutputFrameInfo(newPixelData.FrameInfo(), outputSyntax); err != nil {
+	// Codec output frames are native little-endian samples. Establish that
+	// order explicitly so a writer targeting Big Endian swaps the words instead
+	// of treating the buffer as already ordered for the destination syntax.
+	element.SetByteOrder(pixelElement, binary.LittleEndian)
+	if err := newDS.Add(pixelElement); err != nil {
+		return nil, fmt.Errorf("add decoded pixel data: %w", err)
+	}
+	if err := validateOutputFrameInfo(outputInfo, outputSyntax); err != nil {
 		return nil, err
 	}
-	if err := applyOutputFrameInfo(newDS, newPixelData.FrameInfo()); err != nil {
+	if err := applyOutputFrameInfo(newDS, outputInfo); err != nil {
 		return nil, err
 	}
 
@@ -934,7 +938,8 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 		frameFragments = append(frameFragments, frameData)
 	}
 
-	fragSeq, err := pixeldata.FragmentSequence(frameFragments, frameInfo.BitDepth.BitsAllocated, t.pixelDataWriteMode)
+	outputInfo := newPixelData.FrameInfo()
+	fragSeq, err := pixeldata.FragmentSequence(frameFragments, outputInfo.BitDepth.BitsAllocated, t.pixelDataWriteMode)
 	if err != nil {
 		return nil, err
 	}
@@ -952,10 +957,10 @@ func (t *Transcoder) encode(ctx context.Context, ds *dataset.Dataset, outputTS *
 	if err := newDS.Add(fragSeq); err != nil {
 		return nil, fmt.Errorf("add encoded pixel data: %w", err)
 	}
-	if err := validateOutputFrameInfo(newPixelData.FrameInfo(), outputTS); err != nil {
+	if err := validateOutputFrameInfo(outputInfo, outputTS); err != nil {
 		return nil, err
 	}
-	if err := applyOutputFrameInfo(newDS, newPixelData.FrameInfo()); err != nil {
+	if err := applyOutputFrameInfo(newDS, outputInfo); err != nil {
 		return nil, err
 	}
 	if err := applyLossyImageCompressionMetadata(ctx, newDS, outputTS, oldPixelData, newPixelData); err != nil {
