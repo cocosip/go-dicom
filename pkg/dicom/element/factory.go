@@ -93,9 +93,9 @@ func numericElementSize(code string) int {
 	switch code {
 	case vr.CodeUS, vr.CodeSS:
 		return 2
-	case vr.CodeUL, vr.CodeSL, vr.CodeFL, vr.CodeAT:
+	case vr.CodeUL, vr.CodeSL, vr.CodeFL, vr.CodeAT, vr.CodeOF, vr.CodeOL:
 		return 4
-	case vr.CodeFD, vr.CodeSV, vr.CodeUV:
+	case vr.CodeFD, vr.CodeSV, vr.CodeUV, vr.CodeOD, vr.CodeOV:
 		return 8
 	default:
 		return 0

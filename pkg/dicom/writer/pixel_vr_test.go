@@ -144,6 +144,68 @@ func TestPixelDataRejectsPartialMultiByteSamples(t *testing.T) {
 	}
 }
 
+func TestPixelDataSampleAlignmentValidation(t *testing.T) {
+	tests := []struct {
+		name      string
+		bits      uint16
+		value     []byte
+		order     binary.ByteOrder
+		target    *transfer.Syntax
+		wantErr   bool
+		wantValue []byte
+	}{
+		{
+			name: "32-bit 6-byte partial sample rejected",
+			bits: 32, value: []byte{1, 2, 3, 4, 5, 6},
+			order: binary.LittleEndian, target: transfer.ExplicitVRLittleEndian,
+			wantErr: true,
+		},
+		{
+			name: "24-bit 4-byte padded single sample accepted",
+			bits: 24, value: []byte{0x02, 0x01, 0x00, 0x03},
+			order: binary.BigEndian, target: transfer.ExplicitVRLittleEndian,
+			wantValue: []byte{0x01, 0x02, 0x03, 0x00},
+		},
+		{
+			name: "24-bit 8-byte partial sample rejected",
+			bits: 24, value: []byte{1, 2, 3, 4, 5, 6, 7, 8},
+			order: binary.LittleEndian, target: transfer.ExplicitVRLittleEndian,
+			wantErr: true,
+		},
+		{
+			name: "24-bit 3-byte unpadded single sample accepted",
+			bits: 24, value: []byte{0x01, 0x02, 0x03},
+			order: binary.LittleEndian, target: transfer.ExplicitVRBigEndian,
+			wantValue: []byte{0x02, 0x01, 0x00, 0x03},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			elem := element.NewOtherWord(tag.PixelData, append([]byte(nil), tt.value...))
+			element.SetByteOrder(elem, tt.order)
+			container := dataset.New()
+			require(t, container.AddValue(tag.BitsAllocated, tt.bits) == nil, "add BitsAllocated")
+			var output bytes.Buffer
+			w := New(tt.target)
+			w.writer = &output
+			err := w.writeElementIn(elem, container)
+			if tt.wantErr {
+				require(t, err != nil, "writeElementIn() error = nil, want partial-sample rejection")
+				require(t, strings.Contains(err.Error(), "does not contain whole"), "error = %v, want sample alignment detail", err)
+				require(t, output.Len() == 0, "wrote %d bytes before rejecting partial sample", output.Len())
+				return
+			}
+			require(t, err == nil, "writeElementIn() error = %v", err)
+			valueOffset := 8
+			if tt.target.IsExplicitVR() {
+				valueOffset = 12
+			}
+			require(t, bytes.Equal(output.Bytes()[valueOffset:], tt.wantValue),
+				"value bytes = % x, want % x", output.Bytes()[valueOffset:], tt.wantValue)
+		})
+	}
+}
+
 func pixelVRWriteRawElement(buf *bytes.Buffer, order binary.ByteOrder, t *tag.Tag, vrCode string, value []byte) {
 	tagBytes := make([]byte, 4)
 	order.PutUint16(tagBytes[0:2], t.Group())

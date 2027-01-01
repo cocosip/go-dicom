@@ -36,12 +36,10 @@ func TestParseConvertWrongLengthToUN(t *testing.T) {
 		{"FD", vr.FD.UnitSize(), true},
 		{"SV", vr.SV.UnitSize(), true},
 		{"UV", vr.UV.UnitSize(), true},
-		// OD/OF/OL/OV are not rejected by the element factory today; strict
-		// parsing leaves them with their original VR instead of UN.
-		{"OD", vr.OD.UnitSize(), false},
-		{"OF", vr.OF.UnitSize(), false},
-		{"OL", vr.OL.UnitSize(), false},
-		{"OV", vr.OV.UnitSize(), false},
+		{"OD", vr.OD.UnitSize(), true},
+		{"OF", vr.OF.UnitSize(), true},
+		{"OL", vr.OL.UnitSize(), true},
+		{"OV", vr.OV.UnitSize(), true},
 	}
 
 	for _, tt := range tests {
@@ -74,6 +72,9 @@ func TestParseConvertWrongLengthToUN(t *testing.T) {
 			if tt.factoryRejects {
 				if strictErr == nil {
 					t.Fatalf("Parse(WithConvertWrongLengthToUN(false)) accepted %d-byte %s value", len(raw), tt.code)
+				}
+				if !strings.Contains(strictErr.Error(), "not a multiple of") {
+					t.Fatalf("Parse(WithConvertWrongLengthToUN(false)) error = %v, want length rejection", strictErr)
 				}
 			} else {
 				if strictErr != nil {

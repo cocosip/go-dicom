@@ -1098,6 +1098,9 @@ func (w *Writer) writeElementIn(elem element.Element, container *dataset.Dataset
 		return fmt.Errorf("value length %d for tag %s and VR %s is not divisible by byte-swap unit %d",
 			valueLength, elem.Tag(), outputVR, swapUnit)
 	}
+	if err := validatePixelDataSampleAlignment(elem.Tag(), outputVR, valueLength, state.bitsAllocated); err != nil {
+		return err
+	}
 
 	// Write tag
 	if err := w.writeTag(elem.Tag()); err != nil {
@@ -1211,6 +1214,41 @@ func validateATLength(elementTag *tag.Tag, outputVR *vr.VR, valueLength uint32) 
 	}
 	return fmt.Errorf("value length %d for tag %s and VR %s is not divisible by unit size %d",
 		valueLength, elementTag, outputVR, vr.AT.UnitSize())
+}
+
+// validatePixelDataSampleAlignment rejects native OW Pixel Data that does not
+// contain whole logical samples. OW byte-order conversion is always 16-bit
+// word based, but Bits Allocated determines the sample width used for length
+// validation. Odd 24-bit samples are accepted with or without their final
+// even-length pad byte, while partial 24/32-bit samples are rejected.
+func validatePixelDataSampleAlignment(
+	elementTag *tag.Tag,
+	outputVR *vr.VR,
+	valueLength uint32,
+	bitsAllocated uint16,
+) error {
+	if outputVR == nil || outputVR.Code() != vr.CodeOW || bitsAllocated <= 8 || bitsAllocated%8 != 0 {
+		return nil
+	}
+	sampleWidth := bitsAllocated / 8
+	if sampleWidth%2 == 0 {
+		if valueLength%uint32(sampleWidth) != 0 { //nolint:gosec // sample widths are small even byte counts
+			return fmt.Errorf("native Pixel Data length %d for tag %s does not contain whole %d-bit samples",
+				valueLength, elementTag, bitsAllocated)
+		}
+		return nil
+	}
+	if sampleWidth == 3 {
+		// A 24-bit sample is 3 bytes; an odd logical stream carries one extra
+		// even-length pad byte, so valid lengths are 3k or 3k+1 for odd k.
+		switch valueLength % 6 {
+		case 0, 3, 4:
+			return nil
+		}
+		return fmt.Errorf("native Pixel Data length %d for tag %s does not contain whole %d-bit samples",
+			valueLength, elementTag, bitsAllocated)
+	}
+	return nil
 }
 
 // writeElementValue writes the value bytes, converting byte order and padding
