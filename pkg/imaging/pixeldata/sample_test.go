@@ -234,6 +234,30 @@ func TestSwapPixelDataBytesLeavesOBUnchanged(t *testing.T) {
 	}
 }
 
+// TestSwapWordsInPlaceCoversChunksTailsAndAlignment verifies the wide OW word
+// swap across every small length, misaligned slices, and odd trailing bytes.
+// Bytes outside the target slice must remain untouched.
+func TestSwapWordsInPlaceCoversChunksTailsAndAlignment(t *testing.T) {
+	for alignment := 0; alignment < 8; alignment++ {
+		for length := 0; length <= 33; length++ {
+			backing := make([]byte, alignment+length+1)
+			for i := range backing {
+				backing[i] = byte(i*37 + 11)
+			}
+			want := slices.Clone(backing)
+			region := want[alignment : alignment+length]
+			for offset := 0; offset+1 < len(region); offset += 2 {
+				region[offset], region[offset+1] = region[offset+1], region[offset]
+			}
+			swapWordsInPlace(backing[alignment : alignment+length])
+			if !bytes.Equal(backing, want) {
+				t.Fatalf("alignment %d length %d: got % x, want % x",
+					alignment, length, backing, want)
+			}
+		}
+	}
+}
+
 // TestNewFromBytesNormalizesEightBitOWBigEndian verifies that an 8-bit sample
 // stream stored in OW under a big endian transfer syntax ends up in sample
 // order, not in file word order.

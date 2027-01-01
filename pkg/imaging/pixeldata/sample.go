@@ -206,7 +206,17 @@ func swapPixelDataBytes(data []byte, info *Info) []byte {
 // 16-bit words independent of Bits Allocated: 24- and 32-bit samples are
 // grouped from words that are exchanged pairwise.
 func swapWordsInPlace(data []byte) {
-	for offset := 0; offset+1 < len(data); offset += 2 {
+	const evenBytes = 0x00FF00FF00FF00FF
+	offset := 0
+	for ; offset+8 <= len(data); offset += 8 {
+		// Swap the two bytes of each 16-bit word in a full 64-bit chunk. Using
+		// the explicit LittleEndian codec keeps the byte manipulation safe for
+		// any alignment on every architecture without unsafe.
+		word := binary.LittleEndian.Uint64(data[offset:])
+		swapped := ((word & evenBytes) << 8) | ((word >> 8) & evenBytes)
+		binary.LittleEndian.PutUint64(data[offset:], swapped)
+	}
+	for ; offset+1 < len(data); offset += 2 {
 		data[offset], data[offset+1] = data[offset+1], data[offset]
 	}
 }
