@@ -752,31 +752,86 @@ func isPrivateCreatorTag(t *tag.Tag) bool {
 	return isPrivateTag(t) && t.Element() >= 0x0010 && t.Element() <= 0x00FF
 }
 
-// shiftDateValue shifts a DA value by the configured offset (PS3.15 E.3.6).
+// maxDateShiftDays bounds date shifts before AddDate to prevent overflow and
+// out-of-range years.
+const maxDateShiftDays = 4_000_000
+
+// shiftDateValue shifts DA values by the configured offset (PS3.15 E.3.6).
+// Multi-valued DA attributes are shifted value by value so VM is preserved; an
+// invalid or out-of-range component uses the dummy replacement value.
 func (a *Anonymizer) shiftDateValue(ds *dataset.Dataset, elem element.Element) error {
-	old, ok := ds.GetString(elem.Tag())
-	if !ok || strings.TrimSpace(old) == "" {
+	values, ok := ds.GetStrings(elem.Tag())
+	if !ok || len(values) == 0 {
 		return nil
 	}
-	t, err := time.Parse("20060102", strings.TrimSpace(old))
-	if err != nil {
-		return a.replaceString(ds, elem, dummyStringValue(elem.ValueRepresentation()))
+	dummy := dummyStringValue(vr.DA)
+	shifted := make([]string, 0, len(values))
+	changed := false
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			shifted = append(shifted, "")
+			continue
+		}
+		result, ok := shiftDAValue(value, a.dateOffsetDays)
+		if !ok {
+			result = dummy
+		}
+		shifted = append(shifted, result)
+		changed = true
 	}
-	shifted := t.AddDate(0, 0, a.dateOffsetDays).Format("20060102")
-	return ds.AddOrUpdate(element.NewString(elem.Tag(), vr.DA, []string{shifted}))
+	if !changed {
+		return nil
+	}
+	return ds.AddOrUpdate(element.NewString(elem.Tag(), vr.DA, shifted))
 }
 
-// shiftDateTimeValue shifts a DT value by the configured offset, preserving the
-// original precision, fractional seconds, and timezone (PS3.5 §6.2).
+// shiftDateTimeValue shifts DT values by the configured offset, preserving each
+// value's original precision, fractional seconds, and timezone (PS3.5 §6.2).
+// Multi-valued DT attributes are shifted value by value so VM is preserved; an
+// invalid or out-of-range component uses the dummy replacement value.
 func (a *Anonymizer) shiftDateTimeValue(ds *dataset.Dataset, elem element.Element) error {
-	old, ok := ds.GetString(elem.Tag())
-	if !ok || strings.TrimSpace(old) == "" {
+	values, ok := ds.GetStrings(elem.Tag())
+	if !ok || len(values) == 0 {
 		return nil
 	}
-	if shifted, ok := shiftDTValue(strings.TrimSpace(old), a.dateOffsetDays); ok {
-		return ds.AddOrUpdate(element.NewString(elem.Tag(), vr.DT, []string{shifted}))
+	dummy := dummyStringValue(vr.DT)
+	shifted := make([]string, 0, len(values))
+	changed := false
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			shifted = append(shifted, "")
+			continue
+		}
+		result, ok := shiftDTValue(value, a.dateOffsetDays)
+		if !ok {
+			result = dummy
+		}
+		shifted = append(shifted, result)
+		changed = true
 	}
-	return a.replaceString(ds, elem, dummyStringValue(elem.ValueRepresentation()))
+	if !changed {
+		return nil
+	}
+	return ds.AddOrUpdate(element.NewString(elem.Tag(), vr.DT, shifted))
+}
+
+// shiftDAValue shifts a single DA value by offsetDays. It rejects invalid dates
+// and any result whose year falls outside the four-digit DA range.
+func shiftDAValue(value string, offsetDays int) (string, bool) {
+	if offsetDays < -maxDateShiftDays || offsetDays > maxDateShiftDays {
+		return "", false
+	}
+	t, err := time.Parse("20060102", value)
+	if err != nil {
+		return "", false
+	}
+	shifted := t.AddDate(0, 0, offsetDays)
+	if shifted.Year() < 0 || shifted.Year() > 9999 {
+		return "", false
+	}
+	return shifted.Format("20060102"), true
 }
 
 // shiftDTValue shifts the date part of a single DT value, preserving time,
@@ -787,8 +842,7 @@ func (a *Anonymizer) shiftDateTimeValue(ds *dataset.Dataset, elem element.Elemen
 // YYYY and YYYYMM values anchor on the first day of the period.
 func shiftDTValue(value string, offsetDays int) (string, bool) {
 	// Bound the shift before AddDate to prevent overflow and invalid years.
-	const maxShiftDays = 4_000_000
-	if offsetDays < -maxShiftDays || offsetDays > maxShiftDays {
+	if offsetDays < -maxDateShiftDays || offsetDays > maxDateShiftDays {
 		return "", false
 	}
 

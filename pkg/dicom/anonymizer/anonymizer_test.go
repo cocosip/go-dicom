@@ -1113,3 +1113,177 @@ func TestAnonymizerShiftsDateTimeWithRetainLongModifDates(t *testing.T) {
 		})
 	}
 }
+
+func TestShiftDAValue(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		offsetDays int
+		want       string
+		wantOK     bool
+	}{
+		{name: "normal shift", input: "20260102", offsetDays: -10000, want: "19980817", wantOK: true},
+		{name: "leap day minus one", input: "20240229", offsetDays: -1, want: "20240228", wantOK: true},
+		{name: "leap day plus one", input: "20240229", offsetDays: 1, want: "20240301", wantOK: true},
+		{name: "year zero forward", input: "00001231", offsetDays: 1, want: "00010101", wantOK: true},
+		{name: "year zero backward", input: "00010101", offsetDays: -1, want: "00001231", wantOK: true},
+
+		// Shifting outside the four-digit DA year range must fail.
+		{name: "underflow", input: "00010101", offsetDays: -10000},
+		{name: "underflow year zero", input: "00000101", offsetDays: -1},
+		{name: "overflow", input: "99991231", offsetDays: 1},
+		{name: "overflow large", input: "99991231", offsetDays: 10000},
+
+		// Invalid input and extreme offsets must fail.
+		{name: "invalid calendar date", input: "20240230", offsetDays: -10000},
+		{name: "invalid format", input: "2024", offsetDays: -10000},
+		{name: "query range", input: "20240101-20240201", offsetDays: -10000},
+		{name: "overflow extreme offset", input: "20240101", offsetDays: math.MaxInt},
+		{name: "underflow extreme offset", input: "20240101", offsetDays: math.MinInt},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := shiftDAValue(tt.input, tt.offsetDays)
+			if ok != tt.wantOK {
+				t.Fatalf("shiftDAValue(%q, %d) ok = %v, got %q, want ok %v", tt.input, tt.offsetDays, ok, got, tt.wantOK)
+			}
+			if got != tt.want {
+				t.Errorf("shiftDAValue(%q, %d) = %q, want %q", tt.input, tt.offsetDays, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAnonymizerRetainLongModifDatesShiftsDAUnderflowToDummy(t *testing.T) {
+	for _, input := range []string{"00000101", "00010101"} {
+		t.Run(input, func(t *testing.T) {
+			ds := dataset.New()
+			if err := ds.Add(element.NewString(tag.StudyDate, vr.DA, []string{input})); err != nil {
+				t.Fatal(err)
+			}
+			anon := NewAnonymizer(NewSecurityProfile(BasicProfile | RetainLongModifDates))
+			if err := anon.AnonymizeInPlace(ds); err != nil {
+				t.Fatalf("AnonymizeInPlace() error = %v", err)
+			}
+			got, ok := ds.GetString(tag.StudyDate)
+			if !ok || got != "19000101" {
+				t.Errorf("StudyDate = %q, %v; want dummy 19000101", got, ok)
+			}
+			if marker, ok := ds.GetString(tag.LongitudinalTemporalInformationModified); !ok || marker != temporalInfoModified {
+				t.Errorf("(0028,0303) = %q, %v; want %q", marker, ok, temporalInfoModified)
+			}
+		})
+	}
+}
+
+func TestAnonymizerRetainLongModifDatesShiftsMultiValuedDA(t *testing.T) {
+	tests := []struct {
+		name       string
+		values     []string
+		want       []string
+		offsetDays int
+		validate   bool
+	}{
+		{
+			name:       "valid values preserve VM",
+			values:     []string{"20240101", "20240102"},
+			want:       []string{"19960815", "19960816"},
+			offsetDays: -10000,
+			validate:   true,
+		},
+		{
+			name:       "invalid and underflow components keep cardinality",
+			values:     []string{"20240101", "00010101", "bogus"},
+			want:       []string{"19960815", "19000101", "19000101"},
+			offsetDays: -10000,
+		},
+		{
+			name:       "overflow component keeps cardinality",
+			values:     []string{"99991231", "20240101"},
+			want:       []string{"19000101", "20240102"},
+			offsetDays: 1,
+			validate:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := dataset.New()
+			ds.SetAutoValidate(tt.validate)
+			if err := ds.Add(element.NewString(tag.DateOfLastCalibration, vr.DA, tt.values)); err != nil {
+				t.Fatal(err)
+			}
+			anon := NewAnonymizer(NewSecurityProfile(BasicProfile | RetainLongModifDates))
+			anon.dateOffsetDays = tt.offsetDays
+			if err := anon.AnonymizeInPlace(ds); err != nil {
+				t.Fatalf("AnonymizeInPlace() error = %v", err)
+			}
+			got, ok := ds.GetStrings(tag.DateOfLastCalibration)
+			if !ok {
+				t.Fatalf("GetStrings(%s) failed", tag.DateOfLastCalibration)
+			}
+			assertAnonymizerStringValues(t, got, tt.want)
+		})
+	}
+}
+
+func TestAnonymizerRetainLongModifDatesShiftsMultiValuedDT(t *testing.T) {
+	tests := []struct {
+		name       string
+		values     []string
+		want       []string
+		offsetDays int
+		validate   bool
+	}{
+		{
+			name:       "valid values preserve VM",
+			values:     []string{"20240101120000+0800", "20240102130000.123456-0500"},
+			want:       []string{"19960815120000+0800", "19960816130000.123456-0500"},
+			offsetDays: -10000,
+			validate:   true,
+		},
+		{
+			name:       "invalid and underflow components keep cardinality",
+			values:     []string{"20240101120000", "00010101000000", "bogus"},
+			want:       []string{"19960815120000", "19000101000000", "19000101000000"},
+			offsetDays: -10000,
+		},
+		{
+			name:       "overflow component keeps cardinality",
+			values:     []string{"99991231", "20240101120000+0800"},
+			want:       []string{"19000101000000", "20240102120000+0800"},
+			offsetDays: 1,
+			validate:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := dataset.New()
+			ds.SetAutoValidate(tt.validate)
+			if err := ds.Add(element.NewString(tag.SelectorDTValue, vr.DT, tt.values)); err != nil {
+				t.Fatal(err)
+			}
+			anon := NewAnonymizer(NewSecurityProfile(BasicProfile | RetainLongModifDates))
+			anon.dateOffsetDays = tt.offsetDays
+			if err := anon.AnonymizeInPlace(ds); err != nil {
+				t.Fatalf("AnonymizeInPlace() error = %v", err)
+			}
+			got, ok := ds.GetStrings(tag.SelectorDTValue)
+			if !ok {
+				t.Fatalf("GetStrings(%s) failed", tag.SelectorDTValue)
+			}
+			assertAnonymizerStringValues(t, got, tt.want)
+		})
+	}
+}
+
+func assertAnonymizerStringValues(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("values = %q, want %q (cardinality %d vs %d)", got, want, len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("value[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
