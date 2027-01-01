@@ -477,20 +477,20 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 	}
 	convertedData := pixelData
 	convertedOwned := false
-	if outputUsesWords && floatSampleSize == 0 && len(convertedData)%2 != 0 {
-		// OW is word ordered across the whole stream and its value length must
-		// be even, so pad the logical byte stream exactly once. This covers
-		// subword and odd 24-bit sample streams, not whole OF/OD samples.
-		padded := make([]byte, len(convertedData)+1)
-		copy(padded, convertedData)
-		convertedData = padded
-		convertedOwned = true
-	}
 	inputWordsAreBigEndian := inputUsesWords && nativeWordsAreBigEndian(t.inputSyntax)
 	if elem, ok := pixelDataElem.(*element.OtherByte); ok && bitsAllocated > 8 {
 		inputWordsAreBigEndian = !isLittleEndian(nativeOBByteOrder(elem, t.inputSyntax))
 	}
 	outputWordsAreBigEndian := outputUsesWords && nativeWordsAreBigEndian(t.outputSyntax)
+	if floatSampleSize == 0 && (inputUsesWords || outputUsesWords) {
+		var err error
+		convertedData, convertedOwned, err = prepareNativeIntegerTranscodeData(
+			ds, bitsAllocated, convertedData, inputWordsAreBigEndian, outputUsesWords,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if floatSampleSize != 0 && inputWordsAreBigEndian != outputWordsAreBigEndian && len(convertedData)%swapUnit != 0 {
 		return nil, fmt.Errorf("pixel data length is not aligned to %d-byte samples", swapUnit)
 	}
@@ -532,6 +532,133 @@ func (t *Transcoder) transcodeUncompressedToUncompressed(ctx context.Context, ds
 
 func nativeWordsAreBigEndian(syntax *transfer.Syntax) bool {
 	return syntax != nil && syntax.PixelDataByteOrder() == binary.BigEndian
+}
+
+func oddOWPadAllowed(bitsAllocated uint16) bool {
+	return bitsAllocated == 1 || bitsAllocated == 8 || bitsAllocated == 24
+}
+
+func prepareNativeIntegerTranscodeData(
+	ds *dataset.Dataset,
+	bitsAllocated uint16,
+	data []byte,
+	inputBigEndian, outputUsesWords bool,
+) ([]byte, bool, error) {
+	if err := validateNativeIntegerPixelData(ds, bitsAllocated, data, inputBigEndian); err != nil {
+		return nil, false, err
+	}
+	if !outputUsesWords || len(data)%2 == 0 {
+		return data, false, nil
+	}
+	if !oddOWPadAllowed(bitsAllocated) {
+		return nil, false, fmt.Errorf("native OW Pixel Data length %d cannot be padded for Bits Allocated %d",
+			len(data), bitsAllocated)
+	}
+	// OW is word ordered across the whole stream and its value length must be
+	// even, so pad the logical byte stream exactly once. This covers subword and
+	// odd 24-bit sample streams, not whole OF/OD samples.
+	padded := make([]byte, len(data)+1)
+	copy(padded, data)
+	return padded, true, nil
+}
+
+// validateNativeIntegerPixelData rejects partial native integer samples before
+// any byte-order conversion. A single even-length padding byte is permitted
+// only for odd-size logical streams of 1-, 8-, and 24-bit data (PS3.5 7.1.1).
+func validateNativeIntegerPixelData(ds *dataset.Dataset, bitsAllocated uint16, data []byte, inputBigEndian bool) error {
+	expected, expectedKnown := expectedNativeIntegerSize(ds, bitsAllocated)
+	if expectedKnown {
+		switch {
+		case len(data) == expected:
+			return nil
+		case len(data) == expected+1 && expected%2 == 1 && oddOWPadAllowed(bitsAllocated):
+			if pad := owPaddingByte(data, inputBigEndian); pad != 0 {
+				return fmt.Errorf("native OW Pixel Data padding byte is %#02x, want 0x00", pad)
+			}
+			return nil
+		default:
+			if expected%2 == 1 && oddOWPadAllowed(bitsAllocated) {
+				return fmt.Errorf("native Pixel Data has %d bytes, expected %d or %d (one even-length padding byte)",
+					len(data), expected, expected+1)
+			}
+			return fmt.Errorf("native Pixel Data has %d bytes, expected %d", len(data), expected)
+		}
+	}
+
+	switch bitsAllocated {
+	case 16:
+		if len(data)%2 != 0 {
+			return fmt.Errorf("native Pixel Data length %d is not aligned to 2-byte samples", len(data))
+		}
+	case 24:
+		if len(data)%3 == 0 {
+			return nil
+		}
+		if len(data)%6 == 4 {
+			if pad := owPaddingByte(data, inputBigEndian); pad != 0 {
+				return fmt.Errorf("native OW Pixel Data padding byte is %#02x, want 0x00", pad)
+			}
+			return nil
+		}
+		return fmt.Errorf("native Pixel Data length %d is not aligned to 3-byte samples", len(data))
+	case 32:
+		if len(data)%4 != 0 {
+			return fmt.Errorf("native Pixel Data length %d is not aligned to 4-byte samples", len(data))
+		}
+	case 0:
+		return nil
+	default:
+		if sampleBytes := int(bitsAllocated) / 8; sampleBytes > 1 && len(data)%sampleBytes != 0 {
+			return fmt.Errorf("native Pixel Data length %d is not aligned to %d-byte samples", len(data), sampleBytes)
+		}
+	}
+	return nil
+}
+
+func expectedNativeIntegerSize(ds *dataset.Dataset, bitsAllocated uint16) (int, bool) {
+	if ds == nil || bitsAllocated == 0 {
+		return 0, false
+	}
+	frameInfo, err := pixeldata.FrameInfoFromDataset(ds)
+	if err != nil || frameInfo.Width <= 0 || frameInfo.Height <= 0 || frameInfo.SamplesPerPixel <= 0 {
+		return 0, false
+	}
+	frames := pixeldata.FrameCountFromDataset(ds)
+	if frames < 1 {
+		frames = 1
+	}
+	if bitsAllocated == 1 {
+		samples := int(frameInfo.Width) * int(frameInfo.Height) * int(frameInfo.SamplesPerPixel) * frames
+		return (samples + 7) / 8, true
+	}
+	frameSize := (&pixeldata.Info{
+		Width:                     frameInfo.Width,
+		Height:                    frameInfo.Height,
+		NumberOfFrames:            1,
+		BitsAllocated:             bitsAllocated,
+		BitsStored:                bitsAllocated,
+		HighBit:                   bitsAllocated - 1,
+		SamplesPerPixel:           frameInfo.SamplesPerPixel,
+		PixelRepresentation:       frameInfo.PixelRepresentation,
+		PhotometricInterpretation: &frameInfo.PhotometricInterpretation,
+	}).UncompressedFrameSize()
+	if frameSize <= 0 {
+		return 0, false
+	}
+	return frameSize * frames, true
+}
+
+// owPaddingByte returns the logical trailing pad byte for an even-length
+// little- or big-endian OW stream. In big-endian word order the logical last
+// byte is stored in the second-to-last physical position.
+func owPaddingByte(data []byte, bigEndian bool) byte {
+	if len(data) == 0 {
+		return 0
+	}
+	if bigEndian && len(data)%2 == 0 {
+		return data[len(data)-2]
+	}
+	return data[len(data)-1]
 }
 
 // datasetOptionalUInt16 reads a uint16 dataset attribute when present. An

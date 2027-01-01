@@ -323,6 +323,72 @@ func TestNewFromBytesRejectsExtraTrailingBytes(t *testing.T) {
 	}
 }
 
+// TestNewFromBytesStripsValidOddOWPadding verifies that an odd-size logical OW
+// stream is accepted both unpadded and with the one even-length padding byte,
+// and that the pad is not exposed as a sample.
+func TestNewFromBytesStripsValidOddOWPadding(t *testing.T) {
+	info := grayscaleSampleInfo(8, 8, 7, pixel.UnsignedPixels)
+	info.VRCode = "OW"
+	info.Width, info.Height = 3, 1
+	want := []byte{0x11, 0x22, 0x33}
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "unpadded logical stream", data: []byte{0x11, 0x22, 0x33}},
+		{name: "even-length padded stream", data: []byte{0x11, 0x22, 0x33, 0x00}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pd, err := NewFromBytes(&info, tc.data)
+			if err != nil {
+				t.Fatalf("NewFromBytes() error = %v", err)
+			}
+			if got := pd.AllFrames(); !bytes.Equal(got, want) {
+				t.Fatalf("AllFrames() = % x, want % x", got, want)
+			}
+		})
+	}
+}
+
+// TestNewFromBytesRejectsMalformedOddOWLength verifies that an odd OW value
+// length is rejected when the logical data size is even, instead of silently
+// dropping a sample byte.
+func TestNewFromBytesRejectsMalformedOddOWLength(t *testing.T) {
+	tests := []struct {
+		name string
+		info Info
+		data []byte
+	}{
+		{
+			name: "8-bit two pixels with three bytes",
+			info: func() Info {
+				info := grayscaleSampleInfo(8, 8, 7, pixel.UnsignedPixels)
+				info.VRCode = "OW"
+				info.Width, info.Height = 2, 1
+				return info
+			}(),
+			data: []byte{0x11, 0x22, 0x33},
+		},
+		{
+			name: "16-bit two pixels with five bytes",
+			info: func() Info {
+				info := grayscaleSampleInfo(16, 16, 15, pixel.UnsignedPixels)
+				info.VRCode = "OW"
+				info.Width, info.Height = 2, 1
+				return info
+			}(),
+			data: []byte{0x11, 0x22, 0x33, 0x44, 0x55},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := NewFromBytes(&tt.info, tt.data); err == nil {
+				t.Fatal("NewFromBytes() accepted malformed odd OW length")
+			}
+		})
+	}
+}
+
 // TestFromDatasetRejectsUnparseableFrameCount verifies that a present but
 // invalid Number of Frames is reported instead of being treated as one frame.
 func TestFromDatasetRejectsUnparseableFrameCount(t *testing.T) {

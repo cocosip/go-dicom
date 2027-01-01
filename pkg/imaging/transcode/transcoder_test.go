@@ -543,6 +543,70 @@ func TestTranscoderNativeOWOddTwentyFourBitPad(t *testing.T) {
 	}
 }
 
+func TestTranscoderNativeOWAcceptsValidOddPadding(t *testing.T) {
+	ds := nativeOWDataset(t, transfer.ExplicitVRLittleEndian, 24, []byte{0x01, 0x02, 0x03, 0x00})
+	gotDS, err := newTestTranscoder(t, transfer.ExplicitVRLittleEndian, transfer.ExplicitVRBigEndian).Transcode(context.Background(), ds)
+	if err != nil {
+		t.Fatalf("Transcode() error = %v", err)
+	}
+	if got := nativePixelDataBytes(t, gotDS); !bytes.Equal(got, []byte{0x02, 0x01, 0x00, 0x03}) {
+		t.Fatalf("Pixel Data = % x, want 02 01 00 03", got)
+	}
+}
+
+func TestTranscoderNativeOWRejectsPartialSamples(t *testing.T) {
+	tests := []struct {
+		name   string
+		bits   int
+		cols   uint16
+		input  *transfer.Syntax
+		output *transfer.Syntax
+		data   []byte
+	}{
+		{
+			name: "16-bit 3 bytes LE to BE", bits: 16, cols: 1,
+			input: transfer.ExplicitVRLittleEndian, output: transfer.ExplicitVRBigEndian,
+			data: []byte{0x11, 0x22, 0x33},
+		},
+		{
+			name: "16-bit 3 bytes LE to LE", bits: 16, cols: 1,
+			input: transfer.ExplicitVRLittleEndian, output: transfer.ExplicitVRLittleEndian,
+			data: []byte{0x11, 0x22, 0x33},
+		},
+		{
+			name: "24-bit 4 bytes with non-zero pad", bits: 24, cols: 1,
+			input: transfer.ExplicitVRLittleEndian, output: transfer.ExplicitVRBigEndian,
+			data: []byte{0x11, 0x22, 0x33, 0x44},
+		},
+		{
+			name: "24-bit 4 bytes for two samples", bits: 24, cols: 2,
+			input: transfer.ExplicitVRLittleEndian, output: transfer.ExplicitVRBigEndian,
+			data: []byte{0x11, 0x22, 0x33, 0x44},
+		},
+		{
+			name: "32-bit 6 bytes LE to BE", bits: 32, cols: 1,
+			input: transfer.ExplicitVRLittleEndian, output: transfer.ExplicitVRBigEndian,
+			data: []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66},
+		},
+		{
+			name: "32-bit 6 bytes LE to LE", bits: 32, cols: 1,
+			input: transfer.ExplicitVRLittleEndian, output: transfer.ExplicitVRLittleEndian,
+			data: []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := nativeOWDataset(t, tt.input, tt.bits, tt.data)
+			if err := ds.AddOrUpdate(element.NewUnsignedShort(tag.Columns, []uint16{tt.cols})); err != nil {
+				t.Fatalf("set Columns: %v", err)
+			}
+			if _, err := newTestTranscoder(t, tt.input, tt.output).Transcode(context.Background(), ds); err == nil {
+				t.Fatal("Transcode() error = nil, want a partial OW sample error")
+			}
+		})
+	}
+}
+
 func TestTranscodeFileOWWordOrderMatchesMemory(t *testing.T) {
 	tests := []struct {
 		name       string

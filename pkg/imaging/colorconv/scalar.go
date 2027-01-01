@@ -321,19 +321,7 @@ func convertYBRSpecialToRGB(
 				value, len(data), expectedLength, width, height)
 		}
 		data = data[:expectedLength]
-		var (
-			converted []byte
-			err       error
-		)
-		if value == photometricYBRICT {
-			converted, err = ConvertYBRICTToRGB(data, bytesPerSample*8)
-		} else {
-			converted, err = ConvertYBRRCTToRGB(data, bytesPerSample*8)
-		}
-		if err != nil {
-			return nil, err
-		}
-		result := toRGB8(converted, bytesPerSample, bitsStored, highBit)
+		result := convertYBRToRGB8(value, data, width*height, bytesPerSample, bitsStored, highBit)
 		if len(result) != width*height*3 {
 			return nil, fmt.Errorf("%s: decoded length %d, want %d for %dx%d",
 				value, len(result), width*height*3, width, height)
@@ -349,28 +337,14 @@ func convertYBRSpecialToRGB(
 // scaled to the 8-bit range instead of assuming a full-width sample whose high
 // byte is the approximation.
 func toRGB8(data []byte, bytesPerSample, bitsStored, highBit int) []byte {
-	widthBits := bytesPerSample * 8
-	if bitsStored <= 0 || bitsStored > widthBits {
-		bitsStored = widthBits
-	}
-	if highBit+1 < bitsStored || highBit >= widthBits {
-		highBit = bitsStored - 1
-	}
+	bitsStored, shift, mask := storedBitLayout(bytesPerSample, bitsStored, highBit)
 	if bytesPerSample == 1 && bitsStored == 8 {
 		return data
 	}
-	shift := highBit + 1 - bitsStored
-	mask := uint16(1)<<uint(bitsStored) - 1
 	scale := bitsStored - 8
 	result := make([]byte, len(data)/bytesPerSample)
 	for i, j := 0, 0; i+bytesPerSample <= len(data); i, j = i+bytesPerSample, j+1 {
-		var raw uint16
-		if bytesPerSample == 1 {
-			raw = uint16(data[i])
-		} else {
-			raw = binary.LittleEndian.Uint16(data[i:])
-		}
-		stored := (raw >> uint(shift)) & mask
+		stored := readStoredSample(data[i:], bytesPerSample, shift, mask)
 		if scale >= 0 {
 			result[j] = byte(stored >> uint(scale))
 		} else {
@@ -378,6 +352,105 @@ func toRGB8(data []byte, bytesPerSample, bitsStored, highBit int) []byte {
 		}
 	}
 	return result
+}
+
+// storedBitLayout validates and normalizes the stored-bit range described by
+// BitsStored and HighBit (PS3.5 8.1.1), returning the shift needed to
+// right-justify the stored value and the mask selecting its bits.
+func storedBitLayout(bytesPerSample, bitsStored, highBit int) (int, uint, uint16) {
+	widthBits := bytesPerSample * 8
+	if bitsStored <= 0 || bitsStored > widthBits {
+		bitsStored = widthBits
+	}
+	if highBit+1 < bitsStored || highBit >= widthBits {
+		highBit = bitsStored - 1
+	}
+	shift := uint(highBit + 1 - bitsStored)
+	mask := uint16(uint32(1)<<uint(bitsStored) - 1)
+	return bitsStored, shift, mask
+}
+
+func readStoredSample(data []byte, bytesPerSample int, shift uint, mask uint16) uint16 {
+	var raw uint16
+	if bytesPerSample == 1 {
+		raw = uint16(data[0])
+	} else {
+		raw = binary.LittleEndian.Uint16(data)
+	}
+	return (raw >> shift) & mask
+}
+
+// signExtendStoredComponent interprets the low bits of value as a
+// two's-complement signed integer. YBR_ICT and YBR_RCT chrominance components
+// are signed while luminance stays unsigned (PS3.3 C.7.6.3.1.3).
+func signExtendStoredComponent(value uint16, bits int) int32 {
+	if bits <= 0 || bits > 16 {
+		return int32(value)
+	}
+	shift := uint(16 - bits)
+	return int32(int16(value<<shift) >> shift)
+}
+
+// convertYBRToRGB8 converts YBR_ICT or YBR_RCT samples directly to 8-bit RGB.
+// The Y/Cb/Cr components are extracted using BitsStored/HighBit before the
+// inverse transform so right-justified and non-default alignments (PS3.5 8.1.1)
+// produce the same signed chrominance values, and the transformed RGB result is
+// scaled from BitsStored to the 8-bit display range.
+func convertYBRToRGB8(value string, data []byte, pixels, bytesPerSample, bitsStored, highBit int) []byte {
+	bitsStored, shift, mask := storedBitLayout(bytesPerSample, bitsStored, highBit)
+	maxValue := int32(uint32(1)<<uint(bitsStored) - 1)
+	result := make([]byte, pixels*3)
+	for i, j := 0, 0; i+3*bytesPerSample <= len(data); i, j = i+3*bytesPerSample, j+3 {
+		y := int32(readStoredSample(data[i:], bytesPerSample, shift, mask))
+		cb := signExtendStoredComponent(readStoredSample(data[i+bytesPerSample:], bytesPerSample, shift, mask), bitsStored)
+		cr := signExtendStoredComponent(readStoredSample(data[i+2*bytesPerSample:], bytesPerSample, shift, mask), bitsStored)
+		if value == photometricYBRICT {
+			yf, cbf, crf := float64(y), float64(cb), float64(cr)
+			r := yf + 1.40200*crf
+			g := yf - 0.344136*cbf - 0.714136*crf
+			b := yf + 1.77200*cbf
+			result[j] = storedTo8(clampStoredFloat(r, maxValue), bitsStored)
+			result[j+1] = storedTo8(clampStoredFloat(g, maxValue), bitsStored)
+			result[j+2] = storedTo8(clampStoredFloat(b, maxValue), bitsStored)
+			continue
+		}
+		// PS3.3 C.7.6.3.1.3 reversible transform:
+		// G = Y - floor((Cb + Cr) / 4), R = Cr + G, B = Cb + G.
+		g := y - ((cb + cr) >> 2)
+		r := cr + g
+		b := cb + g
+		result[j] = storedTo8(clampStoredInt(r, maxValue), bitsStored)
+		result[j+1] = storedTo8(clampStoredInt(g, maxValue), bitsStored)
+		result[j+2] = storedTo8(clampStoredInt(b, maxValue), bitsStored)
+	}
+	return result
+}
+
+func clampStoredFloat(value float64, maxValue int32) int32 {
+	if !(value > 0) {
+		return 0
+	}
+	if value > float64(maxValue) {
+		return maxValue
+	}
+	return int32(value + 0.5)
+}
+
+func clampStoredInt(value, maxValue int32) int32 {
+	if value < 0 {
+		return 0
+	}
+	if value > maxValue {
+		return maxValue
+	}
+	return value
+}
+
+func storedTo8(value int32, bitsStored int) byte {
+	if bitsStored >= 8 {
+		return byte(value >> uint(bitsStored-8))
+	}
+	return byte(value << uint(8-bitsStored))
 }
 
 // clampUint8 clamps a float64 value to the uint8 range [0, 255] and rounds

@@ -381,6 +381,50 @@ func TestConvertToRGBWithBitDepthSixteenBitYBRICT(t *testing.T) {
 	}
 }
 
+func TestConvertToRGBWithBitDepthYBRStoredSignedChroma(t *testing.T) {
+	// 12-bit stored components with signed chrominance: Y=512, Cb=-1 (0xFFF),
+	// Cr=0. The same stored values are placed at three High Bit alignments;
+	// the inverse transform must extract and sign-extend Cb before converting.
+	const bitsStored = 12
+	alignments := []struct {
+		name    string
+		highBit int
+	}{
+		{name: "right-justified", highBit: 11},
+		{name: "high-bit-13", highBit: 13},
+		{name: "left-justified", highBit: 15},
+	}
+	photometrics := []struct {
+		name        string
+		photometric pixel.PhotometricInterpretation
+		want        []byte
+	}{
+		{name: "YBR_ICT", photometric: *pixel.YbrIct, want: []byte{32, 32, 31}},
+		{name: "YBR_RCT", photometric: *pixel.YbrRct, want: []byte{32, 32, 32}},
+	}
+	for _, alignment := range alignments {
+		for _, tt := range photometrics {
+			t.Run(tt.name+"/"+alignment.name, func(t *testing.T) {
+				shift := uint(alignment.highBit + 1 - bitsStored)
+				stored := []uint16{512, 0xFFF, 0}
+				data := make([]byte, len(stored)*2)
+				for index, value := range stored {
+					binary.LittleEndian.PutUint16(data[index*2:], value<<shift)
+				}
+				got, err := ConvertToRGBWithBitDepth(
+					data, 1, 1, tt.photometric, pixel.InterleavedPlanar, 16, bitsStored, alignment.highBit,
+				)
+				if err != nil {
+					t.Fatalf("ConvertToRGBWithBitDepth() error = %v", err)
+				}
+				if !bytes.Equal(got, tt.want) {
+					t.Fatalf("ConvertToRGBWithBitDepth() = %v, want %v", got, tt.want)
+				}
+			})
+		}
+	}
+}
+
 func TestConvertToRGBRejectsSixteenBitYBRPartial420(t *testing.T) {
 	if _, err := ConvertToRGBWithBytesPerSample(
 		make([]byte, 12), 1, 1, *pixel.YbrPartial420, pixel.InterleavedPlanar, 2,

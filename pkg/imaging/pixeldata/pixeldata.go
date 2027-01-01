@@ -239,8 +239,9 @@ func newFromBytes(info *Info, data []byte, normalized bool) (*Data, error) {
 	if !normalized && pixelDataNeedsByteSwap(&ownedInfo) {
 		data = swapEffectivePixelDataBytes(data, &ownedInfo)
 	}
-	if nativePixelDataVR(&ownedInfo) == "OW" && len(data)%2 == 1 &&
-		len(data) == nativeDataExpectedSize(&ownedInfo)+1 {
+	expectedNative := nativeDataExpectedSize(&ownedInfo)
+	if nativePixelDataVR(&ownedInfo) == "OW" && expectedNative%2 == 1 &&
+		len(data) == expectedNative+1 {
 		// Odd-size logical OW streams (including 1-bit/8-bit and odd 24-bit
 		// samples) carry one even-length padding byte on the wire. Keep it out
 		// of the logical sample buffers; ToElement re-applies it once.
@@ -292,9 +293,15 @@ func validateNativeDataLength(info *Info, length int) error {
 	if length < expected {
 		return fmt.Errorf("insufficient data: got %d bytes, expected at least %d bytes", length, expected)
 	}
-	if length > expected+1 {
-		return fmt.Errorf("pixel data has %d bytes, expected %d or %d (one even-length padding byte)",
-			length, expected, expected+1)
+	if length > expected {
+		if expected%2 == 1 && length == expected+1 {
+			return nil
+		}
+		if expected%2 == 1 {
+			return fmt.Errorf("pixel data has %d bytes, expected %d or %d (one even-length padding byte)",
+				length, expected, expected+1)
+		}
+		return fmt.Errorf("pixel data has %d bytes, expected %d", length, expected)
 	}
 	return nil
 }
