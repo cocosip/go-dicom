@@ -163,6 +163,47 @@ func TestSendMessageCStoreMidStreamWriteErrorAborts(t *testing.T) {
 	}
 }
 
+// TestSendMessageCStoreLateValidationErrorSendsNothing covers a data-set
+// validation failure that occurs after earlier elements, including a large
+// Pixel Data value. A streaming-only pass would already have emitted the
+// command and several data PDUs; the message must instead fail before any byte
+// reaches the wire and leave the association usable.
+func TestSendMessageCStoreLateValidationErrorSendsNothing(t *testing.T) {
+	assoc := createTestAssociation()
+	assoc.MaxPDULength = 512
+	conn := &recordingConn{}
+	service := acceptedService(t, conn, assoc, WithAssociationRequestor(true))
+	t.Cleanup(func() { _ = service.Close() })
+
+	ds := newCStorePixelDataset(t, transfer.ExplicitVRLittleEndian, bytes.Repeat([]byte{0x34, 0x12}, 50000))
+	ds.SetAutoValidate(false)
+	// This tag sorts after Pixel Data (7FE0,0010), so the encoder reaches it
+	// only after streaming the large pixel value. A 3-byte OD value is invalid
+	// because its byte-swap unit is 8 bytes.
+	invalid := element.NewOtherDouble(tag.New(0x7FE0, 0x0020), []byte{0x01, 0x02, 0x03})
+	if err := ds.Add(invalid); err != nil {
+		t.Fatalf("Dataset.Add(%s) error = %v", invalid.Tag(), err)
+	}
+	msg, err := dimse.NewCStoreRequest(ds)
+	if err != nil {
+		t.Fatalf("NewCStoreRequest() error = %v", err)
+	}
+	if err := msg.SetMessageID(10); err != nil {
+		t.Fatalf("SetMessageID() error = %v", err)
+	}
+
+	err = service.sendMessage(&sendRequest{message: msg, resultCh: make(chan error, 1)})
+	if err == nil || !strings.Contains(err.Error(), "not divisible") {
+		t.Fatalf("sendMessage() error = %v, want late byte-swap validation error", err)
+	}
+	if len(conn.writes) != 0 {
+		t.Fatalf("sendMessage() wrote %d chunks before the late validation error, want none", len(conn.writes))
+	}
+	if state := service.GetState(); state != StateAssociationAccepted {
+		t.Fatalf("service state = %s, want %s without an abort", state, StateAssociationAccepted)
+	}
+}
+
 func fatalPDVOrder(t *testing.T, pdvs []*pdu.PDV) {
 	t.Helper()
 	flags := make([]bool, len(pdvs))

@@ -288,9 +288,19 @@ func (s *Service) streamDataSet(
 	if err != nil {
 		return err
 	}
-	if err := writer.Write(stream, dataDS,
+	writeOptions := []writer.WriteOption{
 		writer.WithTransferSyntax(transferSyntax),
-		writer.WithoutPreamble()); err != nil {
+		writer.WithoutPreamble(),
+	}
+	// Validate the entire data set into a discard writer before any command or
+	// data PDU reaches the wire. The real stream remains bounded by one PDU
+	// buffer, while a late encoding error (for example in an element after a
+	// large Pixel Data value) can no longer leave the peer with a truncated
+	// data set to reassemble.
+	if err := writer.Write(cstorePreflightWriter{ctx: ctx}, dataDS, writeOptions...); err != nil {
+		return fmt.Errorf("failed to encode data dataset: %w", err)
+	}
+	if err := writer.Write(stream, dataDS, writeOptions...); err != nil {
 		streamErr := fmt.Errorf("failed to encode data dataset: %w", err)
 		return s.abortCStoreStream(ctx, stream, streamErr)
 	}
@@ -298,6 +308,21 @@ func (s *Service) streamDataSet(
 		return s.abortCStoreStream(ctx, stream, err)
 	}
 	return nil
+}
+
+// cstorePreflightWriter discards an encoded C-STORE data set while observing
+// context cancellation, so preflight does not allocate or retain the payload.
+type cstorePreflightWriter struct {
+	ctx context.Context
+}
+
+func (w cstorePreflightWriter) Write(p []byte) (int, error) {
+	if w.ctx != nil {
+		if err := w.ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
 }
 
 // abortCStoreStream aborts the association only once the stream has started
